@@ -205,7 +205,7 @@ const FgImsMovements = () => {
                       onClick={() => r.skuId && navigate(`/fg-ims/item/${r.skuId}`)}>
                       <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{page * rowsPerPage + i + 1}</TableCell>
                       <TableCell sx={{ maxWidth: 280 }}>
-                        <Typography noWrap sx={{ fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
+                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
                         <Typography sx={{ fontSize: '0.65rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{r.skuCode}</Typography>
                       </TableCell>
                       <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: moveToken('IN').color, fontWeight: 700 }}>{r.in ? `+${num(r.in)}` : '—'}</TableCell>
@@ -268,7 +268,7 @@ const FgImsMovements = () => {
                       </TableCell>
                       <TableCell sx={{ fontFamily: 'ui-monospace, monospace', fontSize: '0.7rem', color: O2D.sub, whiteSpace: 'nowrap' }}>{m.movementNumber}</TableCell>
                       <TableCell sx={{ maxWidth: 230 }}>
-                        <Typography noWrap sx={{ fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={m.skuName}>{m.skuName}</Typography>
+                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={m.skuName}>{m.skuName}</Typography>
                         <Typography sx={{ fontSize: '0.65rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{m.skuCode}</Typography>
                       </TableCell>
                       <TableCell align="center"><MoveChip movementType={m.movementType} txnType={m.txnType} /></TableCell>
@@ -278,7 +278,7 @@ const FgImsMovements = () => {
                       <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{num(m.balanceAfter)}</TableCell>
                       <TableCell sx={{ color: O2D.sub, whiteSpace: 'nowrap' }}>{m.performedByName || '—'}</TableCell>
                       <TableCell sx={{ maxWidth: 240 }}>
-                        <Typography noWrap sx={{ fontSize: '0.72rem', color: O2D.sub }} title={m.remarks}>{m.remarks || '—'}</Typography>
+                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.72rem', color: O2D.sub }} title={m.remarks}>{m.remarks || '—'}</Typography>
                         {(m.refNumber || m.batchNo) && (
                           <Chip size="small" label={[m.refNumber, m.batchNo].filter(Boolean).join(' · ')}
                             sx={{ height: 17, fontSize: '0.62rem', mt: 0.25, borderRadius: '999px', bgcolor: FLUENT.blue.tint, border: `1px solid ${FLUENT.blue.border}`, color: FLUENT.blue.ink }} />

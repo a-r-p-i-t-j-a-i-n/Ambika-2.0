@@ -187,7 +187,7 @@ const RmImsStockOut = () => {
                             <li {...props} key={o.skuId}>
                               <Box sx={{ flex: 1, minWidth: 0 }}>
                                 <Stack direction="row" spacing={0.75} alignItems="center">
-                                  <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }}>{o.skuName}</Typography>
+                                  <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }}>{o.skuName}</Typography>
                                   <KindChip kind={o.kind} withHint={false} />
                                 </Stack>
                                 <Typography sx={{ fontSize: '0.68rem', color: O2D.sub }}>

@@ -164,17 +164,17 @@ const ItemHistoryView = ({ skuId, useLedger, unit, onHand, status, places = [] }
                     </TableCell>
                     <TableCell align="center" sx={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>{LOCATION[r.warehouse] || r.warehouse || '—'}</TableCell>
                     <TableCell sx={{ fontSize: '0.72rem', fontFamily: 'ui-monospace, monospace', color: O2D.body }}>
-                      <Typography noWrap sx={{ fontSize: 'inherit', fontFamily: 'inherit' }}>{r.refNumber || r.batchNo || r.movementNumber || '—'}</Typography>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: 'inherit', fontFamily: 'inherit' }}>{r.refNumber || r.batchNo || r.movementNumber || '—'}</Typography>
                     </TableCell>
                     <TableCell sx={{ fontSize: '0.76rem', fontWeight: 600, color: r.performedByName ? O2D.ink : O2D.faint }}>
-                      <Typography noWrap sx={{ fontSize: 'inherit', fontWeight: 'inherit' }}>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: 'inherit', fontWeight: 'inherit' }}>
                         {r.performedByName || (String(r.sourceModule || '').startsWith('EXCEL') ? 'Excel import' : '—')}
                       </Typography>
                     </TableCell>
                     <TableCell sx={{ fontSize: '0.72rem', color: O2D.sub }}>
                       {r.remarks ? (
                         <Tooltip arrow slotProps={O2D_TIP} title={r.remarks}>
-                          <Typography noWrap sx={{ fontSize: 'inherit' }}>{r.remarks}</Typography>
+                          <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: 'inherit' }}>{r.remarks}</Typography>
                         </Tooltip>
                       ) : none}
                     </TableCell>

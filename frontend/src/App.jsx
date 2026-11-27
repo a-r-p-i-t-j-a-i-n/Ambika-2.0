@@ -153,6 +153,7 @@ const FmsMasterBoard       = lazyWithRetry(() => import('./features/o2d-fms/Mast
 const O2dMasterData        = lazyWithRetry(() => import('./features/o2d-fms/O2dMasterData'));
 const O2dDashboard         = lazyWithRetry(() => import('./features/o2d-dashboard/O2dDashboard'));
 const PurchaseDashboard    = lazyWithRetry(() => import('./features/purchase-dashboard/PurchaseDashboard'));
+const ItemDeliveryCalendarPage = lazyWithRetry(() => import('./features/purchase-dashboard/ItemDeliveryCalendarPage'));
 const TransporterMaster    = lazyWithRetry(() => import('./features/o2d-fms/TransporterMaster'));
 const OrderIntakeList      = lazyWithRetry(() => import('./features/order-intake/OrderIntakeList'));
 const NotFound             = lazyWithRetry(() => import('./components/NotFound'));
@@ -199,6 +200,8 @@ function App() {
             {/* Purchase Dashboard — the O2D Dashboard for Purchase FMS: everyone sees their own
                 Purchase tasks; fms.manageDoers (MD / doer managers) the whole company */}
             <Route path="/purchase/dashboard" element={<PurchaseDashboard />} />
+            {/* Its calendar card's ⤢ — the Dispatch Calendar page's layout on Purchase data */}
+            <Route path="/purchase/delivery-calendar" element={<ItemDeliveryCalendarPage />} />
 
             {/* IMS — Packaging & Consumables inventory */}
             <Route path="/ims" element={<ImsDashboard />} />

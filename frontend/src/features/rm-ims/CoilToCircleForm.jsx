@@ -987,7 +987,7 @@ const CoilToCircleForm = ({
       renderOption={(props, o) => (
         <li {...props} key={o.key} data-testid="batch-option">
           <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 700, color: O2D.ink }}>
+            <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.8rem', fontWeight: 700, color: O2D.ink }}>
               Batch {o.batchNo || '—'}
               <Box component="span" sx={{ fontWeight: 600, color: O2D.body }}> · {o.skuCode}{o.skuName ? ` — ${o.skuName}` : ''}</Box>
             </Typography>
@@ -1036,7 +1036,7 @@ const CoilToCircleForm = ({
       renderOption={(props, o) => (
         <li {...props} key={o.skuId}>
           <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }}>{o.skuName}</Typography>
+            <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }}>{o.skuName}</Typography>
             <Typography sx={{ fontSize: '0.68rem', color: O2D.sub }}>{o.skuCode}{Number.isFinite(o.onHand) ? ` · ${num(o.onHand)} in store` : ''}</Typography>
           </Box>
         </li>
@@ -1400,7 +1400,7 @@ const CoilToCircleForm = ({
                       renderOption={(props, o) => (
                         <li {...props} key={o.skuId}>
                           <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }}>{o.skuName}</Typography>
+                            <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }}>{o.skuName}</Typography>
                             {/* A circle the client approved that the overview did
                                 not price yet has no stock figure — say nothing
                                 rather than print a zero it does not mean. */}

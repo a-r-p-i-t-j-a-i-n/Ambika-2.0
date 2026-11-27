@@ -276,7 +276,7 @@ const navSectionsSimple = [
               // detail) the step lists open; Master Data and Vendor Details keep
               // their own /procurement paths (the longer match wins).
               // Everyone sees their own Purchase tasks; fms.manageDoers the whole company.
-              { text: 'Purchase Dashboard', icon: <LayoutDashboard size={19} />, path: '/purchase/dashboard' },
+              { text: 'Purchase Dashboard', icon: <LayoutDashboard size={19} />, path: '/purchase/dashboard', match: ['/purchase/delivery-calendar'] },
               { text: 'Purchase FMS',   icon: <Workflow size={19} />, path: '/purchase-fms', match: ['/procurement'] },
               // PO rate change requests (Requests / History). Open to every
               // Purchase FMS user like the lists; only approvers get Approve /
@@ -485,6 +485,7 @@ const PAGE_TITLES = {
   '/o2d-fms/dashboard':      'O2D FMS — Management View',
   '/o2d/dashboard':          'O2D Dashboard',
   '/purchase/dashboard':     'Purchase Dashboard',
+  '/purchase/delivery-calendar': 'Item Delivery Calendar',
   '/o2d-fms/scores':         'MIS Scoring',
   '/o2d-fms/config':         'O2D FMS — Step Catalog',
   '/o2d-fms/templates':      'O2D FMS — Task Templates',
@@ -1084,12 +1085,11 @@ const MainLayout = () => {
                 <Box sx={{ minWidth: 0, flexGrow: 1 }}>
                   <Typography
                     className="user-name"
-                    sx={{ fontSize: '0.82rem', fontWeight: 700, color: 'text.primary', lineHeight: 1.2, transition: 'color 0.15s' }}
-                    noWrap
+                    sx={{ fontSize: '0.82rem', fontWeight: 700, color: 'text.primary', lineHeight: 1.2, transition: 'color 0.15s', overflowWrap: 'anywhere' }}
                   >
                     {user?.name || 'Loading…'}
                   </Typography>
-                  <Typography sx={{ fontSize: '0.7rem', fontWeight: 500, color: 'text.secondary' }} noWrap>
+                  <Typography sx={{ fontSize: '0.7rem', fontWeight: 500, color: 'text.secondary', overflowWrap: 'anywhere' }}>
                     {user?.role || 'Member'}
                   </Typography>
                 </Box>

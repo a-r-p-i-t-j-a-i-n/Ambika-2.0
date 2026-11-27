@@ -87,7 +87,7 @@ const Choice = ({ selected, onClick, children, sub, more, testId }) => (
     <Box sx={{ width: 16, display: 'flex', color: O2D.brand, flexShrink: 0 }}>{selected && <Check size={14} />}</Box>
     <Box sx={{ flex: 1, minWidth: 0 }}>
       <Typography sx={{ fontSize: '0.8rem', fontWeight: selected ? 700 : 500, color: O2D.ink }}>{children}</Typography>
-      {sub && <Typography noWrap sx={{ fontSize: '0.66rem', color: O2D.sub }}>{sub}</Typography>}
+      {sub && <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.66rem', color: O2D.sub }}>{sub}</Typography>}
     </Box>
     {more && <ChevronRight size={14} color={O2D.sub} />}
   </MenuItem>
@@ -310,7 +310,7 @@ export const CuttingFilterBar = ({
           <li {...props} key={o.skuId}>
             <Box sx={{ minWidth: 0 }}>
               <Typography noWrap sx={{ fontSize: '0.78rem', fontWeight: 700, color: O2D.ink }}>{o.skuCode}</Typography>
-              <Typography noWrap sx={{ fontSize: '0.66rem', color: O2D.sub }}>{o.skuName} · {num(o.cuts)} cut{o.cuts === 1 ? '' : 's'}</Typography>
+              <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.66rem', color: O2D.sub }}>{o.skuName} · {num(o.cuts)} cut{o.cuts === 1 ? '' : 's'}</Typography>
             </Box>
           </li>
         )}
@@ -336,7 +336,7 @@ export const CuttingFilterBar = ({
           <li {...props} key={o.skuId}>
             <Box sx={{ minWidth: 0 }}>
               <Typography noWrap sx={{ fontSize: '0.78rem', fontWeight: 700, color: O2D.ink }}>{o.skuCode}</Typography>
-              <Typography noWrap sx={{ fontSize: '0.66rem', color: O2D.sub }}>{o.skuName} · {num(o.rounds)} round{o.rounds === 1 ? '' : 's'}</Typography>
+              <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.66rem', color: O2D.sub }}>{o.skuName} · {num(o.rounds)} round{o.rounds === 1 ? '' : 's'}</Typography>
             </Box>
           </li>
         )}
@@ -446,9 +446,11 @@ export const WhereCut = ({ location }) => {
     <Tooltip arrow slotProps={O2D_TIP} title={t.meaning}>
       <Chip size="small" icon={<Icon size={12} />} label={`${location} · ${t.short}`}
         sx={{
-          height: 22, fontWeight: 700, fontSize: '0.66rem', borderRadius: '6px',
+          // Grows a line rather than cutting "JW001 · Job work" with "…" in a narrow column.
+          height: 'auto', minHeight: 22, fontWeight: 700, fontSize: '0.66rem', borderRadius: '6px',
           bgcolor: t.bg, color: t.color, border: `1px solid ${t.border}`,
-          '& .MuiChip-icon': { color: t.color, ml: 0.7, mr: -0.3 }, '& .MuiChip-label': { px: 0.8 },
+          '& .MuiChip-icon': { color: t.color, ml: 0.7, mr: -0.3 },
+          '& .MuiChip-label': { px: 0.8, py: '3px', whiteSpace: 'normal', overflowWrap: 'anywhere' },
         }} />
     </Tooltip>
   );

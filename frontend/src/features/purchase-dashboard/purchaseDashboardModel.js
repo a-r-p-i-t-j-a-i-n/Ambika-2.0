@@ -344,6 +344,13 @@ export const purchaseInsights = (allRows, view, kpis) => {
     const avg = ordered.reduce((a, r) => a + Math.min(1, r.receivedQty / r.orderedQty), 0) / ordered.length;
     lines.push(`Average receipt across indents with a PO is ${Math.round(avg * 100)}%.`);
   }
+  // Received is not completed: say which indents have every PO line in but are
+  // still open, and at which step (e.g. 1.4 Create PO for items still to order).
+  const receivedOpen = allRows.filter((r) => isPendingRow(r) && r.poNumbers.length && r.orderedQty > 0 && r.receivedQty >= r.orderedQty);
+  if (receivedOpen.length) {
+    const at = [...new Set(receivedOpen.map((r) => (r.current ? `${r.current.code} ${r.current.name}` : 'the next step')))];
+    lines.push(`${plural(receivedOpen.length, 'indent has', 'indents have')} every PO line received but ${receivedOpen.length === 1 ? 'is' : 'are'} still open at ${at.join(', ')} — not completed until closed or finally paid.`);
+  }
   if (kpis?.posPastDue) lines.push(`${plural(kpis.posPastDue, 'released PO is', 'released POs are')} past the expected delivery date.`);
 
   const worst = allRows.filter((r) => r.group === 'OVERDUE' && r.current?.overdueMins)

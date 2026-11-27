@@ -1,5 +1,5 @@
 // ── O2D Dashboard building blocks, styled after the client's design ──────────
-import React, { createElement, useState } from 'react';
+import React, { createElement, useLayoutEffect, useRef, useState } from 'react';
 import { Box, ButtonBase, Dialog, Paper, Tooltip, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { Activity, CircleCheck, CircleX, Clock, Maximize2, TriangleAlert, Workflow, X } from 'lucide-react';
@@ -324,10 +324,71 @@ export const Insights = ({ lines, big }) => (
 );
 
 /**
- * Vertical bars with a coloured tag under each, biggest first. Clicking a bar
- * filters the page; the selected one's tag turns dark.
+ * A bar's full name (Bars with labelLines = 0): wraps between words, and steps
+ * its font down (10.5 → 8.5px) until its longest word fits the column, so a
+ * word like "Transparent" is not split in the middle. Re-fits on resize.
  */
-export const Bars = ({ bars, colors, height = 330, selected, onSelect, format = fmtNum, emptyText }) => {
+const FIT_MAX = 10.5;
+const FIT_MIN = 8.5;
+const FitLabel = ({ text }) => {
+  const ref = useRef(null);
+  const [size, setSize] = useState(FIT_MAX);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const ctx = document.createElement('canvas').getContext('2d');
+    const fit = () => {
+      const cs = getComputedStyle(el);
+      const room = el.clientWidth;
+      if (!room) return;
+      const words = String(text).split(/\s+/).filter(Boolean);
+      let next = FIT_MAX;
+      for (; next > FIT_MIN; next -= 0.5) {
+        ctx.font = `${cs.fontWeight} ${next}px ${cs.fontFamily}`;
+        if (words.every((w) => ctx.measureText(w).width <= room)) break;
+      }
+      setSize(next);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text]);
+  return (
+    <Box
+      ref={ref}
+      component="span"
+      data-bar-label=""
+      sx={{ display: 'block', textAlign: 'center', lineHeight: 1.25, overflowWrap: 'break-word', fontWeight: 700, fontSize: `${size}px` }}
+    >
+      {text}
+    </Box>
+  );
+};
+
+/**
+ * Vertical bars with a coloured tag under each, biggest first. Clicking a bar
+ * filters the page; the selected one's tag turns dark. `labelLines` caps the
+ * tag at that many lines; 0 shows the whole name (wrapping between words, for
+ * long item names): then each column keeps at least COL_MIN px, and when not
+ * all bars fit the chart shows the biggest ones that do, with a note — so no
+ * name is ever cut (the ⤢ expand window is wider and shows more).
+ */
+const COL_MIN = 62;
+const COL_GAP = 4;
+export const Bars = ({ bars, colors, height = 330, selected, onSelect, format = fmtNum, emptyText, labelLines = 2 }) => {
+  const full = !labelLines;
+  const boxRef = useRef(null);
+  const [room, setRoom] = useState(0);
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!full || !el) return undefined;
+    const measure = () => setRoom(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [full, bars.length]);
   if (!bars.length) {
     return (
       <Box sx={{ height, display: 'grid', placeItems: 'center', px: 2 }}>
@@ -336,14 +397,19 @@ export const Bars = ({ bars, colors, height = 330, selected, onSelect, format = 
     );
   }
   const max = Math.max(1, ...bars.map((b) => b.value));
-  return (
+  const fits = full && room ? Math.max(1, Math.floor((room + COL_GAP) / (COL_MIN + COL_GAP))) : bars.length;
+  const shown = bars.slice(0, fits);
+  const hidden = bars.length - shown.length;
+  const grid = (
     <Box
+      data-bars-grid=""
       sx={{
-        height, display: 'grid', gap: 1.5, alignItems: 'end', justifyContent: 'center',
-        gridTemplateColumns: `repeat(${bars.length}, minmax(0, 120px))`,
+        display: 'grid', gap: full ? `${COL_GAP}px` : 1.5, alignItems: 'end', justifyContent: 'center',
+        gridTemplateColumns: `repeat(${shown.length}, minmax(0, 120px))`,
+        ...(full ? { flex: 1, minHeight: 0 } : { height }),
       }}
     >
-      {bars.map((b, i) => {
+      {shown.map((b, i) => {
         const col = colors[i % colors.length];
         const on = selected === b.key;
         return (
@@ -363,20 +429,41 @@ export const Bars = ({ bars, colors, height = 330, selected, onSelect, format = 
                 }}
               />
             </Box>
+            {/* The tag's padding sits on the outer box, so the line clamp cuts
+                cleanly after `labelLines` lines (no half line showing below). */}
             <Box
               component="span"
               sx={{
-                maxWidth: '100%', overflow: 'hidden', textAlign: 'center', lineHeight: 1.25,
-                display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', // long names wrap to two lines
-                fontSize: 11, fontWeight: 700, px: 1.1, py: '3px', borderRadius: '10px',
+                maxWidth: '100%', flexShrink: 0, ...(full ? { width: '100%' } : null), px: full ? 0.5 : 1.1, py: '3px', borderRadius: '10px',
                 bgcolor: on ? T.ink : `${col}26`, color: on ? '#fff' : col,
               }}
             >
-              {b.name}
+              {full ? <FitLabel text={b.name} /> : (
+                <Box
+                  component="span"
+                  sx={{
+                    display: '-webkit-box', overflow: 'hidden', WebkitLineClamp: labelLines, WebkitBoxOrient: 'vertical',
+                    textAlign: 'center', lineHeight: 1.25, overflowWrap: 'break-word', fontSize: 11, fontWeight: 700,
+                  }}
+                >
+                  {b.name}
+                </Box>
+              )}
             </Box>
           </ButtonBase>
         );
       })}
+    </Box>
+  );
+  if (!full) return grid;
+  return (
+    <Box ref={boxRef} sx={{ height, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+      {grid}
+      {hidden > 0 && (
+        <Typography sx={{ fontSize: 11, color: T.muted, textAlign: 'center' }}>
+          {`Showing the top ${shown.length} of ${bars.length} — open ⤢ or widen the window to see all.`}
+        </Typography>
+      )}
     </Box>
   );
 };
@@ -396,8 +483,11 @@ export const StatBox = ({ label, value, bg, active, onClick, big }) => (
   </ButtonBase>
 );
 
-/** A Quick Overview line: date, owner, name over step, status dot. */
-export const OverviewItem = ({ date, person, title, sub, overdue, done, onClick, big }) => (
+/**
+ * A Quick Overview line: date, owner, name over step, status dot. `wrap` lets a
+ * long name / detail run onto more lines instead of being cut with "…".
+ */
+export const OverviewItem = ({ date, person, title, sub, overdue, done, onClick, big, wrap = false }) => (
   <ButtonBase
     onClick={onClick}
     sx={{
@@ -408,8 +498,8 @@ export const OverviewItem = ({ date, person, title, sub, overdue, done, onClick,
     <Typography sx={{ fontSize: 10.5, fontWeight: 700, color: T.text2, minWidth: 46 }}>{date}</Typography>
     <PersonAvatar name={person} />
     <Box sx={{ minWidth: 0 }}>
-      <Typography noWrap sx={{ fontSize: big ? 15 : 12, fontWeight: 600, color: T.text }}>{title}</Typography>
-      <Typography noWrap sx={{ fontSize: big ? 12 : 10.5, color: T.muted }}>{sub}</Typography>
+      <Typography noWrap={!wrap} sx={{ fontSize: big ? 15 : 12, fontWeight: 600, color: T.text, ...(wrap ? { overflowWrap: 'anywhere' } : null) }}>{title}</Typography>
+      <Typography noWrap={!wrap} sx={{ fontSize: big ? 12 : 10.5, color: T.muted, ...(wrap ? { overflowWrap: 'anywhere' } : null) }}>{sub}</Typography>
     </Box>
     <Box
       sx={{

@@ -270,6 +270,11 @@ function buildCalendarSheet({
   // Extra / renamed card types, e.g. { delivered: { short: 'DEL', color } } for
   // the Item Delivery Calendar. Without it the Dispatch types apply unchanged.
   types = null,
+  // Opt-in (Item Delivery Calendar): a busy week takes only the height its
+  // cards need (within MIN / MAX_ROW_MM); the page height left over is shared
+  // by every week, so one busy week does not fill the sheet on its own. Off by
+  // default — the Dispatch sheet is unchanged.
+  balanceRows = false,
 } = {}) {
   const TYPES = types ? { ...TYPE, ...types } : TYPE;
   const monthStart = dayjs(month).startOf('month');
@@ -349,6 +354,14 @@ function buildCalendarSheet({
   if (busySum > 0 && Math.abs(busySum - forBusy) > 0.5) {
     const k = forBusy / busySum;
     rowMm = rowMm.map((v, i) => (rowDemand[i] > 0 ? v * k : v));
+  }
+
+  if (balanceRows) {
+    rowMm = rowMm.map((v, i) => (rowDemand[i] > 0
+      ? Math.min(v, Math.max(MIN_ROW_MM, Math.min(MAX_ROW_MM, rowDemand[i] + DATE_LINE_MM + LINE_MM)))
+      : v));
+    const spare = AVAIL_MM - rowMm.reduce((sum, v) => sum + v, 0);
+    if (spare > 0) rowMm = rowMm.map((v) => v + spare / weeks);
   }
 
   // Each cell is laid out against ITS OWN row's budget, not a global one.

@@ -228,12 +228,17 @@ export const ImsNav = ({ items = IMS_NAV, accent = O2D.brand }) => {
 // STOCK_TOKENS, so a colour never means two different things across the areas.
 // `actionsInline` (opt-in): from a desktop width (lg) up, the title block and
 // the actions share one row — title + description on the left, every action on
-// the right in a single row; the description shortens with "…" (full text on
-// hover) rather than pushing the actions down. Below lg it wraps as before.
+// the right in a single row; a long description wraps onto a second line (it
+// is never cut with "…"). Below lg the whole header wraps as before.
 // `contentSx` (opt-in) styles the content column — the O2D screens use it to give
 // their panels and tables the Fluent look in one place. Omitted, nothing changes.
 export const ImsShell = ({ icon: Icon, title, subtitle, actions, children, nav = true, navItems, maxWidth, onBack, backLabel = 'Back', accent = O2D.brand, actionsInline = false, contentSx }) => (
-  <Box sx={{ minHeight: '100vh', bgcolor: O2D.canvas }}>
+  <Box sx={{
+    minHeight: '100vh', bgcolor: O2D.canvas,
+    // A dropdown's chosen value wraps inside its box rather than being cut
+    // with "…" when the form column is narrow (every IMS screen).
+    '& .MuiInputBase-root .MuiSelect-select.MuiSelect-select': { whiteSpace: 'normal', overflowWrap: 'anywhere' },
+  }}>
     <Box sx={{ position: 'sticky', top: 0, zIndex: 6, bgcolor: O2D.surface, borderBottom: `1px solid ${O2D.line}` }}>
       <Stack direction="row" alignItems="center" spacing={1.25} flexWrap="wrap" useFlexGap
         data-testid={actionsInline ? 'ims-header' : undefined}
@@ -259,8 +264,7 @@ export const ImsShell = ({ icon: Icon, title, subtitle, actions, children, nav =
         <Box sx={{ minWidth: 0, mr: 'auto', ...(actionsInline ? { flex: { lg: '1 1 auto' } } : null) }}>
           <Typography sx={{ fontSize: '1rem', fontWeight: 800, color: O2D.ink, lineHeight: 1.2 }}>{title}</Typography>
           {subtitle && (
-            <Typography noWrap title={actionsInline && typeof subtitle === 'string' ? subtitle : undefined}
-              sx={{ fontSize: '0.72rem', color: O2D.sub }}>{subtitle}</Typography>
+            <Typography sx={{ fontSize: '0.72rem', color: O2D.sub, overflowWrap: 'anywhere' }}>{subtitle}</Typography>
           )}
         </Box>
         {actionsInline && actions
@@ -347,12 +351,12 @@ export const KpiTile = ({ label, value, sub, color = O2D.brand, icon: Icon, onCl
           </Box>
         )}
         <Box sx={{ minWidth: 0 }}>
-          <Typography noWrap sx={{
-            fontSize: '0.62rem', fontWeight: 800, letterSpacing: '0.05em',
+          <Typography sx={{
+            overflowWrap: 'anywhere', fontSize: '0.62rem', fontWeight: 800, letterSpacing: '0.05em',
             textTransform: 'uppercase', color: O2D.sub,
           }}>{label}</Typography>
           <Typography sx={{ fontWeight: 800, fontSize: '1.15rem', lineHeight: 1.15, color }}>{value}</Typography>
-          {sub && <Typography noWrap sx={{ fontSize: '0.65rem', color: O2D.faint }}>{sub}</Typography>}
+          {sub && <Typography sx={{ fontSize: '0.65rem', color: O2D.faint, overflowWrap: 'anywhere' }}>{sub}</Typography>}
         </Box>
       </Stack>
     </Paper>
@@ -937,9 +941,9 @@ export const ItemMultiPicker = ({
                       row sits directly over "Add selected", and an interactive
                       tooltip lingers there and eats the click. */}
                   <Tooltip arrow disableInteractive slotProps={PICKER_TIP} title={`${o.skuName} · ${o.skuCode}`}>
-                    <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 600, color: O2D.ink, lineHeight: 1.3 }}>{o.skuName}</Typography>
+                    <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.8rem', fontWeight: 600, color: O2D.ink, lineHeight: 1.3 }}>{o.skuName}</Typography>
                   </Tooltip>
-                  <Typography noWrap sx={{ fontSize: '0.68rem', color: O2D.sub, lineHeight: 1.3 }}>
+                  <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.68rem', color: O2D.sub, lineHeight: 1.3 }}>
                     {o.unit || '—'} · {num(o.onHand)} available
                   </Typography>
                 </Box>

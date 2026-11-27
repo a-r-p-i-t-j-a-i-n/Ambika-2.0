@@ -37,7 +37,7 @@ const Metric = ({ label, value, hint, sub, tone }) => (
     <Typography sx={{ fontSize: '0.95rem', fontWeight: 800, color: tone || O2D.ink, fontVariantNumeric: 'tabular-nums', lineHeight: 1.3 }}>
       {value}
     </Typography>
-    {sub && <Typography noWrap sx={{ fontSize: '0.62rem', color: O2D.faint }}>{sub}</Typography>}
+    {sub && <Typography sx={{ fontSize: '0.62rem', color: O2D.faint, overflowWrap: 'anywhere' }}>{sub}</Typography>}
   </Box>
 );
 
@@ -377,7 +377,7 @@ const RmImsCoilLineage = () => {
                                   {x.circles.map((c, i) => (
                                     <TableRow key={`${x.conversionId}-${c.skuCode}-${i}`}>
                                       <TableCell sx={{ maxWidth: 220 }}>
-                                        <Typography noWrap sx={{ fontSize: '0.76rem', fontWeight: 600, color: O2D.ink }}>{c.itemName}</Typography>
+                                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.76rem', fontWeight: 600, color: O2D.ink }}>{c.itemName}</Typography>
                                         <Typography sx={{ fontSize: '0.63rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{c.skuCode}</Typography>
                                       </TableCell>
                                       <TableCell sx={{ fontSize: '0.72rem', color: O2D.sub }}>{c.sizeLabel || '—'}</TableCell>
@@ -431,7 +431,7 @@ const RmImsCoilLineage = () => {
                     </TableCell>
                     <TableCell sx={{ fontSize: '0.72rem', color: O2D.sub }}>{m.warehouse || '—'}</TableCell>
                     <TableCell sx={{ fontSize: '0.72rem', color: O2D.sub, maxWidth: 260 }}>
-                      <Typography noWrap sx={{ fontSize: '0.72rem', color: O2D.sub }}>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.72rem', color: O2D.sub }}>
                         {m.reason || m.remarks || m.refNumber || '—'}
                       </Typography>
                     </TableCell>

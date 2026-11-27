@@ -8,10 +8,10 @@
  * filters the whole page, and "Show all indents" clears it. The O2D building
  * blocks are reused as they are; only the data and the wording are Purchase.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, ButtonBase, CircularProgress, Typography } from '@mui/material';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
 import {
-  AlarmClock, BadgeIndianRupee, ChevronLeft, ChevronRight, CircleCheck, ClipboardList, Hourglass, Layers, PackageCheck, Scale,
+  AlarmClock, BadgeIndianRupee, CircleCheck, ClipboardList, Hourglass, Layers, PackageCheck, Scale,
   TimerOff, Truck, Wallet,
 } from 'lucide-react';
 import { useGetPurchaseDashboardDataQuery } from '../../store/api/purchaseDashboardApi';
@@ -23,6 +23,7 @@ import {
   OverviewItem, Person, ProgressCell, SplitRow, StatBox, ToneChip,
 } from '../o2d-dashboard/components/DashUi';
 import DashTable from '../o2d-dashboard/components/DashTable';
+import TileStrip from '../o2d-dashboard/components/TileStrip';
 import { upcomingOrders } from '../o2d-dashboard/dashboardModel';
 import {
   buildDeliveryEvents, buildPurchaseBoard, EMPTY_INDENT_FILTER, filterIndents, indentSplit, pctOf, PURCHASE_STAGE_MODES,
@@ -60,52 +61,6 @@ const SOURCE_LABEL = {
 // A tile whose figure comes from a list that could not be read shows "—".
 const TILE_SOURCE = { advanceDue: 'pis', rateChange: 'rateChanges', payables: 'vouchers' };
 
-// KPI strip: tiles in one row (no wrap, scrollbar hidden), ‹ › scroll it by
-// one tile; each arrow is disabled at its end. Same strip on mobile.
-const TILE_W = 210;
-const TILE_GAP = 10;
-const arrowSx = {
-  flexShrink: 0, width: 30, height: 80, borderRadius: '10px', border: `1px solid ${T.border}`, bgcolor: '#fff', color: T.text,
-  '&:hover': { bgcolor: T.surface2 }, '&.Mui-disabled': { opacity: 0.35 },
-};
-const TileStrip = ({ children }) => {
-  const ref = useRef(null);
-  const [ends, setEnds] = useState({ start: true, end: false });
-  const measure = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-    setEnds({ start: el.scrollLeft <= 1, end: el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 });
-  }, []);
-  useEffect(() => {
-    measure();
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [measure]);
-  const move = (dir) => ref.current?.scrollBy({ left: dir * (TILE_W + TILE_GAP), behavior: 'smooth' });
-  return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
-      <ButtonBase aria-label="Scroll tiles left" data-testid="kpi-strip-prev" disabled={ends.start} onClick={() => move(-1)} sx={arrowSx}>
-        <ChevronLeft size={16} />
-      </ButtonBase>
-      <Box
-        ref={ref}
-        onScroll={measure}
-        data-testid="kpi-strip"
-        sx={{
-          flex: 1, minWidth: 0, display: 'flex', flexWrap: 'nowrap', gap: `${TILE_GAP}px`, overflowX: 'auto', scrollSnapType: 'x mandatory',
-          scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' },
-          '& > *': { flex: `0 0 ${TILE_W}px`, scrollSnapAlign: 'start' },
-        }}
-      >
-        {children}
-      </Box>
-      <ButtonBase aria-label="Scroll tiles right" data-testid="kpi-strip-next" disabled={ends.end} onClick={() => move(1)} sx={arrowSx}>
-        <ChevronRight size={16} />
-      </ButtonBase>
-    </Box>
-  );
-};
-
 const Code = ({ children }) => (
   <Box component="code" sx={{ fontFamily: 'ui-monospace, SFMono-Regular, monospace', fontSize: 12.5, color: T.text, mr: 0.75 }}>{children}</Box>
 );
@@ -128,8 +83,12 @@ const PurchaseCompanyDashboard = ({ switcher, onDenied }) => {
   const kpis = useMemo(() => purchaseKpis(rows, data, now), [rows, data, now]);
   const view = useMemo(() => filterIndents(rows, f), [rows, f]);
   const viewAnySku = useMemo(() => filterIndents(rows, f, { skipSku: true }), [rows, f]);
-  const split = useMemo(() => indentSplit(view), [view]);
-  const insights = useMemo(() => purchaseInsights(rows, view, kpis), [rows, view, kpis]);
+  // Delay analytics counts every indent in view whatever status row is picked
+  // (the picked row / slice stays highlighted), so its figures never drop to 0
+  // just because one of them was clicked.
+  const viewAnyGroup = useMemo(() => filterIndents(rows, { ...f, group: '' }), [rows, f]);
+  const split = useMemo(() => indentSplit(viewAnyGroup), [viewAnyGroup]);
+  const insights = useMemo(() => purchaseInsights(rows, viewAnyGroup, kpis), [rows, viewAnyGroup, kpis]);
   const bars = useMemo(() => purchaseStageBars(viewAnySku, stg, now), [viewAnySku, stg, now]);
   const upcoming = useMemo(() => upcomingOrders(view), [view]);
   const vendors = useMemo(() => vendorOptions(rows), [rows]);
@@ -362,7 +321,8 @@ const PurchaseCompanyDashboard = ({ switcher, onDenied }) => {
           {(big) => (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, minHeight: 0, flex: 1 }}>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(0,1fr))' }, gap: 0.75 }}>
-                <StatBox big={big} label="Total" value={kpis.totalIndents} bg={STAT_BG.blue} active={!f.group && !f.kpi && via === 'All indents'} onClick={reset} />
+                <StatBox big={big} label="Total" value={kpis.totalIndents} bg={STAT_BG.blue} active={via === 'Total Indents'}
+                  onClick={() => { setF(EMPTY_INDENT_FILTER); setVia('Total Indents'); scrollToList(); }} />
                 <StatBox big={big} label="Completed" value={kpis.completed} bg={STAT_BG.green} active={f.group === 'COMPLETED'} onClick={() => toggleGroup('COMPLETED')} />
                 <StatBox big={big} label="Delayed" value={kpis.delayed} bg={STAT_BG.pink} active={f.group === 'OVERDUE'} onClick={() => toggleGroup('OVERDUE')} />
                 <StatBox big={big} label="Cancelled" value={kpis.cancelled} bg={STAT_BG.grey} active={f.group === 'CANCELLED'} onClick={() => toggleGroup('CANCELLED')} />

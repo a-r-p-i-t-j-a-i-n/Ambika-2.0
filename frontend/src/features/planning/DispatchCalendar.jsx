@@ -468,8 +468,11 @@ const DispatchCalendar = ({ compact = false, month = null, selectedDate = null, 
       <Paper elevation={0} sx={{ borderRadius: '8px', overflow: 'hidden', border: `1px solid ${GRID}`, bgcolor: O2D.surface }}>
         {!compact && (<>
         {/* ── Toolbar: month nav · filters · legend ── */}
-        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ px: { xs: 1.25, sm: 1.5 }, py: 0.75, flexWrap: { xs: 'wrap', md: 'nowrap' }, rowGap: 0.75, borderBottom: `1px solid ${GRID}` }}>
-          <Stack direction="row" alignItems="center" spacing={0.5}>
+        {/* Wraps onto a second line when the controls do not fit (e.g. 1280px with
+            the sidebar open) instead of squeezing the month nav under the view
+            toggle and pushing Export PDF off the edge. */}
+        <Stack direction="row" alignItems="center" spacing={0.75} useFlexGap sx={{ px: { xs: 1.25, sm: 1.5 }, py: 0.75, flexWrap: 'wrap', rowGap: 0.75, borderBottom: `1px solid ${GRID}` }}>
+          <Stack direction="row" alignItems="center" spacing={0.5} sx={{ flexShrink: 0 }}>
             <IconButton size="small" onClick={() => setCursor((c) => c.subtract(1, 'month'))} sx={{ border: `1px solid ${GRID}`, color: BRAND }}>
               <ChevronLeft size={17} />
             </IconButton>
@@ -515,14 +518,11 @@ const DispatchCalendar = ({ compact = false, month = null, selectedDate = null, 
                 })}
               </Box>
             </Popover>
-            <Button size="small" variant="outlined" onClick={() => setCursor(dayjs().startOf('month'))} sx={{ ml: 0.5, fontWeight: 700, py: 0.25 }}>
-              Today
-            </Button>
           </Stack>
 
           {/* Calendar ⇄ List view toggle — same data + filters, two ways to read it. */}
           <ToggleButtonGroup size="small" exclusive value={viewMode} onChange={(_, v) => v && setViewMode(v)}
-            sx={{ ml: 0.5, '& .MuiToggleButton-root': { px: 1, py: 0.4, textTransform: 'none', fontWeight: 700, fontSize: '0.74rem', color: O2D.body, borderColor: GRID, '&.Mui-selected': { bgcolor: alpha(BRAND, 0.12), color: BRAND_DK, '&:hover': { bgcolor: alpha(BRAND, 0.18) } } } }}>
+            sx={{ ml: 0.5, flexShrink: 0, '& .MuiToggleButton-root': { px: 1, py: 0.4, textTransform: 'none', fontWeight: 700, fontSize: '0.74rem', color: O2D.body, borderColor: GRID, '&.Mui-selected': { bgcolor: alpha(BRAND, 0.12), color: BRAND_DK, '&:hover': { bgcolor: alpha(BRAND, 0.18) } } } }}>
             <ToggleButton value="calendar"><LayoutGrid size={14} style={{ marginRight: 5 }} />Calendar</ToggleButton>
             <ToggleButton value="list"><ListIcon size={14} style={{ marginRight: 5 }} />List</ToggleButton>
           </ToggleButtonGroup>
@@ -569,7 +569,7 @@ const DispatchCalendar = ({ compact = false, month = null, selectedDate = null, 
             startIcon={downloading ? <CircularProgress size={13} color="inherit" /> : <Download size={15} />}
             endIcon={<ChevronDown size={13} />}
             onClick={(e) => setExportAnchor(e.currentTarget)}
-            sx={{ height: 32, fontWeight: 800, whiteSpace: 'nowrap', textTransform: 'none', flexShrink: 0, borderRadius: '6px', px: 1.5 }}>
+            sx={{ height: 32, fontWeight: 800, whiteSpace: 'nowrap', textTransform: 'none', flexShrink: 0, borderRadius: '6px', px: 1.5, ml: 'auto' }}>
             {downloading ? 'Preparing…' : 'Export PDF'}
           </Button>
           <Menu

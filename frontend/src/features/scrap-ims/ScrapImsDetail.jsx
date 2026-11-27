@@ -128,7 +128,7 @@ const ScrapImsDetail = () => {
                 <TableRow key={c._id || i} hover>
                   <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{i + 1}</TableCell>
                   <TableCell sx={{ maxWidth: 220 }}>
-                    <Typography noWrap sx={{ fontSize: '0.78rem', fontWeight: 600, color: O2D.ink }}>{c.circleSkuName}</Typography>
+                    <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.78rem', fontWeight: 600, color: O2D.ink }}>{c.circleSkuName}</Typography>
                     <Typography sx={{ fontSize: '0.64rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{c.circleSkuCode}</Typography>
                   </TableCell>
                   <TableCell sx={{ fontSize: '0.73rem', color: O2D.sub }}>{c.sizeLabel || '—'}</TableCell>

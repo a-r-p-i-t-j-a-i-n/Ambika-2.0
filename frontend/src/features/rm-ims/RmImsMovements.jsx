@@ -20,7 +20,7 @@ const RecordedBy = ({ name }) => (name ? (
       width: 24, height: 24, borderRadius: '50%', display: 'grid', placeItems: 'center', flexShrink: 0,
       fontSize: '0.6rem', fontWeight: 800, bgcolor: FLUENT.lavender.tint, color: FLUENT.lavender.accent, border: `1px solid ${FLUENT.lavender.border}`,
     }}>{initialsOf(name)}</Box>
-    <Typography noWrap sx={{ fontSize: '0.76rem', color: O2D.body }} title={name}>{name}</Typography>
+    <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.76rem', color: O2D.body }} title={name}>{name}</Typography>
   </Stack>
 ) : <Typography sx={{ fontSize: '0.72rem', color: O2D.faint }}>—</Typography>);
 import { DateSortField } from './cuttingShared';
@@ -220,7 +220,7 @@ const RmImsMovements = () => {
               <li {...props} key={o.skuId}>
                 <Box sx={{ minWidth: 0 }}>
                   <Typography noWrap sx={{ fontSize: '0.78rem', fontWeight: 700, color: O2D.ink }}>{o.skuCode}</Typography>
-                  <Typography noWrap sx={{ fontSize: '0.66rem', color: O2D.sub }}>{o.skuName}</Typography>
+                  <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.66rem', color: O2D.sub }}>{o.skuName}</Typography>
                 </Box>
               </li>
             )}
@@ -300,7 +300,7 @@ const RmImsMovements = () => {
                           onClick={() => r.skuId && navigate(`/rm-ims/item/${r.skuId}`)}>
                           <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{page * limit + i + 1}</TableCell>
                           <TableCell sx={{ maxWidth: 300 }}>
-                            <Typography noWrap sx={{ fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
+                            <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
                             <Typography sx={{ fontSize: '0.65rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{r.skuCode}</Typography>
                           </TableCell>
                           <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: moveToken('IN').color, fontWeight: 700 }}>{r.in ? `+${num(r.in)}` : '—'}</TableCell>
@@ -398,7 +398,7 @@ const RmImsMovements = () => {
                     </TableCell>
                     <TableCell sx={{ maxWidth: 260 }}>
                       <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
-                        <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 700, color: O2D.ink, minWidth: 0 }} title={m.skuName}>{m.skuName}</Typography>
+                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.8rem', fontWeight: 700, color: O2D.ink, minWidth: 0 }} title={m.skuName}>{m.skuName}</Typography>
                         {kind && <KindChip kind={kind} withHint={false} />}
                       </Stack>
                       <Typography sx={{ fontSize: '0.66rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{m.skuCode}</Typography>
@@ -418,7 +418,7 @@ const RmImsMovements = () => {
                         : <Typography sx={{ fontSize: '0.72rem', color: O2D.faint }}>—</Typography>}
                     </TableCell>
                     <TableCell sx={{ maxWidth: 180 }}>
-                      <Typography noWrap sx={{ fontSize: '0.74rem', color: O2D.body }} title={m.refNumber || m.refType}>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.74rem', color: O2D.body }} title={m.refNumber || m.refType}>
                         {m.refNumber || m.refType || '—'}
                       </Typography>
                     </TableCell>
