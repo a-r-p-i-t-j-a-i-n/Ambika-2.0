@@ -9,7 +9,7 @@ import {
 } from '@mui/material';
 import {
   ArrowLeft, Pencil, Send, Ban, Banknote, Building2, FileText, ReceiptText,
-  FileSpreadsheet, Wallet, Info, Download, Eye, ArrowRight,
+  FileSpreadsheet, Wallet, Info, Download, Eye, ArrowRight, PenTool,
 } from 'lucide-react';
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
@@ -109,6 +109,9 @@ const VoucherPanel = ({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
   const [previewVoucher, setPreviewVoucher] = useState(null);
+  // Set when the MD opened the PDF via "Review & Sign": the preview's Sign
+  // button calls it (opens the MD Approval card's sign dialog).
+  const [previewSign, setPreviewSign] = useState(null);
 
   const [postVoucher, { isLoading: posting }] = usePostVoucherMutation();
   const [cancelVoucher, { isLoading: cancelling }] = useCancelVoucherMutation();
@@ -163,7 +166,10 @@ const VoucherPanel = ({
   // backend's generatePdf is safe to call pre-signature — it never signs, never
   // changes approval/financial state, and for an already MD-approved voucher it
   // just returns the existing signed PDF untouched instead of re-rendering it.
-  const doPreviewPdf = async () => {
+  // `opts.onSign` — opened from the MD Approval card's "Review & Sign": the
+  // preview then carries a Sign Document button (a plain click passes an event).
+  const doPreviewPdf = async (opts) => {
+    const onSign = typeof opts?.onSign === 'function' ? opts.onSign : null;
     try {
       const res = await generatePdf({ id: v._id }).unwrap();
       setPreviewVoucher({
@@ -171,6 +177,7 @@ const VoucherPanel = ({
         voucherPdfUrl: res?.data?.voucherPdfUrl || v.voucherPdfUrl,
         voucherPdfFileName: res?.data?.voucherPdfFileName || v.voucherPdfFileName,
       });
+      setPreviewSign(() => onSign); // a function in state needs the updater form
       setPdfPreviewOpen(true);
     } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to generate PDF', { variant: 'error' }); }
   };
@@ -462,6 +469,7 @@ const VoucherPanel = ({
             onPreviewPdf={doPreviewPdf}
             skip={v.approvalStatus === 'NOT_REQUIRED'}
             dense
+            combinedSign
           />
         </Box>
 
@@ -527,7 +535,17 @@ const VoucherPanel = ({
       </Box>
 
       <VoucherFormDialog open={formOpen} voucher={v} onClose={() => setFormOpen(false)} />
-      <VoucherPdfPreview open={pdfPreviewOpen} voucher={previewVoucher || v} onClose={() => { setPdfPreviewOpen(false); setPreviewVoucher(null); }} />
+      <VoucherPdfPreview
+        open={pdfPreviewOpen}
+        voucher={previewVoucher || v}
+        onClose={() => { setPdfPreviewOpen(false); setPreviewVoucher(null); setPreviewSign(null); }}
+        action={previewSign && (
+          <Button variant="contained" color="success" startIcon={<PenTool size={15} />} data-testid="voucher-preview-sign"
+            onClick={() => { const sign = previewSign; setPdfPreviewOpen(false); setPreviewVoucher(null); setPreviewSign(null); sign(); }}>
+            Sign Document
+          </Button>
+        )}
+      />
       <TallyEntryFormDialog open={tallyFormOpen} presetVoucher={v} onClose={() => setTallyFormOpen(false)} />
       <FinalPaymentFormDialog open={paymentFormOpen} presetVoucher={v} onClose={() => setPaymentFormOpen(false)} />
 

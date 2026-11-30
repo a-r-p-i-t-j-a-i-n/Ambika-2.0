@@ -291,7 +291,13 @@ const run = async () => {
   await drawer.waitFor({ timeout: 10000 });
   await page.waitForTimeout(1000);
   check('panel: voucher details (net payable, Tally)', /Net Payable/i.test(flat(await drawer.innerText())) && /INV-MDA-1/.test(flat(await drawer.innerText())));
-  await drawer.getByTestId('md-approve').click();
+  // Voucher: ONE "Review & Approve" button (no separate View PDF / Approve) —
+  // it opens the PDF, whose "Approve & Sign" opens the signature dialog.
+  check('voucher panel: one "Review & Approve" button, no separate Approve', (await drawer.getByTestId('md-review-approve').count()) === 1
+    && (await drawer.getByTestId('md-approve').count()) === 0);
+  await drawer.getByTestId('md-review-approve').click();
+  const reviewSign = page.getByTestId('md-preview-approve');
+  if (await reviewSign.waitFor({ timeout: 10000 }).then(() => true, () => false)) await reviewSign.click(); // no PDF yet → straight to signing
   await signAsMd(page);
   check('voucher approved', await h.toast(/MD Approved/));
   await page.keyboard.press('Escape');

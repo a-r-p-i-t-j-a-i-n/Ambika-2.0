@@ -5,8 +5,6 @@
 import { Router } from 'express';
 import { protect } from '../../../middleware/auth.middleware.js';
 import { attachUserPermissions, requirePermission } from '../../../middleware/permission.middleware.js';
-import { PO_APPROVE_PERMISSION } from './poApproval.js';
-import { requirePermissionOrDesignated } from '../approvers/purchaseApprovers.js';
 import validate from '../../../middleware/validate.js';
 import { purchaseOrderController as c } from './purchaseOrder.controller.js';
 import {
@@ -72,12 +70,15 @@ router.post('/:id/pdf', validate(mongoIdParamSchema, 'params'), c.generatePdf);
 router.patch('/:id/terms', validate(mongoIdParamSchema, 'params'), validate(updatePoTermsSchema), c.updateTerms);
 // Draft → submitted for approval (poSubmission.js). Approval stays a separate step.
 router.post('/:id/submit', validate(mongoIdParamSchema, 'params'), c.submit);
-// Approve / reject: procurement.approve (MD always) — or the designated purchase
-// approver, who can decide a NEW-vendor PO. The service re-checks exactly which
-// of the two the PO needs and refuses the PO's own makers (poApproval.js).
+// Approve / reject — decided entirely in the service, because who may decide
+// depends on the PO itself (poApproval.js):
+//   - a NEW-vendor PO: only the MD or the designated purchase approver;
+//   - any other PO: procurement.approve (MD always) OR a doer of the PO Approval
+//     step in Doer Assignment.
+// It also applies maker-checker. No permission gate here: a route gate would
+// turn away PO Approval doers before the service could recognise them.
 router.post('/:id/approve',
   attachUserPermissions,
-  requirePermissionOrDesignated(PO_APPROVE_PERMISSION),
   validate(mongoIdParamSchema, 'params'),
   validate(approvePoSchema),
   c.approve);
