@@ -129,7 +129,7 @@ const ScrapByCoilPanel = ({ filters = {}, limit = 25 }) => {
                   </Typography>
                 </TableCell>
                 <TableCell sx={{ maxWidth: 200 }}>
-                  <Typography noWrap sx={{ fontSize: '0.76rem', fontWeight: 600, color: O2D.ink }}>{c.itemName}</Typography>
+                  <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.76rem', fontWeight: 600, color: O2D.ink }}>{c.itemName}</Typography>
                   <Typography sx={{ fontSize: '0.63rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{c.skuCode}</Typography>
                 </TableCell>
                 <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>
@@ -156,8 +156,8 @@ const ScrapByCoilPanel = ({ filters = {}, limit = 25 }) => {
                 </TableCell>
                 <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: O2D.ink }}>{num(c.rounds)}</TableCell>
                 <TableCell sx={{ maxWidth: 190 }}>
-                  <Typography noWrap sx={{ fontSize: '0.73rem', color: O2D.body }}>{c.supplier || '—'}</Typography>
-                  <Typography noWrap sx={{ fontSize: '0.63rem', color: O2D.sub }}>
+                  <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.73rem', color: O2D.body }}>{c.supplier || '—'}</Typography>
+                  <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.63rem', color: O2D.sub }}>
                     {[c.grnNo && `GRN ${c.grnNo}`, c.lastCutAt && `last cut ${dayjs(c.lastCutAt).format('DD MMM YY')}`].filter(Boolean).join(' · ') || '—'}
                   </Typography>
                 </TableCell>

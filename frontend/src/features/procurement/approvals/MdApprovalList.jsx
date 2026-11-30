@@ -2,10 +2,10 @@ import React, { useState } from 'react';
 import { serialColumn } from '../components/serialNumber';
 import { stepTimingColumns } from '../components/stepTimingColumns';
 import {
-  Box, Typography, Paper, TextField, InputAdornment, MenuItem, Grid, Autocomplete, Alert, Chip, Tooltip,
+  Box, Typography, Paper, TextField, InputAdornment, MenuItem, Grid, Autocomplete, Alert, Chip, Tooltip, IconButton,
 } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
-import { Search, ShieldCheck, Clock, BadgeCheck, CheckCheck, Wallet } from 'lucide-react';
+import { ArrowLeft, Search, ShieldCheck, Clock, BadgeCheck, CheckCheck, Wallet } from 'lucide-react';
 import { useGetMdApprovalsQuery } from '../../../store/api/procurementApi';
 import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
 import AdaptiveFilterBar from '../components/AdaptiveFilterBar';
@@ -31,7 +31,7 @@ import useRowNavigation, { rowNavigationGridSx } from '../common/useRowNavigatio
  * Rendered by the Purchase FMS hub at /purchase-fms/md-approvals, for MD users
  * only; GET /approvals is MD-only on the server as well.
  */
-const MdApprovalList = () => {
+const MdApprovalList = ({ onBack } = {}) => {
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
   const [searchInput, setSearchInput, search, resetSearch] = useDebouncedSearch('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -108,13 +108,23 @@ const MdApprovalList = () => {
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, ...pfmsPageSx }}>
       {/* Header */}
-      <Box>
-        <Typography sx={{ ...pfmsTitleSx, display: 'flex', alignItems: 'center', gap: 1 }}>
-          <ShieldCheck size={18} color="#b45309" /> MD Approval ({summary.total || 0})
-        </Typography>
-        <Typography sx={{ ...pfmsSubtitleSx, mt: 0.25 }}>
-          Every MD approval across Purchase FMS. Work continues while an approval is pending — only payment waits for it.
-        </Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        {onBack && (
+          <Tooltip title="Back">
+            <IconButton aria-label="Back" onClick={onBack} data-testid="md-approval-back"
+              sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}`, width: 38, height: 38, flexShrink: 0 }}>
+              <ArrowLeft size={18} />
+            </IconButton>
+          </Tooltip>
+        )}
+        <Box sx={{ minWidth: 0 }}>
+          <Typography sx={{ ...pfmsTitleSx, display: 'flex', alignItems: 'center', gap: 1 }}>
+            <ShieldCheck size={18} color="#b45309" /> MD Approval ({summary.total || 0})
+          </Typography>
+          <Typography sx={{ ...pfmsSubtitleSx, mt: 0.25 }}>
+            Every MD approval across Purchase FMS. Work continues while an approval is pending — only payment waits for it.
+          </Typography>
+        </Box>
       </Box>
 
       {/* POs waiting for approval — the MD can approve / reject any of them here. */}

@@ -294,7 +294,7 @@ const SourceCell = ({ r }) => (r.kind === 'UNLINKED' ? (
 const SkuCell = ({ r }) => (
   <>
     <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 700, color: O2D.ink }} title={r.skuCode}>{r.skuCode || '—'}</Typography>
-    <Typography noWrap sx={{ fontSize: '0.66rem', color: O2D.sub }} title={r.itemName}>{r.itemName || '—'}</Typography>
+    <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.66rem', color: O2D.sub }} title={r.itemName}>{r.itemName || '—'}</Typography>
   </>
 );
 
@@ -313,7 +313,7 @@ const CircleSkuCell = ({ r }) => {
         <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 700, color: '#4338ca' }}>
           {first.code}{rest.length > 0 && <Box component="span" sx={{ fontWeight: 600, color: O2D.sub, fontSize: '0.66rem' }}> +{rest.length} more</Box>}
         </Typography>
-        <Typography noWrap sx={{ fontSize: '0.66rem', color: O2D.sub }}>{first.name || '—'}</Typography>
+        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.66rem', color: O2D.sub }}>{first.name || '—'}</Typography>
       </Box>
     </Tooltip>
   );

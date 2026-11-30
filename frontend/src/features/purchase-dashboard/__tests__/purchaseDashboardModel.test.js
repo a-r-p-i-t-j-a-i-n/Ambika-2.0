@@ -196,3 +196,24 @@ test('a calendar day narrows the table to the indents behind that day', () => {
   const ids = filterIndents(rows, { ...EMPTY_INDENT_FILTER, day: 1, dayIndents: ['i4'] }).map((r) => r.id);
   assert.deepEqual(ids, ['i4']);
 });
+
+test('insights: an indent fully received but still open says so (received ≠ completed)', () => {
+  const s = src();
+  s.pos.push({ _id: 'p5', poNumber: 'PO-5', indentId: 'i5', vendorId: 'v9', vendorName: 'A-One Traders', poStatus: 'FULLY_RECEIVED', approvalStatus: 'APPROVED',
+    poDate: iso(NOW - 3 * DAY), expectedDeliveryDate: iso(NOW - DAY), grandTotal: 100, items: [{ itemName: 'Partition', skuCode: 'SG1', quantity: 10, receivedQty: 10, rate: 10 }] });
+  s.tasks.push({ _id: 't5', fmsKey: 'PURCHASE', status: 'OPEN', stepCode: '1.4', stepLabel: 'Create PO', entityType: 'INDENT', entityId: 'i5', entityRef: 'IND-5', plannedAt: null, doers: [] });
+  const { rows } = buildPurchaseBoard(s, NOW);
+  const r5 = rows.find((r) => r.id === 'i5');
+  assert.equal(r5.group, 'OPEN');                 // received, but not closed / finally paid
+  assert.equal(r5.current.code, '1.4');
+  const lines = purchaseInsights(rows, rows, purchaseKpis(rows, s, NOW));
+  assert.ok(lines.includes('1 indent has every PO line received but is still open at 1.4 Create PO — not completed until closed or finally paid.'), lines.join(' | '));
+});
+
+test('delay split ignores the picked status row (figures do not drop to 0 on click)', () => {
+  const { rows } = buildPurchaseBoard(src(), NOW);
+  const anyGroup = filterIndents(rows, { ...EMPTY_INDENT_FILTER, group: '' });
+  const pickedCompleted = filterIndents(rows, { ...EMPTY_INDENT_FILTER, group: 'COMPLETED' });
+  assert.deepEqual(indentSplit(anyGroup), { live: 4, open: 1, overdue: 2, completed: 1 });
+  assert.equal(indentSplit(pickedCompleted).open, 0); // what the panel used to show after a click
+});

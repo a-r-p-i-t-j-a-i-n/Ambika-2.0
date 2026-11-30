@@ -120,7 +120,7 @@ const ForecastDialog = ({ item, onClose }) => {
             <Typography sx={{ fontSize: '0.95rem', fontWeight: 800, color: O2D.ink }}>
               What happens to this stock next?
             </Typography>
-            <Typography noWrap sx={{ fontSize: '0.72rem', color: O2D.sub }}>
+            <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.72rem', color: O2D.sub }}>
               {item?.skuName} · {item?.skuCode}
             </Typography>
           </Box>
@@ -450,7 +450,7 @@ const FgImsStockList = () => {
                     </TableCell>
                     <TableCell sx={{ fontFamily: 'ui-monospace, monospace', fontWeight: 700, color: FG_ACCENT, whiteSpace: 'nowrap' }}>{r.skuCode}</TableCell>
                     <TableCell sx={{ maxWidth: 250 }}>
-                      <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
                       {!r.hasPolicy ? (
                         <Tooltip arrow slotProps={O2D_TIP} title="Without a planning policy IMS cannot work out a Reorder At level. Click the pencil to set one.">
                           <Typography sx={{ fontSize: '0.65rem', fontWeight: 700, color: STOCK_TOKENS.LOW.color, cursor: 'help' }}>

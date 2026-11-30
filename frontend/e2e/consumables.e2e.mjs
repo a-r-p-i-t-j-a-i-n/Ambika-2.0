@@ -162,20 +162,17 @@ const main = async () => {
   await go(`${APP}/ims`);
   await page.waitForTimeout(3000);
   await shot('cp-03-dashboard');
-  // KpiTile prints its label with textTransform: uppercase, so innerText gives
-  // "ITEMS TRACKED". Match case-insensitively rather than against the JSX text.
+  // The dashboard (features/ims-dashboard, O2D layout): each KPI tile prints its
+  // number over its label ("6 Items Tracked"). Match case-insensitively.
   const dash = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
   const dashLower = dash.toLowerCase();
-  for (const tile of ['Items tracked', 'Closing Stock', 'Value in store', 'To order now', 'Running low']) {
-    check(`dashboard tile "${tile}"`, dashLower.includes(tile.toLowerCase()));
+  for (const tile of ['Items Tracked', 'Out of Stock', 'Order Now', 'Running Low', 'Stock Value', 'Stock health', 'Movement analysis', 'Quick Overview', 'Stock movement calendar']) {
+    check(`dashboard shows "${tile}"`, dashLower.includes(tile.toLowerCase()));
   }
-  check('dashboard counts all 6 fixture items', hasNumber(dash, 6), '');
-  // Closing Stock total = 100 + 0 + 250 + 8910 + 100 + 150 = 9510
-  check('dashboard Closing Stock totals 9,510', hasNumber(dash, 9510), '');
-  // needBuying = reorder (CPE-STEADY, CPE-REORDER) + outOfStock (CPE-EMPTY) = 3.
-  // The tile renders value then label, so look either side of the label.
-  check('dashboard "To order now" counts 3',
-    /3[\s\S]{0,60}to order now|to order now[\s\S]{0,60}\b3\b/.test(dashLower), '');
+  check('dashboard counts all 6 fixture items', /\b6 items tracked/.test(dashLower), '');
+  // To buy = out of stock (CPE-EMPTY) + at reorder point (CPE-STEADY, CPE-REORDER) = 1 + 2.
+  check('dashboard "Out of Stock" counts 1', /\b1 out of stock/.test(dashLower), '');
+  check('dashboard "Order Now" counts 2', /\b2 order now/.test(dashLower), '');
 
   await browser.close();
 

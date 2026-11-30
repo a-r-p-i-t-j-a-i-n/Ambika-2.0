@@ -1,0 +1,83 @@
+// What differs between the three stock IMS dashboards: names, wording, the
+// header's action buttons (the existing IMS screens) and the extra tiles.
+export const IMS_CONFIG = {
+  ims: {
+    base: '/ims',
+    title: 'Consumables & Packaging',
+    subtitle: 'Consumables IMS · live stock',
+    itemWord: 'items',
+    itemLabel: 'Item',
+    totalLabel: 'Items Tracked',
+    tableTitle: 'All items',
+    exportName: 'consumables-packaging-stock',
+    inTodayLabel: 'Received Today',
+    outTodayLabel: 'Issued Today',
+    inMeasure: 'Stock In (received)',
+    outMeasure: 'Stock Out (issued)',
+    produce: false,
+    showKind: false,
+    extraTiles: [],
+    actions: [
+      { label: 'Stock In', path: '/ims/stock-in' },
+      { label: 'Stock Out', path: '/ims/stock-out' },
+      { label: 'Buying List', path: '/ims/reorder', primary: true },
+    ],
+    itemActions: [
+      { label: 'Stock In', path: '/ims/stock-in' },
+      { label: 'Stock Out', path: '/ims/stock-out' },
+    ],
+  },
+  rm: {
+    base: '/rm-ims',
+    title: 'Raw Material',
+    subtitle: 'Raw Material IMS · coils & circles',
+    itemWord: 'raw-material items',
+    itemLabel: 'Coil / Circle',
+    totalLabel: 'Items Tracked',
+    tableTitle: 'All coils & circles',
+    exportName: 'raw-material-stock',
+    inTodayLabel: 'Received Today',
+    outTodayLabel: 'Issued Today',
+    inMeasure: 'Stock In', // receipts + circles from coil cutting
+    outMeasure: 'Stock Out', // issues + coils cut into circles
+    produce: false,
+    showKind: true,
+    extraTiles: ['coil', 'circle'],
+    actions: [
+      { label: 'Stock In', path: '/rm-ims/stock-in' },
+      { label: 'Stock Out', path: '/rm-ims/stock-out' },
+      { label: 'Cut a Coil', path: '/rm-ims/conversion?new=1' },
+      { label: 'Buying List', path: '/rm-ims/reorder', primary: true },
+    ],
+    itemActions: [
+      { label: 'Stock In', path: '/rm-ims/stock-in' },
+      { label: 'Stock Out', path: '/rm-ims/stock-out' },
+    ],
+  },
+  fg: {
+    base: '/fg-ims',
+    title: 'Finished Goods',
+    subtitle: 'Finished Goods IMS · live stock',
+    itemWord: 'finished goods',
+    itemLabel: 'Finished good',
+    totalLabel: 'Finished Goods',
+    tableTitle: 'All finished goods',
+    exportName: 'finished-goods-stock',
+    inTodayLabel: 'Produced Today',
+    outTodayLabel: 'Dispatched Today',
+    inMeasure: 'Production In',
+    outMeasure: 'Dispatch Out',
+    produce: true,
+    showKind: false,
+    extraTiles: [],
+    actions: [
+      { label: 'Production In', path: '/fg-ims/production-in' },
+      { label: 'Dispatch Out', path: '/fg-ims/dispatch-out' },
+      { label: 'Production Planning', path: '/fg-ims/planning', primary: true },
+    ],
+    itemActions: [
+      { label: 'Production In', path: '/fg-ims/production-in' },
+      { label: 'Dispatch Out', path: '/fg-ims/dispatch-out' },
+    ],
+  },
+};

@@ -18,8 +18,11 @@ const shiftMonth = ({ year, month }, delta) => {
   return { year: d.getFullYear(), month: d.getMonth() };
 };
 
-/** ‹ November 2026 ▾ › Today — clicking the month opens a month / year picker. */
-export const CalendarNav = ({ value, onChange }) => {
+/**
+ * ‹ November 2026 ▾ › Today — clicking the month opens a month / year picker.
+ * `showToday={false}` drops the Today pill; `sx` places it (e.g. in a card header).
+ */
+export const CalendarNav = ({ value, onChange, showToday = true, sx }) => {
   const [anchorEl, setAnchorEl] = useState(null);
   const [pickYear, setPickYear] = useState(value.year);
   const close = () => setAnchorEl(null);
@@ -27,7 +30,7 @@ export const CalendarNav = ({ value, onChange }) => {
   const today = () => { const n = new Date(); onChange({ year: n.getFullYear(), month: n.getMonth() }); };
 
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mx: 'auto' }}>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mx: 'auto', ...sx }}>
       <ButtonBase sx={navBtnSx} aria-label="Previous month" onClick={() => onChange(shiftMonth(value, -1))}><ChevronLeft size={13} /></ButtonBase>
       <ButtonBase
         onClick={(e) => { setPickYear(value.year); setAnchorEl(e.currentTarget); }}
@@ -36,12 +39,14 @@ export const CalendarNav = ({ value, onChange }) => {
         {title} ▾
       </ButtonBase>
       <ButtonBase sx={navBtnSx} aria-label="Next month" onClick={() => onChange(shiftMonth(value, 1))}><ChevronRight size={13} /></ButtonBase>
-      <ButtonBase
-        onClick={today}
-        sx={{ fontSize: 11.5, fontWeight: 600, color: T.heading, border: `1px solid ${T.borderSoft}`, bgcolor: '#fff', px: 1.25, py: '3px', borderRadius: 999, '&:hover': { bgcolor: '#f3f6fb' } }}
-      >
-        Today
-      </ButtonBase>
+      {showToday && (
+        <ButtonBase
+          onClick={today}
+          sx={{ fontSize: 11.5, fontWeight: 600, color: T.heading, border: `1px solid ${T.borderSoft}`, bgcolor: '#fff', px: 1.25, py: '3px', borderRadius: 999, '&:hover': { bgcolor: '#f3f6fb' } }}
+        >
+          Today
+        </ButtonBase>
+      )}
       <Popover
         open={Boolean(anchorEl)}
         anchorEl={anchorEl}

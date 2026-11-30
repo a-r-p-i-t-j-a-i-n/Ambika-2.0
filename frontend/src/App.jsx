@@ -153,6 +153,8 @@ const FmsMasterBoard       = lazyWithRetry(() => import('./features/o2d-fms/Mast
 const O2dMasterData        = lazyWithRetry(() => import('./features/o2d-fms/O2dMasterData'));
 const O2dDashboard         = lazyWithRetry(() => import('./features/o2d-dashboard/O2dDashboard'));
 const PurchaseDashboard    = lazyWithRetry(() => import('./features/purchase-dashboard/PurchaseDashboard'));
+const ItemDeliveryCalendarPage = lazyWithRetry(() => import('./features/purchase-dashboard/ItemDeliveryCalendarPage'));
+const ImsCalendarPage = lazyWithRetry(() => import('./features/ims-dashboard/ImsCalendarPage'));
 const TransporterMaster    = lazyWithRetry(() => import('./features/o2d-fms/TransporterMaster'));
 const OrderIntakeList      = lazyWithRetry(() => import('./features/order-intake/OrderIntakeList'));
 const NotFound             = lazyWithRetry(() => import('./components/NotFound'));
@@ -199,9 +201,12 @@ function App() {
             {/* Purchase Dashboard — the O2D Dashboard for Purchase FMS: everyone sees their own
                 Purchase tasks; fms.manageDoers (MD / doer managers) the whole company */}
             <Route path="/purchase/dashboard" element={<PurchaseDashboard />} />
+            {/* Its calendar card's ⤢ — the Dispatch Calendar page's layout on Purchase data */}
+            <Route path="/purchase/delivery-calendar" element={<ItemDeliveryCalendarPage />} />
 
             {/* IMS — Packaging & Consumables inventory */}
             <Route path="/ims" element={<ImsDashboard />} />
+            <Route path="/ims/calendar" element={<ImsCalendarPage module="ims" />} />
             <Route path="/ims/stock" element={<ImsStockList />} />
             <Route path="/ims/item/:skuId" element={<ImsItemDetail />} />
             <Route path="/ims/stock-in" element={<ImsStockIn />} />
@@ -211,6 +216,7 @@ function App() {
 
             {/* RM IMS — Raw Material (Coil + Circle) inventory */}
             <Route path="/rm-ims" element={<RmImsDashboard />} />
+            <Route path="/rm-ims/calendar" element={<ImsCalendarPage module="rm" />} />
             <Route path="/rm-ims/stock" element={<RmImsStockList />} />
             <Route path="/rm-ims/item/:skuId" element={<RmImsItemDetail />} />
             <Route path="/rm-ims/stock-in" element={<RmImsStockIn />} />
@@ -224,6 +230,7 @@ function App() {
             <Route path="/rm-ims/movements" element={<RmImsMovements />} />
 
             <Route path="/scrap-ims" element={<ScrapImsDashboard />} />
+            <Route path="/scrap-ims/calendar" element={<ImsCalendarPage module="scrap" />} />
             <Route path="/scrap-ims/records" element={<ScrapImsMaster />} />
             <Route path="/scrap-ims/history" element={<ScrapImsList />} />
             {/* One coil SKU of Scrap master data — every cut of it. */}
@@ -240,6 +247,7 @@ function App() {
 
             {/* FG IMS — Finished Goods inventory (Production In / Dispatch Out) */}
             <Route path="/fg-ims" element={<FgImsDashboard />} />
+            <Route path="/fg-ims/calendar" element={<ImsCalendarPage module="fg" />} />
             <Route path="/fg-ims/stock" element={<FgImsStockList />} />
             <Route path="/fg-ims/item/:skuId" element={<FgImsItemDetail />} />
             <Route path="/fg-ims/production-in" element={<FgImsProductionIn />} />
