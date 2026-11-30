@@ -30,6 +30,10 @@ export const PO_APPROVAL_STEP = Object.freeze({ fmsKey: 'PURCHASE', stepKey: 'PO
 export const PO_MAKER_ACTIONS = ['CREATE', 'UPDATE', 'UPDATE_TERMS', 'SUBMIT', 'REVISE'];
 
 export const PO_APPROVE_FORBIDDEN = 'You cannot approve or reject purchase orders — you are not a PO Approval doer (FMS → Doer Assignment) and do not have PO approval permission (procurement.approve)';
+// A PO for a NEW vendor (approvers/newVendorRule.js) is decided by the MD or the
+// purchase approver only — neither procurement.approve nor being a PO Approval
+// doer reaches it.
+export const NEW_VENDOR_APPROVE_FORBIDDEN = 'This PO is for a new vendor — only the MD or the purchase approver can approve or reject it';
 export const PO_MAKER_CHECKER_MESSAGE = 'You prepared this PO (created, edited or submitted it) — another approver has to approve or reject it';
 
 const idOf = (v) => (v && typeof v === 'object' && v._id ? String(v._id) : (v ? String(v) : ''));
@@ -67,12 +71,22 @@ export const canApprovePos = (permissions, { isApprovalDoer = false } = {}) =>
 
 /**
  * Why `user` (holding `permissions`) may not approve / reject `po` (null = they may).
- * `isApprovalDoer` — they are a doer of this PO's PO Approval step.
  * Returns { status, message } for the refusal.
+ *   newVendor       the PO needs the new-vendor approval (poNeedsNewVendorApproval)
+ *   designated      `user` is the MD or the purchase approver (isDesignatedApprover)
+ *   isApprovalDoer  `user` is a doer of this PO's PO Approval step (Doer Assignment)
+ * A new-vendor PO is decided by a designated approver ONLY, with maker-checker
+ * (the MD excepted). Every other PO by anyone holding procurement.approve or
+ * named a PO Approval doer; doers may decide even a PO they prepared.
  */
-export const poApprovalBlock = (user, po, permissions, { isApprovalDoer = false } = {}) => {
-  if (!canApprovePos(permissions, { isApprovalDoer })) return { status: 403, message: PO_APPROVE_FORBIDDEN };
-  if (makerCheckApplies(user, { isApprovalDoer }) && poMakerIds(po).has(String(user._id))) {
+export const poApprovalBlock = (user, po, permissions, { newVendor = false, designated = false, isApprovalDoer = false } = {}) => {
+  if (newVendor) {
+    if (!designated) return { status: 403, message: NEW_VENDOR_APPROVE_FORBIDDEN };
+  } else if (!canApprovePos(permissions, { isApprovalDoer })) {
+    return { status: 403, message: PO_APPROVE_FORBIDDEN };
+  }
+  // The doer exemption is for ordinary POs only — a new-vendor PO keeps full maker-checker.
+  if (makerCheckApplies(user, { isApprovalDoer: !newVendor && isApprovalDoer }) && poMakerIds(po).has(String(user._id))) {
     return { status: 403, message: PO_MAKER_CHECKER_MESSAGE };
   }
   return null;

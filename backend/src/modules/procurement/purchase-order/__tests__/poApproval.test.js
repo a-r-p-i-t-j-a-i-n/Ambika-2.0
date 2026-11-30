@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   poMakerIds, canApprovePos, poApprovalBlock, makerCheckApplies, PO_APPROVE_FORBIDDEN, PO_MAKER_CHECKER_MESSAGE,
+  NEW_VENDOR_APPROVE_FORBIDDEN,
 } from '../poApproval.js';
 
 const BUYER = { _id: 'b1', name: 'Buyer', role: 'EA', roles: ['PLANNER'] };
@@ -76,4 +77,27 @@ test('maker-checker still applies to someone approving only through procurement.
   }
   assert.equal(makerCheckApplies(MD), false);
   assert.equal(makerCheckApplies(null), false);
+});
+
+// ── New-vendor POs (approvers/) combined with PO Approval doers ──────────────
+test('a new-vendor PO: only a designated approver — a PO Approval doer or a permission holder is not enough', () => {
+  assert.deepEqual(poApprovalBlock(APPROVER, po, NONE, { newVendor: true, designated: false, isApprovalDoer: true }),
+    { status: 403, message: NEW_VENDOR_APPROVE_FORBIDDEN });
+  assert.deepEqual(poApprovalBlock(APPROVER, po, PERM, { newVendor: true, designated: false }),
+    { status: 403, message: NEW_VENDOR_APPROVE_FORBIDDEN });
+  assert.equal(poApprovalBlock(APPROVER, po, NONE, { newVendor: true, designated: true }), null);
+  assert.equal(poApprovalBlock(MD, po, ROOT, { newVendor: true, designated: true }), null);
+});
+
+test('a new-vendor PO keeps full maker-checker — even for a designated approver who is also a doer', () => {
+  assert.deepEqual(poApprovalBlock(BUYER, po, NONE, { newVendor: true, designated: true, isApprovalDoer: true }),
+    { status: 403, message: PO_MAKER_CHECKER_MESSAGE });
+  const mdPo = { ...po, createdBy: 'm1', activityTimeline: [{ action: 'CREATE', actorId: 'm1' }] };
+  assert.equal(poApprovalBlock(MD, mdPo, ROOT, { newVendor: true, designated: true }), null); // MD exempt
+});
+
+test('an ordinary PO ignores the designation: doer or permission decides, as before', () => {
+  assert.equal(poApprovalBlock(BUYER, po, NONE, { newVendor: false, designated: false, isApprovalDoer: true }), null);
+  assert.deepEqual(poApprovalBlock(APPROVER, po, NONE, { newVendor: false, designated: true, isApprovalDoer: false }),
+    { status: 403, message: PO_APPROVE_FORBIDDEN });
 });

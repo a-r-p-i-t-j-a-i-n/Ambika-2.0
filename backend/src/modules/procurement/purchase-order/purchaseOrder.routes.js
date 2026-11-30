@@ -70,9 +70,13 @@ router.post('/:id/pdf', validate(mongoIdParamSchema, 'params'), c.generatePdf);
 router.patch('/:id/terms', validate(mongoIdParamSchema, 'params'), validate(updatePoTermsSchema), c.updateTerms);
 // Draft → submitted for approval (poSubmission.js). Approval stays a separate step.
 router.post('/:id/submit', validate(mongoIdParamSchema, 'params'), c.submit);
-// Approve / reject: procurement.approve (MD always) OR a doer of the PO Approval
-// step in Doer Assignment — checked in the service (it needs the PO), which also
-// refuses the PO's own makers (maker-checker, poApproval.js).
+// Approve / reject — decided entirely in the service, because who may decide
+// depends on the PO itself (poApproval.js):
+//   - a NEW-vendor PO: only the MD or the designated purchase approver;
+//   - any other PO: procurement.approve (MD always) OR a doer of the PO Approval
+//     step in Doer Assignment.
+// It also applies maker-checker. No permission gate here: a route gate would
+// turn away PO Approval doers before the service could recognise them.
 router.post('/:id/approve',
   attachUserPermissions,
   validate(mongoIdParamSchema, 'params'),
