@@ -47,11 +47,13 @@ const optionsOf = (payload) => ({
     contentLabel: labelOf(payload.filters, 'Status'),
     partyLabel: labelOf(payload.filters, 'Item'),
     statusLabel: labelOf(payload.filters, 'Vendor'),
+    search: payload.search || '',
   },
   title: 'Item Delivery Calendar',
   footer: 'Generated from Purchase FMS · Item Delivery Calendar',
   emptyCellText: 'No delivery',
   types: DELIVERY_TYPES,
+  balanceRows: true,
   docTitle: 'Item Delivery Calendar',
   fileStem: 'Item-Delivery',
 });

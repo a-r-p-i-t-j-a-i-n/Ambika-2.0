@@ -7,7 +7,7 @@
  *
  *   <CalendarLegend types statuses note />
  *   <CalendarMonthGrid gridDays cursor today groupedByDate selectedDate compact
- *     weekCols metaOf onOpenDay onDayClick tagOf totalSuffix cardTitle partyLabel />
+ *     weekCols metaOf onOpenDay onDayClick tagOf totalSuffix cardTitle partyLabel moreNoun />
  */
 import React from 'react';
 import { Box, Divider, Stack, Tooltip, Typography, alpha } from '@mui/material';
@@ -54,7 +54,7 @@ export const CalendarLegend = ({ types = [], statuses = [], note }) => (
 export const CalendarMonthGrid = ({
   gridDays, cursor, today, groupedByDate, selectedDate = null, compact = false, weekCols,
   metaOf, onOpenDay, onDayClick, tagOf = dispatchTag, totalSuffix = ' pcs', cardTitle = dispatchTitle,
-  partyLabel = shortParty,
+  partyLabel = shortParty, moreNoun = ['party', 'parties'],
 }) => (
   <Box sx={{ overflowX: 'auto' }}>
     <Box sx={{ minWidth: compact ? 0 : 700 }}>
@@ -183,7 +183,7 @@ export const CalendarMonthGrid = ({
                       px: 0.6, py: 0.15, borderRadius: '4px', cursor: 'pointer',
                       bgcolor: alpha(BRAND, 0.1), color: BRAND, '&:hover': { bgcolor: alpha(BRAND, 0.2) } }}>
                     <Typography sx={{ fontSize: '0.54rem', fontWeight: 800, lineHeight: 1.3 }}>
-                      +{more} more {more === 1 ? 'party' : 'parties'}
+                      +{more} more {more === 1 ? moreNoun[0] : moreNoun[1]}
                     </Typography>
                     <MoreIcon size={9} />
                   </Box>

@@ -1,16 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Paper, Stack, Typography, TextField, InputAdornment, Table, TableHead, TableBody,
-  TableRow, TableCell, Chip, Skeleton, TablePagination, Button, MenuItem,
-} from '@mui/material';
-import { History, Search, ArrowDownLeft, ArrowUpRight, Download, X, Scale } from 'lucide-react';
+import { Typography, TextField, InputAdornment, Button, MenuItem } from '@mui/material';
+import { History, Search, ArrowDownLeft, ArrowUpRight, Download, Scale } from 'lucide-react';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
-import {
-  FgShell, Panel, TableScroll, KpiCard, KpiGrid, MoveChip, EmptyNote, Th,
-  O2D, moveToken, txnLabel, num,
-} from './fgImsMeta';
-import { FLUENT, fluentTableSx, headerBtnSx } from '../ims/imsFluent';
+import { FgShell, KpiCard, KpiGrid, O2D, txnLabel, num } from './fgImsMeta';
+import { FLUENT, headerBtnSx } from '../ims/imsFluent';
+import { LedgerFilterBar, MovementLedger, NetByItemLedger } from '../ims/MovementLedger';
+import { ledgerCol, ledgerFieldSx } from '../ims/ledgerColumns';
 import { useGetFgMovementsQuery } from '../../store/api/fgImsApi';
 import { FIELD } from '../ims/imsFieldHelp';
 
@@ -22,11 +18,6 @@ const RANGES = [
   { value: 90, label: 'Last 90 days' },
   { value: 0, label: 'Everything' },
 ];
-
-// Direction edge on a ledger row: teal for in, orange for out (the RM ledger's look).
-const edgeSx = (movementType) => ({
-  '& > td:first-of-type': { boxShadow: `inset 3px 0 0 ${movementType === 'IN' ? FLUENT.teal.accent : FLUENT.orange.accent}` },
-});
 
 // FG movement history — the full IN/OUT ledger (production, dispatch, adjustments).
 const FgImsMovements = () => {
@@ -79,7 +70,6 @@ const FgImsMovements = () => {
 
   useEffect(() => { setPage(0); }, [search, dir, range, rowsPerPage, netView]);
   const paged = useMemo(() => filtered.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage), [filtered, page, rowsPerPage]);
-  const netPaged = useMemo(() => netByItem.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage), [netByItem, page, rowsPerPage]);
 
   // KPI cards — each a shortcut; clicking the active card again turns it off.
   const showAllMovements = () => { setDir('ALL'); setNetView(false); };
@@ -102,7 +92,6 @@ const FgImsMovements = () => {
 
   const activeFilters = (dir !== 'ALL' ? 1 : 0) + (netView ? 1 : 0) + (range !== 30 ? 1 : 0) + (search ? 1 : 0);
   const periodLabel = range ? `In the last ${range} days` : 'All time';
-  const pagerSx = { borderTop: `1px solid ${O2D.lineSoft}`, '& .MuiTablePagination-selectLabel, & .MuiTablePagination-displayedRows': { fontSize: '0.73rem', color: O2D.sub } };
 
   return (
     <FgShell
@@ -142,160 +131,49 @@ const FgImsMovements = () => {
         </Typography>
       )}
 
-      <Paper elevation={0} sx={{ p: 1, borderRadius: '8px', border: `1px solid ${O2D.line}`, bgcolor: O2D.surface }}>
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          <TextField size="small" value={search} onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by finished good, code, movement no, reference or batch…" sx={{ minWidth: { xs: '100%', sm: 300 }, flex: 1 }}
-            InputProps={{ startAdornment: <InputAdornment position="start"><Search size={15} /></InputAdornment> }} />
-          <TextField select size="small" label="Period" value={range} onChange={(e) => setRange(Number(e.target.value))} sx={{ minWidth: 150 }}>
-            {RANGES.map((r) => <MenuItem key={r.value} value={r.value}>{r.label}</MenuItem>)}
-          </TextField>
-          <TextField select size="small" label="Direction" value={dir} onChange={(e) => { setNetView(false); setDir(e.target.value); }} sx={{ minWidth: 175 }}>
-            <MenuItem value="ALL">In and out</MenuItem>
-            <MenuItem value="IN">Only production / in</MenuItem>
-            <MenuItem value="OUT">Only dispatch / out</MenuItem>
-          </TextField>
-          <Typography sx={{ fontSize: '0.7rem', color: O2D.sub, ml: 'auto', whiteSpace: 'nowrap' }}>
-            {netView
-              ? <><b>{netByItem.length}</b> item{netByItem.length === 1 ? '' : 's'} · net by item</>
-              : <><b>{filtered.length}</b> movement{filtered.length === 1 ? '' : 's'}</>}
-          </Typography>
-          {activeFilters > 0 && (
-            <Button size="small" startIcon={<X size={12} />} onClick={() => { setSearch(''); setDir('ALL'); setNetView(false); setRange(30); }}
-              sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', color: O2D.body }}>
-              Reset ({activeFilters})
-            </Button>
-          )}
-        </Stack>
-      </Paper>
+      <LedgerFilterBar count={netView ? netByItem.length : filtered.length} countLabel={netView ? 'item' : 'movement'}
+        activeCount={activeFilters} onReset={() => { setSearch(''); setDir('ALL'); setNetView(false); setRange(30); }}>
+        <TextField size="small" value={search} onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search by finished good, code, movement no, reference or batch…" sx={{ ...ledgerFieldSx, flex: '1 1 260px', maxWidth: 380 }}
+          InputProps={{ startAdornment: <InputAdornment position="start"><Search size={15} color={O2D.sub} /></InputAdornment> }} />
+        <TextField select size="small" value={range} onChange={(e) => setRange(Number(e.target.value))}
+          sx={{ ...ledgerFieldSx, flex: '0 1 170px', minWidth: 150 }} inputProps={{ 'aria-label': 'Period' }}>
+          {RANGES.map((r) => <MenuItem key={r.value} value={r.value}>{r.label}</MenuItem>)}
+        </TextField>
+        <TextField select size="small" value={dir} onChange={(e) => { setNetView(false); setDir(e.target.value); }}
+          sx={{ ...ledgerFieldSx, flex: '0 1 190px', minWidth: 170 }} inputProps={{ 'aria-label': 'Direction' }}>
+          <MenuItem value="ALL">In and out</MenuItem>
+          <MenuItem value="IN">Only production / in</MenuItem>
+          <MenuItem value="OUT">Only dispatch / out</MenuItem>
+        </TextField>
+      </LedgerFilterBar>
 
       {netView ? (
-        <Panel dense title="Net change by finished good" icon={Scale}
-          hint={`${periodLabel} — what was produced in, what was dispatched out, and the difference, per item. Largest change first.`}
-          actions={(
-            <Button size="small" startIcon={<X size={12} />} onClick={toggleNet}
-              sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', color: O2D.body }}>
-              Back to movements
-            </Button>
-          )}>
-          <TableScroll>
-            <Table size="small" sx={fluentTableSx(860)} data-testid="fg-net-by-item">
-              <TableHead>
-                <TableRow>
-                  <TableCell align="center" sx={{ width: 64 }}>S.No.</TableCell>
-                  <TableCell><Th label="Finished Good" hint={H.skuName} /></TableCell>
-                  <TableCell align="right">Units in</TableCell>
-                  <TableCell align="right">Units out</TableCell>
-                  <TableCell align="right">Net change</TableCell>
-                  <TableCell align="right">Movements</TableCell>
-                  <TableCell align="center">Last movement</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {netByItem.length === 0 && (
-                  <TableRow><TableCell colSpan={7} sx={{ border: 0 }}>
-                    <EmptyNote icon={Scale} title="No movements in this window"
-                      hint="Widen the period or clear the search to see the net change by finished good." />
-                  </TableCell></TableRow>
-                )}
-                {netPaged.map((r, i) => {
-                  const t = moveToken(r.net >= 0 ? 'IN' : 'OUT');
-                  return (
-                    <TableRow key={r.key} hover sx={{ cursor: r.skuId ? 'pointer' : 'default', ...(r.net === 0 ? null : edgeSx(r.net > 0 ? 'IN' : 'OUT')) }}
-                      onClick={() => r.skuId && navigate(`/fg-ims/item/${r.skuId}`)}>
-                      <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{page * rowsPerPage + i + 1}</TableCell>
-                      <TableCell sx={{ maxWidth: 280 }}>
-                        <Typography noWrap sx={{ fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
-                        <Typography sx={{ fontSize: '0.65rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{r.skuCode}</Typography>
-                      </TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: moveToken('IN').color, fontWeight: 700 }}>{r.in ? `+${num(r.in)}` : '—'}</TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: moveToken('OUT').color, fontWeight: 700 }}>{r.out ? `−${num(r.out)}` : '—'}</TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 800, color: r.net === 0 ? O2D.sub : t.color }}>
-                        {r.net === 0 ? '0' : `${r.net > 0 ? '+' : '−'}${num(Math.abs(r.net))}`}
-                      </TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{num(r.count)}</TableCell>
-                      <TableCell align="center" sx={{ whiteSpace: 'nowrap', color: O2D.sub }}>{r.last ? dayjs(r.last).format('DD MMM YYYY') : '—'}</TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </TableScroll>
-          <TablePagination
-            component="div" count={netByItem.length} page={page} onPageChange={(_, p) => setPage(p)}
-            rowsPerPage={rowsPerPage} onRowsPerPageChange={(e) => { setRowsPerPage(parseInt(e.target.value, 10)); setPage(0); }}
-            rowsPerPageOptions={[10, 25, 50, 100]} labelRowsPerPage="Items per page:" sx={pagerSx}
-          />
-        </Panel>
+        <NetByItemLedger
+          rows={netByItem} startIndex={page * rowsPerPage} testId="fg-net-by-item" itemLabel="Finished Good" itemHint={H.skuName}
+          hint={`${periodLabel} — what was produced in, what was dispatched out, and the difference, per finished good. Largest change first.`}
+          onBack={toggleNet} onRowClick={(r) => navigate(`/fg-ims/item/${r.skuId}`)}
+          pagination={{ page, rowsPerPage, onPageChange: setPage, onRowsPerPageChange: (n) => { setRowsPerPage(n); setPage(0); } }}
+        />
       ) : (
-        <Panel dense>
-          <TableScroll>
-            <Table size="small" sx={fluentTableSx(1000)} data-testid="fg-movements-table">
-              <TableHead>
-                <TableRow>
-                  <TableCell align="center" sx={{ width: 64 }}>S.No.</TableCell>
-                  <TableCell align="center"><Th label="Date" hint={H.movementDate} /></TableCell>
-                  <TableCell><Th label="Movement no" hint={H.movementNumber} /></TableCell>
-                  <TableCell><Th label="Finished Good" hint={H.skuName} /></TableCell>
-                  <TableCell align="center"><Th label="What happened" hint={H.movementType} /></TableCell>
-                  <TableCell align="right"><Th label="Change" hint={H.movementQty} /></TableCell>
-                  <TableCell align="right"><Th label="Balance after" hint={H.balanceAfter} /></TableCell>
-                  <TableCell><Th label="Recorded by" hint={H.recordedBy} /></TableCell>
-                  <TableCell><Th label="Notes" hint={H.movementNotes} /></TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {isFetching && rows.length === 0 && (
-                  <TableRow><TableCell colSpan={9} sx={{ border: 0, p: 1.5 }}><Skeleton variant="rounded" height={240} /></TableCell></TableRow>
-                )}
-                {!isFetching && filtered.length === 0 && (
-                  <TableRow><TableCell colSpan={9} sx={{ border: 0 }}>
-                    <EmptyNote icon={History} title="No movements in this window"
-                      hint={rows.length === 0
-                        ? 'The first Production In or Dispatch Out you record will appear here.'
-                        : 'Widen the period, clear the direction filter, or record a Production In / Dispatch Out.'} />
-                  </TableCell></TableRow>
-                )}
-                {paged.map((m, i) => {
-                  const t = moveToken(m.movementType);
-                  return (
-                    <TableRow key={m._id} hover data-direction={m.movementType} sx={{ cursor: m.skuId ? 'pointer' : 'default', ...edgeSx(m.movementType) }}
-                      onClick={() => m.skuId && navigate(`/fg-ims/item/${m.skuId}`)}>
-                      <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{page * rowsPerPage + i + 1}</TableCell>
-                      <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
-                        <Typography sx={{ fontSize: '0.78rem', fontWeight: 600, color: O2D.ink }}>{dayjs(m.movementDate).format('DD MMM YYYY')}</Typography>
-                        <Typography sx={{ fontSize: '0.65rem', color: O2D.faint }}>{dayjs(m.createdAt || m.movementDate).format('HH:mm')}</Typography>
-                      </TableCell>
-                      <TableCell sx={{ fontFamily: 'ui-monospace, monospace', fontSize: '0.7rem', color: O2D.sub, whiteSpace: 'nowrap' }}>{m.movementNumber}</TableCell>
-                      <TableCell sx={{ maxWidth: 230 }}>
-                        <Typography noWrap sx={{ fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={m.skuName}>{m.skuName}</Typography>
-                        <Typography sx={{ fontSize: '0.65rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{m.skuCode}</Typography>
-                      </TableCell>
-                      <TableCell align="center"><MoveChip movementType={m.movementType} txnType={m.txnType} /></TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: t.color, whiteSpace: 'nowrap' }}>
-                        {t.sign}{num(m.quantity)}
-                      </TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{num(m.balanceAfter)}</TableCell>
-                      <TableCell sx={{ color: O2D.sub, whiteSpace: 'nowrap' }}>{m.performedByName || '—'}</TableCell>
-                      <TableCell sx={{ maxWidth: 240 }}>
-                        <Typography noWrap sx={{ fontSize: '0.72rem', color: O2D.sub }} title={m.remarks}>{m.remarks || '—'}</Typography>
-                        {(m.refNumber || m.batchNo) && (
-                          <Chip size="small" label={[m.refNumber, m.batchNo].filter(Boolean).join(' · ')}
-                            sx={{ height: 17, fontSize: '0.62rem', mt: 0.25, borderRadius: '999px', bgcolor: FLUENT.blue.tint, border: `1px solid ${FLUENT.blue.border}`, color: FLUENT.blue.ink }} />
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </TableScroll>
-          <TablePagination
-            component="div" count={filtered.length} page={page} onPageChange={(_, p) => setPage(p)}
-            rowsPerPage={rowsPerPage} onRowsPerPageChange={(e) => { setRowsPerPage(parseInt(e.target.value, 10)); setPage(0); }}
-            rowsPerPageOptions={[10, 25, 50, 100]} labelRowsPerPage="Movements per page:" sx={pagerSx}
-          />
-        </Panel>
+        <MovementLedger
+          testId="fg-movements-ledger" tableTestId="fg-movements-table"
+          subtitle={`${periodLabel} · newest first — every finished good produced or dispatched, with the balance it left.`}
+          inCount={filtered.filter((m) => m.movementType === 'IN').length}
+          outCount={filtered.filter((m) => m.movementType !== 'IN').length}
+          columns={[
+            ledgerCol.date(H.movementDate), ledgerCol.moveNo(H.movementNumber), ledgerCol.item(H.skuName, { label: 'Finished Good' }),
+            ledgerCol.what(H.movementType), ledgerCol.change(H.movementQty), ledgerCol.balance(H.balanceAfter),
+            ledgerCol.batch(), ledgerCol.reference(undefined, { label: 'Reference / party' }), ledgerCol.by(H.recordedBy), ledgerCol.notes(H.movementNotes),
+          ]}
+          rows={paged} startIndex={page * rowsPerPage} loading={isFetching && rows.length === 0}
+          emptyTitle="No movements in this window"
+          emptyHint={rows.length === 0
+            ? 'The first Production In or Dispatch Out you record will appear here.'
+            : 'Widen the period, clear the direction filter, or record a Production In / Dispatch Out.'}
+          onRowClick={(m) => m.skuId && navigate(`/fg-ims/item/${m.skuId}`)}
+          pagination={{ count: filtered.length, page, rowsPerPage, onPageChange: setPage, onRowsPerPageChange: (n) => { setRowsPerPage(n); setPage(0); } }}
+        />
       )}
     </FgShell>
   );

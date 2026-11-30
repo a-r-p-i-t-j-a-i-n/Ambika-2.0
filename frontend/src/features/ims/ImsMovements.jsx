@@ -1,16 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Box, Paper, Stack, Typography, TextField, InputAdornment, Table, TableHead, TableBody,
-  TableRow, TableCell, Chip, Skeleton, TablePagination, Button, MenuItem,
-} from '@mui/material';
-import { History, Search, ArrowDownLeft, ArrowUpRight, Download, X, Scale } from 'lucide-react';
+import { TextField, InputAdornment, Button, MenuItem } from '@mui/material';
+import { History, Search, ArrowDownLeft, ArrowUpRight, Download, Scale } from 'lucide-react';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
-import {
-  ImsShell, Panel, TableScroll, KpiCard, KpiGrid, MoveChip, EmptyNote, Th,
-  O2D, moveToken, txnLabel, num,
-} from './imsMeta';
-import { FLUENT, fluentTableSx, headerBtnSx } from './imsFluent';
+import { ImsShell, KpiCard, KpiGrid, O2D, txnLabel, num } from './imsMeta';
+import { FLUENT, headerBtnSx } from './imsFluent';
+import { LedgerFilterBar, MovementLedger, NetByItemLedger } from './MovementLedger';
+import { ledgerCol, ledgerFieldSx } from './ledgerColumns';
 import { useGetImsMovementsQuery } from '../../store/api/imsApi';
 import { FIELD } from './imsFieldHelp';
 
@@ -73,7 +69,6 @@ const ImsMovements = () => {
 
   useEffect(() => { setPage(0); }, [search, dir, range, rowsPerPage, netView]);
   const paged = useMemo(() => filtered.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage), [filtered, page, rowsPerPage]);
-  const netPaged = useMemo(() => netByItem.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage), [netByItem, page, rowsPerPage]);
 
   // KPI cards — each a shortcut; clicking the active card again turns it off.
   const showAllMovements = () => { setDir('ALL'); setNetView(false); };
@@ -129,160 +124,47 @@ const ImsMovements = () => {
           hint="Break the net change down item by item." />
       </KpiGrid>
 
-      <Paper elevation={0} sx={{ p: 1, borderRadius: '8px', border: `1px solid ${O2D.line}`, bgcolor: O2D.surface }}>
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          <TextField size="small" value={search} onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by item, code, movement no or reference…" sx={{ minWidth: { xs: '100%', sm: 300 }, flex: 1 }}
-            InputProps={{ startAdornment: <InputAdornment position="start"><Search size={15} /></InputAdornment> }} />
-          <TextField select size="small" label="Period" value={range} onChange={(e) => setRange(Number(e.target.value))} sx={{ minWidth: 150 }}>
-            {RANGES.map((r) => <MenuItem key={r.value} value={r.value}>{r.label}</MenuItem>)}
-          </TextField>
-          <TextField select size="small" label="Direction" value={dir} onChange={(e) => { setNetView(false); setDir(e.target.value); }} sx={{ minWidth: 150 }}>
-            <MenuItem value="ALL">In and out</MenuItem>
-            <MenuItem value="IN">Only coming in</MenuItem>
-            <MenuItem value="OUT">Only going out</MenuItem>
-          </TextField>
-          <Typography sx={{ fontSize: '0.7rem', color: O2D.sub, ml: 'auto', whiteSpace: 'nowrap' }}>
-            {netView
-              ? <><b>{netByItem.length}</b> item{netByItem.length === 1 ? '' : 's'} · net by item</>
-              : <><b>{filtered.length}</b> movement{filtered.length === 1 ? '' : 's'}</>}
-          </Typography>
-          {activeFilters > 0 && (
-            <Button size="small" startIcon={<X size={12} />} onClick={() => { setSearch(''); setDir('ALL'); setNetView(false); setRange(30); }}
-              sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', color: O2D.body }}>
-              Reset ({activeFilters})
-            </Button>
-          )}
-        </Stack>
-      </Paper>
+      <LedgerFilterBar count={netView ? netByItem.length : filtered.length} countLabel={netView ? 'item' : 'movement'}
+        activeCount={activeFilters} onReset={() => { setSearch(''); setDir('ALL'); setNetView(false); setRange(30); }}>
+        <TextField size="small" value={search} onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search by item, code, movement no or reference…" sx={{ ...ledgerFieldSx, flex: '1 1 260px', maxWidth: 380 }}
+          InputProps={{ startAdornment: <InputAdornment position="start"><Search size={15} color={O2D.sub} /></InputAdornment> }} />
+        <TextField select size="small" value={range} onChange={(e) => setRange(Number(e.target.value))}
+          sx={{ ...ledgerFieldSx, flex: '0 1 170px', minWidth: 150 }} inputProps={{ 'aria-label': 'Period' }}>
+          {RANGES.map((r) => <MenuItem key={r.value} value={r.value}>{r.label}</MenuItem>)}
+        </TextField>
+        <TextField select size="small" value={dir} onChange={(e) => { setNetView(false); setDir(e.target.value); }}
+          sx={{ ...ledgerFieldSx, flex: '0 1 170px', minWidth: 150 }} inputProps={{ 'aria-label': 'Direction' }}>
+          <MenuItem value="ALL">In and out</MenuItem>
+          <MenuItem value="IN">Only coming in</MenuItem>
+          <MenuItem value="OUT">Only going out</MenuItem>
+        </TextField>
+      </LedgerFilterBar>
 
       {netView ? (
-        <Panel dense title="Net change by item" icon={Scale}
+        <NetByItemLedger
+          rows={netByItem} startIndex={page * rowsPerPage} testId="ims-net-by-item" itemLabel="Item Name" itemHint={H.skuName}
           hint={`${periodLabel} — what came in, what went out, and the difference, per item. Largest change first.`}
-          actions={(
-            <Button size="small" startIcon={<X size={12} />} onClick={toggleNet}
-              sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', color: O2D.body }}>
-              Back to movements
-            </Button>
-          )}>
-          <TableScroll>
-            <Table size="small" sx={fluentTableSx(860)} data-testid="ims-net-by-item">
-              <TableHead>
-                <TableRow>
-                  <TableCell align="center" sx={{ width: 64, whiteSpace: 'nowrap' }}>S.No.</TableCell>
-                  <TableCell><Th label="Item Name" hint={H.skuName} /></TableCell>
-                  <TableCell align="right">Units in</TableCell>
-                  <TableCell align="right">Units out</TableCell>
-                  <TableCell align="right">Net change</TableCell>
-                  <TableCell align="right">Movements</TableCell>
-                  <TableCell align="center">Last movement</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {netByItem.length === 0 && (
-                  <TableRow><TableCell colSpan={7} sx={{ border: 0 }}>
-                    <EmptyNote icon={Scale} title="No movements in this window"
-                      hint="Widen the period or clear the search to see the net change by item." />
-                  </TableCell></TableRow>
-                )}
-                {netPaged.map((r, i) => {
-                  const t = moveToken(r.net >= 0 ? 'IN' : 'OUT');
-                  return (
-                    <TableRow key={r.key} hover sx={{ cursor: r.skuId ? 'pointer' : 'default', '& > td:first-of-type': { boxShadow: `inset 3px 0 0 ${r.net === 0 ? 'transparent' : r.net > 0 ? FLUENT.teal.accent : FLUENT.orange.accent}` } }}
-                      onClick={() => r.skuId && navigate(`/ims/item/${r.skuId}`)}>
-                      <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{page * rowsPerPage + i + 1}</TableCell>
-                      <TableCell sx={{ maxWidth: 280 }}>
-                        <Typography noWrap sx={{ fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
-                        <Typography sx={{ fontSize: '0.65rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{r.skuCode}</Typography>
-                      </TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: moveToken('IN').color, fontWeight: 700 }}>{r.in ? `+${num(r.in)}` : '—'}</TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: moveToken('OUT').color, fontWeight: 700 }}>{r.out ? `−${num(r.out)}` : '—'}</TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 800, color: r.net === 0 ? O2D.sub : t.color }}>
-                        {r.net === 0 ? '0' : `${r.net > 0 ? '+' : '−'}${num(Math.abs(r.net))}`}
-                      </TableCell>
-                      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{num(r.count)}</TableCell>
-                      <TableCell align="center" sx={{ whiteSpace: 'nowrap', color: O2D.sub }}>{r.last ? dayjs(r.last).format('DD MMM YYYY') : '—'}</TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </TableScroll>
-          <TablePagination
-            component="div" count={netByItem.length} page={page} onPageChange={(_, p) => setPage(p)}
-            rowsPerPage={rowsPerPage} onRowsPerPageChange={(e) => { setRowsPerPage(parseInt(e.target.value, 10)); setPage(0); }}
-            rowsPerPageOptions={[10, 25, 50, 100]} labelRowsPerPage="Items per page:"
-            sx={{ borderTop: `1px solid ${O2D.lineSoft}`, '& .MuiTablePagination-selectLabel, & .MuiTablePagination-displayedRows': { fontSize: '0.73rem', color: O2D.sub } }}
-          />
-        </Panel>
-      ) : (
-      <Panel dense>
-        <TableScroll>
-          <Table size="small" sx={fluentTableSx(1000)} data-testid="ims-movements-table">
-            <TableHead>
-              <TableRow>
-                <TableCell align="center" sx={{ width: 64, whiteSpace: 'nowrap' }}>S.No.</TableCell>
-                <TableCell align="center"><Th label="Date" hint={H.movementDate} /></TableCell>
-                <TableCell><Th label="Movement no" hint={H.movementNumber} /></TableCell>
-                <TableCell><Th label="Item Name" hint={H.skuName} /></TableCell>
-                <TableCell align="center"><Th label="What happened" hint={H.movementType} /></TableCell>
-                <TableCell align="right"><Th label="Change" hint={H.movementQty} /></TableCell>
-                <TableCell align="right"><Th label="Balance after" hint={H.balanceAfter} /></TableCell>
-                <TableCell><Th label="Recorded by" hint={H.recordedBy} /></TableCell>
-                <TableCell><Th label="Notes" hint={H.movementNotes} /></TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {isFetching && rows.length === 0 && (
-                <TableRow><TableCell colSpan={9} sx={{ border: 0, p: 1.5 }}><Skeleton variant="rounded" height={240} /></TableCell></TableRow>
-              )}
-              {!isFetching && filtered.length === 0 && (
-                <TableRow><TableCell colSpan={9} sx={{ border: 0 }}>
-                  <EmptyNote icon={History} title="No movements in this window"
-                    hint="Widen the period, clear the direction filter, or record a Stock In / Stock Out to start the history." />
-                </TableCell></TableRow>
-              )}
-              {paged.map((m, i) => {
-                const t = moveToken(m.movementType);
-                return (
-                  <TableRow key={m._id} hover data-direction={m.movementType} sx={{ cursor: m.skuId ? 'pointer' : 'default', '& > td:first-of-type': { boxShadow: `inset 3px 0 0 ${m.movementType === 'IN' ? FLUENT.teal.accent : FLUENT.orange.accent}` } }}
-                    onClick={() => m.skuId && navigate(`/ims/item/${m.skuId}`)}>
-                    <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{page * rowsPerPage + i + 1}</TableCell>
-                    <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
-                      <Typography sx={{ fontSize: '0.78rem', fontWeight: 600, color: O2D.ink }}>{dayjs(m.movementDate).format('DD MMM YYYY')}</Typography>
-                      <Typography sx={{ fontSize: '0.65rem', color: O2D.faint }}>{dayjs(m.createdAt || m.movementDate).format('HH:mm')}</Typography>
-                    </TableCell>
-                    <TableCell sx={{ fontFamily: 'ui-monospace, monospace', fontSize: '0.7rem', color: O2D.sub, whiteSpace: 'nowrap' }}>{m.movementNumber}</TableCell>
-                    <TableCell sx={{ maxWidth: 230 }}>
-                      <Typography noWrap sx={{ fontSize: '0.79rem', fontWeight: 600, color: O2D.ink }} title={m.skuName}>{m.skuName}</Typography>
-                      <Typography sx={{ fontSize: '0.65rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{m.skuCode}</Typography>
-                    </TableCell>
-                    <TableCell align="center"><MoveChip movementType={m.movementType} txnType={m.txnType} /></TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: t.color, whiteSpace: 'nowrap' }}>
-                      {t.sign}{num(m.quantity)}
-                    </TableCell>
-                    <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{num(m.balanceAfter)}</TableCell>
-                    <TableCell sx={{ color: O2D.sub, whiteSpace: 'nowrap' }}>{m.performedByName || '—'}</TableCell>
-                    <TableCell sx={{ maxWidth: 240 }}>
-                      <Typography noWrap sx={{ fontSize: '0.72rem', color: O2D.sub }} title={m.remarks}>{m.remarks || '—'}</Typography>
-                      {(m.refNumber || m.vendorName) && (
-                        <Chip size="small" label={[m.refNumber, m.vendorName].filter(Boolean).join(' · ')}
-                          sx={{ height: 17, fontSize: '0.62rem', mt: 0.25, borderRadius: '999px', bgcolor: O2D.surfaceAlt, border: `1px solid ${O2D.line}`, color: O2D.sub }} />
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </TableScroll>
-        <TablePagination
-          component="div" count={filtered.length} page={page} onPageChange={(_, p) => setPage(p)}
-          rowsPerPage={rowsPerPage} onRowsPerPageChange={(e) => { setRowsPerPage(parseInt(e.target.value, 10)); setPage(0); }}
-          rowsPerPageOptions={[10, 25, 50, 100]} labelRowsPerPage="Movements per page:"
-          sx={{ borderTop: `1px solid ${O2D.lineSoft}`, '& .MuiTablePagination-selectLabel, & .MuiTablePagination-displayedRows': { fontSize: '0.73rem', color: O2D.sub } }}
+          onBack={toggleNet} onRowClick={(r) => navigate(`/ims/item/${r.skuId}`)}
+          pagination={{ page, rowsPerPage, onPageChange: setPage, onRowsPerPageChange: (n) => { setRowsPerPage(n); setPage(0); } }}
         />
-      </Panel>
+      ) : (
+        <MovementLedger
+          testId="ims-movements-ledger" tableTestId="ims-movements-table"
+          subtitle={`${periodLabel} · newest first — every item in or out, with the balance it left.`}
+          inCount={filtered.filter((m) => m.movementType === 'IN').length}
+          outCount={filtered.filter((m) => m.movementType !== 'IN').length}
+          columns={[
+            ledgerCol.date(H.movementDate), ledgerCol.moveNo(H.movementNumber), ledgerCol.item(H.skuName, { label: 'Item Name' }),
+            ledgerCol.what(H.movementType), ledgerCol.change(H.movementQty), ledgerCol.balance(H.balanceAfter),
+            ledgerCol.reference(), ledgerCol.by(H.recordedBy), ledgerCol.notes(H.movementNotes),
+          ]}
+          rows={paged} startIndex={page * rowsPerPage} loading={isFetching && rows.length === 0}
+          emptyTitle="No movements in this window"
+          emptyHint="Widen the period, clear the direction filter, or record a Stock In / Stock Out to start the history."
+          onRowClick={(m) => m.skuId && navigate(`/ims/item/${m.skuId}`)}
+          pagination={{ count: filtered.length, page, rowsPerPage, onPageChange: setPage, onRowsPerPageChange: (n) => { setRowsPerPage(n); setPage(0); } }}
+        />
       )}
     </ImsShell>
   );

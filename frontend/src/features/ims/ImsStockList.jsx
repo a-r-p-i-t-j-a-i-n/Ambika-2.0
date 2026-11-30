@@ -237,7 +237,7 @@ const ForecastDialog = ({ item, onClose }) => {
             <Typography sx={{ fontSize: '0.95rem', fontWeight: 800, color: O2D.ink }}>
               Stock &amp; consumption — actual and forecast
             </Typography>
-            <Typography noWrap sx={{ fontSize: '0.72rem', color: O2D.sub }}>
+            <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.72rem', color: O2D.sub }}>
               {item?.skuName} · {item?.skuCode}
             </Typography>
           </Box>
@@ -589,8 +589,8 @@ const ImsStockList = () => {
                       {page * rowsPerPage + i + 1}
                     </TableCell>
                     <TableCell sx={{ fontFamily: 'ui-monospace, monospace', fontWeight: 700, color: O2D.brand, whiteSpace: 'nowrap' }}>{r.skuCode}</TableCell>
-                    <TableCell sx={{ maxWidth: 250 }}>
-                      <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
+                    <TableCell sx={{ maxWidth: 250, minWidth: 180 }}>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
                       {!r.hasPolicy && (
                         <Tooltip arrow slotProps={O2D_TIP} title="Without a planning policy IMS cannot work out a reorder point. Click the pencil to set one.">
                           <Typography sx={{ fontSize: '0.65rem', fontWeight: 700, color: STOCK_TOKENS.LOW.color, cursor: 'help' }}>
@@ -652,7 +652,7 @@ const ImsStockList = () => {
                     <TableCell sx={{ maxWidth: 230 }}>
                       {r.convertedItemNameForResale ? (
                         <Tooltip arrow slotProps={O2D_TIP} title={r.convertedItemNameForResale}>
-                          <Typography noWrap sx={{ fontSize: '0.8rem', color: O2D.body }}>{r.convertedItemNameForResale}</Typography>
+                          <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.8rem', color: O2D.body }}>{r.convertedItemNameForResale}</Typography>
                         </Tooltip>
                       ) : <Typography sx={{ fontSize: '0.8rem', color: O2D.faint }}>—</Typography>}
                     </TableCell>

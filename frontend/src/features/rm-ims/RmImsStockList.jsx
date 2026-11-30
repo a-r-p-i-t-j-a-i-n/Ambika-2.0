@@ -414,7 +414,7 @@ const RmImsStockList = () => {
                       <Typography sx={{ fontSize: '0.73rem', color: O2D.body, fontFamily: 'ui-monospace, monospace' }}>{r.skuCode}</Typography>
                     </TableCell>
                     <TableCell sx={{ maxWidth: 240 }}>
-                      <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 700, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.8rem', fontWeight: 700, color: O2D.ink }} title={r.skuName}>{r.skuName}</Typography>
                     </TableCell>
                     <TableCell align="center"><KindChip kind={r.kind} /></TableCell>
                     <TableCell align="center">
@@ -470,7 +470,7 @@ const RmImsStockList = () => {
                       {r.daysCover == null ? '—' : `${num(r.daysCover)}d`}
                     </TableCell>
                     <TableCell sx={{ maxWidth: 150 }}>
-                      <Typography noWrap sx={{ fontSize: '0.73rem', color: r.vendorName ? O2D.body : O2D.faint }} title={r.vendorName}>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.73rem', color: r.vendorName ? O2D.body : O2D.faint }} title={r.vendorName}>
                         {r.vendorName || '—'}
                       </Typography>
                     </TableCell>

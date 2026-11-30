@@ -212,7 +212,7 @@ const ScrapImsList = () => {
                     )}
                   </TableCell>
                   <TableCell sx={{ maxWidth: 200 }}>
-                    <Typography noWrap sx={{ fontSize: '0.77rem', fontWeight: 600, color: O2D.ink }}>{r.coilSkuName}</Typography>
+                    <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.77rem', fontWeight: 600, color: O2D.ink }}>{r.coilSkuName}</Typography>
                     <Typography sx={{ fontSize: '0.64rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{r.coilSkuCode}</Typography>
                   </TableCell>
                   <TableCell><LocationChip location={r.location} /></TableCell>

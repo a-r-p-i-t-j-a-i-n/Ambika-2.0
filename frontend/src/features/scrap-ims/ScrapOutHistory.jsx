@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Box, Typography, TextField, MenuItem, Table, TableHead, TableBody, TableRow,
-  TableCell, TablePagination, Chip, Tooltip,
+  TableCell, TablePagination, Chip, Tooltip, Skeleton, Stack
 } from '@mui/material';
 import { History } from 'lucide-react';
 import dayjs from 'dayjs';
@@ -193,7 +193,14 @@ const ScrapOutHistory = ({ refreshKey = 0 }) => {
                 </TableCell>
               </TableRow>
             ))}
-            {!rows.length && (
+            {!rows.length && isFetching && (
+              <TableRow>
+                <TableCell colSpan={9} sx={{ p: 1.5 }}>
+                  <Stack spacing={0.75}>{[0, 1, 2, 3].map((i) => <Skeleton key={i} animation="wave" variant="rounded" height={34} />)}</Stack>
+                </TableCell>
+              </TableRow>
+            )}
+            {!rows.length && !isFetching && (
               <TableRow>
                 <TableCell colSpan={9} sx={emptyCellSx}>
                   <EmptyNote

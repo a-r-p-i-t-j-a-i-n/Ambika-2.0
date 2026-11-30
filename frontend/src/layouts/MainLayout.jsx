@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '@mui/material';
 import { useGetPendingRevisionsQuery } from '../store/api/pricingApi';
+import AppLoader from '../components/AppLoader';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { logout } from '../store/slices/authSlice';
@@ -125,7 +126,7 @@ const navSectionsFull = [
             icon: <Package size={19} />,
             path: '/ims',
             children: [
-              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/ims' },
+              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/ims', match: ['/ims/calendar'] },
               { text: 'Stock & Master Data',   icon: <Boxes size={19} />,           path: '/ims/stock' },
               { text: 'Stock In',              icon: <PackagePlus size={19} />,     path: '/ims/stock-in' },
               { text: 'Stock Out',             icon: <PackageMinus size={19} />,    path: '/ims/stock-out' },
@@ -138,7 +139,7 @@ const navSectionsFull = [
             icon: <Layers size={19} />,
             path: '/rm-ims',
             children: [
-              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/rm-ims' },
+              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/rm-ims', match: ['/rm-ims/calendar'] },
               { text: 'Stock & Master Data',   icon: <Boxes size={19} />,           path: '/rm-ims/stock' },
               { text: 'Stock In',              icon: <PackagePlus size={19} />,     path: '/rm-ims/stock-in' },
               { text: 'Stock Out',             icon: <PackageMinus size={19} />,    path: '/rm-ims/stock-out' },
@@ -152,7 +153,7 @@ const navSectionsFull = [
             icon: <PackageCheck size={19} />,
             path: '/fg-ims',
             children: [
-              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/fg-ims' },
+              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/fg-ims', match: ['/fg-ims/calendar'] },
               { text: 'Stock & Master Data',   icon: <Boxes size={19} />,           path: '/fg-ims/stock' },
               { text: 'Production In (DPR)',   icon: <Factory size={19} />,         path: '/fg-ims/production-in' },
               { text: 'Dispatch Out',          icon: <Truck size={19} />,           path: '/fg-ims/dispatch-out' },
@@ -165,7 +166,7 @@ const navSectionsFull = [
             icon: <Recycle size={19} />,
             path: '/scrap-ims',
             children: [
-              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/scrap-ims' },
+              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/scrap-ims', match: ['/scrap-ims/calendar'] },
               { text: 'Scrap Master Data',     icon: <Recycle size={19} />,         path: '/scrap-ims/records' },
               { text: 'Scrap Cut History',     icon: <ListOrdered size={19} />,     path: '/scrap-ims/history' },
               // Scrap grouped by the physical coil it came off — "how much
@@ -276,7 +277,7 @@ const navSectionsSimple = [
               // detail) the step lists open; Master Data and Vendor Details keep
               // their own /procurement paths (the longer match wins).
               // Everyone sees their own Purchase tasks; fms.manageDoers the whole company.
-              { text: 'Purchase Dashboard', icon: <LayoutDashboard size={19} />, path: '/purchase/dashboard' },
+              { text: 'Purchase Dashboard', icon: <LayoutDashboard size={19} />, path: '/purchase/dashboard', match: ['/purchase/delivery-calendar'] },
               { text: 'Purchase FMS',   icon: <Workflow size={19} />, path: '/purchase-fms', match: ['/procurement'] },
               // PO rate change requests (Requests / History). Open to every
               // Purchase FMS user like the lists; only approvers get Approve /
@@ -311,7 +312,7 @@ const navSectionsSimple = [
             icon: <Package size={19} />,
             path: '/ims',
             children: [
-              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/ims' },
+              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/ims', match: ['/ims/calendar'] },
               { text: 'Stock & Master Data',   icon: <Boxes size={19} />,           path: '/ims/stock' },
               { text: 'Stock In',              icon: <PackagePlus size={19} />,     path: '/ims/stock-in' },
               { text: 'Stock Out',             icon: <PackageMinus size={19} />,    path: '/ims/stock-out' },
@@ -324,7 +325,7 @@ const navSectionsSimple = [
             icon: <Layers size={19} />,
             path: '/rm-ims',
             children: [
-              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/rm-ims' },
+              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/rm-ims', match: ['/rm-ims/calendar'] },
               { text: 'Stock & Master Data',   icon: <Boxes size={19} />,           path: '/rm-ims/stock' },
               { text: 'Stock In',              icon: <PackagePlus size={19} />,     path: '/rm-ims/stock-in' },
               { text: 'Stock Out',             icon: <PackageMinus size={19} />,    path: '/rm-ims/stock-out' },
@@ -338,7 +339,7 @@ const navSectionsSimple = [
             icon: <PackageCheck size={19} />,
             path: '/fg-ims',
             children: [
-              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/fg-ims' },
+              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/fg-ims', match: ['/fg-ims/calendar'] },
               { text: 'Stock & Master Data',   icon: <Boxes size={19} />,           path: '/fg-ims/stock' },
               { text: 'Production In (DPR)',   icon: <Factory size={19} />,         path: '/fg-ims/production-in' },
               { text: 'Dispatch Out',          icon: <Truck size={19} />,           path: '/fg-ims/dispatch-out' },
@@ -351,7 +352,7 @@ const navSectionsSimple = [
             icon: <Recycle size={19} />,
             path: '/scrap-ims',
             children: [
-              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/scrap-ims' },
+              { text: 'Dashboard',             icon: <LayoutDashboard size={19} />, path: '/scrap-ims', match: ['/scrap-ims/calendar'] },
               { text: 'Scrap Master Data',     icon: <Recycle size={19} />,         path: '/scrap-ims/records' },
               { text: 'Scrap Cut History',     icon: <ListOrdered size={19} />,     path: '/scrap-ims/history' },
               // Scrap grouped by the physical coil it came off — "how much
@@ -485,6 +486,11 @@ const PAGE_TITLES = {
   '/o2d-fms/dashboard':      'O2D FMS — Management View',
   '/o2d/dashboard':          'O2D Dashboard',
   '/purchase/dashboard':     'Purchase Dashboard',
+  '/purchase/delivery-calendar': 'Item Delivery Calendar',
+  '/ims/calendar': 'Consumables & Packaging Calendar',
+  '/rm-ims/calendar': 'Raw Material Calendar',
+  '/fg-ims/calendar': 'Finished Goods Calendar',
+  '/scrap-ims/calendar': 'Scrap Calendar',
   '/o2d-fms/scores':         'MIS Scoring',
   '/o2d-fms/config':         'O2D FMS — Step Catalog',
   '/o2d-fms/templates':      'O2D FMS — Task Templates',
@@ -1084,12 +1090,11 @@ const MainLayout = () => {
                 <Box sx={{ minWidth: 0, flexGrow: 1 }}>
                   <Typography
                     className="user-name"
-                    sx={{ fontSize: '0.82rem', fontWeight: 700, color: 'text.primary', lineHeight: 1.2, transition: 'color 0.15s' }}
-                    noWrap
+                    sx={{ fontSize: '0.82rem', fontWeight: 700, color: 'text.primary', lineHeight: 1.2, transition: 'color 0.15s', overflowWrap: 'break-word' }}
                   >
                     {user?.name || 'Loading…'}
                   </Typography>
-                  <Typography sx={{ fontSize: '0.7rem', fontWeight: 500, color: 'text.secondary' }} noWrap>
+                  <Typography sx={{ fontSize: '0.7rem', fontWeight: 500, color: 'text.secondary', overflowWrap: 'break-word' }}>
                     {user?.role || 'Member'}
                   </Typography>
                 </Box>
@@ -1170,7 +1175,7 @@ const MainLayout = () => {
     return (
       <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
         <Box component="main" sx={{ width: '100%', minWidth: 0 }}>
-          <Outlet />
+          <Suspense fallback={<AppLoader />}><Outlet /></Suspense>
         </Box>
         {correctionDrawer}
       </Box>
@@ -1281,7 +1286,9 @@ const MainLayout = () => {
           minWidth: 0,
         }}
       >
-        <Outlet />
+        {/* A page still loading shows the page skeleton here, inside the layout
+            (sidebar and header stay), instead of blanking the whole app. */}
+        <Suspense fallback={<AppLoader />}><Outlet /></Suspense>
       </Box>
 
       {/* IMS → Stock Correction: a drawer over the current page. */}

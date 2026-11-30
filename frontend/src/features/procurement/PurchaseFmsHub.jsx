@@ -547,9 +547,26 @@ const PurchaseFmsHub = () => {
     return <Navigate to={`/purchase-fms/${visibleSteps[0].slug}`} replace />;
   }
 
-  let ActiveComponent;
-  if (isMdView) ActiveComponent = MdApprovalList;
-  else ActiveComponent = visibleSteps[activeIndex].Component;
+  // MD Approval opens as its own page: only its cards and list, across the
+  // whole content area — no Purchase FMS header, Quick Actions or step rail
+  // above it. Same component, same data; the sidebar stays as it is.
+  if (isMdView) {
+    // Back = the page the MD came from; on a fresh tab / bookmark (no history)
+    // it falls back to the first Purchase FMS step.
+    const goBack = () => {
+      if (window.history.state?.idx > 0) navigate(-1);
+      else navigate(`/purchase-fms/${visibleSteps[0]?.slug || "purchase-indents"}`);
+    };
+    return (
+      <Box data-testid="md-approval-page" sx={{ bgcolor: PFMS.canvas }}>
+        <Suspense fallback={<PfmsStepSkeleton />}>
+          <MdApprovalList onBack={goBack} />
+        </Suspense>
+      </Box>
+    );
+  }
+
+  const ActiveComponent = visibleSteps[activeIndex].Component;
 
   return (
     <Box sx={{ bgcolor: PFMS.canvas }}>

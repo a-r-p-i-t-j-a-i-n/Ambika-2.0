@@ -1,20 +1,27 @@
 import React, { useEffect, useState } from 'react';
+import { Box, Stack, Typography, TextField, MenuItem, Chip, InputAdornment } from '@mui/material';
+import { ScrollText, Recycle, ArrowDownToLine, ArrowUpFromLine, Scale, Search } from 'lucide-react';
 import {
-  Box, Stack, Typography, TextField, MenuItem, Table, TableHead, TableBody, TableRow,
-  TableCell, TablePagination, Chip,
-} from '@mui/material';
-import { ScrollText, Recycle, ArrowDownToLine, ArrowUpFromLine, Scale } from 'lucide-react';
-import dayjs from 'dayjs';
-import {
-  ScrapShell, Panel, TableScroll, EmptyNote, Th, KpiCard, KpiGrid, ScrapTxnChip, SCRAP_REASON_LABEL,
+  ScrapShell, Panel, KpiCard, KpiGrid, ScrapTxnChip, SCRAP_REASON_LABEL,
   SCRAP_WAREHOUSE_OPTIONS, SCRAP_UOM, O2D, num,
 } from './scrapImsMeta';
-import { FLUENT, fluentTableSx } from '../ims/imsFluent';
+import { FLUENT } from '../ims/imsFluent';
+import { LedgerFilterBar, MovementLedger } from '../ims/MovementLedger';
+import { ledgerCol, ledgerFieldSx } from '../ims/ledgerColumns';
 import { useGetScrapMovementsQuery, useGetScrapStockQuery } from '../../store/api/scrapImsApi';
 import { fmtEntered, unitLabel } from './scrapUom';
 import { FIELD } from '../ims/imsFieldHelp';
 
 const H = FIELD.scrap;
+const NO_FILTERS = { warehouse: '', txnType: '', from: '', to: '', search: '' };
+// Where the scrap is held: in-house plant (physical) or job work.
+const whereSx = (w) => {
+  const plant = w === 'PLG01';
+  return {
+    height: 22, fontWeight: 700, fontSize: '0.68rem', borderRadius: '6px',
+    bgcolor: plant ? '#ccfbf1' : '#ede9fe', color: plant ? '#0f766e' : '#7c3aed', border: `1px solid ${plant ? '#99f6e4' : '#ddd6fe'}`,
+  };
+};
 
 /**
  * Scrap movement — every movement against the scrap item.
@@ -25,7 +32,7 @@ const H = FIELD.scrap;
  * to discover it by subtracting.
  */
 const ScrapImsMovements = () => {
-  const [filters, setFilters] = useState({ warehouse: '', txnType: '', from: '', to: '', search: '' });
+  const [filters, setFilters] = useState(NO_FILTERS);
   const [page, setPage] = useState(0);
   const [limit, setLimit] = useState(25);
   // The ledger has always been searchable on the server (movement no., reference,
@@ -52,6 +59,8 @@ const ScrapImsMovements = () => {
   const stock = stockRes?.data;
 
   const set = (k, v) => { setFilters((f) => ({ ...f, [k]: v })); setPage(0); };
+  const clearAll = () => { setFilters(NO_FILTERS); setSearchInput(''); setPage(0); };
+  const activeCount = [filters.txnType, filters.warehouse, filters.from || filters.to, searchInput.trim()].filter(Boolean).length;
 
   return (
     <ScrapShell
@@ -64,7 +73,7 @@ const ScrapImsMovements = () => {
       <KpiGrid>
         <KpiCard label="Scrap on hand" value={`${num(stock?.totalKg || 0)} kg`}
           sub="Across every location" tone={FLUENT.teal} icon={Recycle}
-          actionLabel="Show all" onClick={() => { setFilters({ warehouse: '', txnType: '', from: '', to: '', search: '' }); setSearchInput(''); setPage(0); }}
+          actionLabel="Show all" onClick={clearAll}
           hint="Show every movement — clears all filters." />
         <KpiCard label="Total in" value={`${num(summary.inKg || 0)} kg`}
           sub={`${summary.inCount || 0} movements`} tone={FLUENT.green} icon={ArrowDownToLine}
@@ -99,111 +108,71 @@ const ScrapImsMovements = () => {
         </Panel>
       )}
 
-      <Panel title="Movements" hint="Newest first.">
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: '1.6fr repeat(4, 1fr)' }, gap: 1.25, mt: 1.25 }}>
-          <TextField size="small" label="Search" value={searchInput} onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Buyer, GSTIN, phone, movement or reference no." inputProps={{ 'data-testid': 'scrap-mv-search' }} />
-          <TextField select size="small" label="Direction" value={filters.txnType} onChange={(e) => set('txnType', e.target.value)}>
-            <MenuItem value="">All</MenuItem>
-            <MenuItem value="SCRAP_IN">In</MenuItem>
-            <MenuItem value="SCRAP_OUT">Out</MenuItem>
-          </TextField>
-          <TextField select size="small" label="Location" value={filters.warehouse} onChange={(e) => set('warehouse', e.target.value)}>
-            <MenuItem value="">All</MenuItem>
-            {SCRAP_WAREHOUSE_OPTIONS.map((w) => <MenuItem key={w.value} value={w.value}>{w.label}</MenuItem>)}
-          </TextField>
-          <TextField size="small" type="date" label="From" value={filters.from}
-            onChange={(e) => set('from', e.target.value)} InputLabelProps={{ shrink: true }} />
-          <TextField size="small" type="date" label="To" value={filters.to}
-            onChange={(e) => set('to', e.target.value)} InputLabelProps={{ shrink: true }} />
-        </Box>
+      <LedgerFilterBar count={meta.total || 0} activeCount={activeCount} onReset={clearAll}>
+        <TextField size="small" value={searchInput} onChange={(e) => setSearchInput(e.target.value)}
+          placeholder="Buyer, GSTIN, phone, movement or reference no." inputProps={{ 'data-testid': 'scrap-mv-search' }}
+          sx={{ ...ledgerFieldSx, flex: '1 1 240px', maxWidth: 340 }}
+          InputProps={{ startAdornment: <InputAdornment position="start"><Search size={15} color={O2D.sub} /></InputAdornment> }} />
+        <TextField select size="small" value={filters.txnType} onChange={(e) => set('txnType', e.target.value)}
+          SelectProps={{ displayEmpty: true }} sx={{ ...ledgerFieldSx, flex: '0 1 150px', minWidth: 130 }} inputProps={{ 'aria-label': 'Direction' }}>
+          <MenuItem value="">In and out</MenuItem>
+          <MenuItem value="SCRAP_IN">Only coming in</MenuItem>
+          <MenuItem value="SCRAP_OUT">Only going out</MenuItem>
+        </TextField>
+        <TextField select size="small" value={filters.warehouse} onChange={(e) => set('warehouse', e.target.value)}
+          SelectProps={{ displayEmpty: true }} sx={{ ...ledgerFieldSx, flex: '0 1 170px', minWidth: 150 }} inputProps={{ 'aria-label': 'Location' }}>
+          <MenuItem value="">All locations</MenuItem>
+          {SCRAP_WAREHOUSE_OPTIONS.map((w) => <MenuItem key={w.value} value={w.value}>{w.label}</MenuItem>)}
+        </TextField>
+        <TextField size="small" type="date" value={filters.from} onChange={(e) => set('from', e.target.value)}
+          sx={{ ...ledgerFieldSx, flex: '0 1 150px', minWidth: 140 }} inputProps={{ 'aria-label': 'From' }} title="From" />
+        <TextField size="small" type="date" value={filters.to} onChange={(e) => set('to', e.target.value)}
+          sx={{ ...ledgerFieldSx, flex: '0 1 150px', minWidth: 140 }} inputProps={{ 'aria-label': 'To' }} title="To" />
+      </LedgerFilterBar>
 
-        <TableScroll sx={{ mt: 1.25, mx: -1.5, maxWidth: 'none', borderTop: `1px solid ${FLUENT.blue.border}` }}>
-          <Table size="small" sx={fluentTableSx(1120)}>
-            <TableHead>
-              <TableRow>
-                <TableCell align="center" sx={{ width: 64, whiteSpace: 'nowrap' }}>S.No.</TableCell>
-                <TableCell><Th label="Date" /></TableCell>
-                <TableCell><Th label="Movement" /></TableCell>
-                <TableCell><Th label="In / Out" hint={H.inOut} /></TableCell>
-                <TableCell><Th label="Where" /></TableCell>
-                <TableCell align="right"><Th label="Quantity" hint={H.quantity} /></TableCell>
-                <TableCell align="right"><Th label="Balance after" hint={H.balanceAfter} /></TableCell>
-                <TableCell><Th label="Why" /></TableCell>
-                <TableCell><Th label="Party" hint={H.party} /></TableCell>
-                <TableCell><Th label="Reference" hint={H.reference} /></TableCell>
-                <TableCell><Th label="By" /></TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {rows.map((m, i) => (
-                <TableRow key={m._id} hover>
-                  <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{i + 1}</TableCell>
-                  <TableCell>{m.movementDate ? dayjs(m.movementDate).format('DD MMM YY') : '—'}</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>{m.movementNumber || '—'}</TableCell>
-                  <TableCell><ScrapTxnChip txnType={m.txnType} /></TableCell>
-                  <TableCell>{m.warehouse}</TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 700, color: m.txnType === 'SCRAP_OUT' ? '#c2410c' : '#15803d' }}>
-                    {m.txnType === 'SCRAP_OUT' ? '−' : '+'}{num(m.quantity)}
-                    {/* The figure as entered, when it was not in kg (e.g. 5 Quintal). */}
-                    {!!m.enteredUom && m.enteredUom !== 'KG' && (
-                      <Typography sx={{ fontSize: '0.66rem', fontWeight: 600, color: O2D.sub }}>
-                        {fmtEntered(m.enteredQty, m.enteredUom)} {unitLabel(m.enteredUom)}
-                      </Typography>
-                    )}
-                  </TableCell>
-                  <TableCell align="right">{num(m.balanceAfter)}</TableCell>
-                  <TableCell>
-                    <Typography sx={{ fontSize: '0.74rem' }}>
-                      {SCRAP_REASON_LABEL[m.reason] || m.reason || '—'}
-                    </Typography>
-                    {m.reason === 'OTHER' && !!m.customReason && (
-                      <Typography sx={{ fontSize: '0.68rem', color: O2D.sub }}>{m.customReason}</Typography>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <Typography sx={{ fontSize: '0.74rem', fontWeight: m.buyer ? 600 : 400 }}>{m.partyName || '—'}</Typography>
-                    {/* A sale's buyer, as recorded from the Scrap Buyer master at the time. */}
-                    {!!m.buyer && (
-                      <Typography sx={{ fontSize: '0.66rem', color: O2D.sub }}>
-                        {[m.buyer.code, m.buyer.phone, m.buyer.gstNo && `GSTIN ${m.buyer.gstNo}`].filter(Boolean).join(' · ')}
-                      </Typography>
-                    )}
-                  </TableCell>
-                  <TableCell>{m.refNumber || '—'}</TableCell>
-                  <TableCell>{m.performedByName || '—'}</TableCell>
-                </TableRow>
-              ))}
-              {!rows.length && (
-                <TableRow>
-                  <TableCell colSpan={11}>
-                    {/* A failed load is said as a failure — never as "nothing yet",
-                        which would tell the operator something false. Same rule
-                        Scrap Out History already follows. */}
-                    <EmptyNote
-                      icon={ScrollText}
-                      title={isFetching ? 'Loading…' : isError ? 'Could not load the scrap movements.' : 'No scrap movements yet'}
-                      hint={isFetching ? undefined
-                        : isError ? (error?.data?.message || 'The server did not answer. Refresh the page to try again.')
-                          : 'Cutting a coil in-house adds its scrap here automatically. Use Scrap In for scrap that arrived some other way.'}
-                    />
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </TableScroll>
-
-        <TablePagination
-          component="div"
-          count={meta.total || 0}
-          page={page}
-          onPageChange={(_e, p) => setPage(p)}
-          rowsPerPage={limit}
-          onRowsPerPageChange={(e) => { setLimit(parseInt(e.target.value, 10)); setPage(0); }}
-          rowsPerPageOptions={[10, 25, 50, 100]}
-        />
-      </Panel>
+      <MovementLedger
+        icon={ScrollText} title="Scrap ledger" testId="scrap-movements-ledger"
+        subtitle="Newest first — every kilogram in or out of the yard, with the balance it left."
+        inCount={summary.inCount || 0} outCount={summary.outCount || 0}
+        inboundOf={(m) => m.txnType !== 'SCRAP_OUT'}
+        columns={[
+          ledgerCol.date(), ledgerCol.moveNo(),
+          ledgerCol.what(H.inOut, (m) => <ScrapTxnChip txnType={m.txnType} />),
+          { key: 'where', label: 'Where', render: (m) => <Chip size="small" label={m.warehouse || '—'} sx={whereSx(m.warehouse)} /> },
+          ledgerCol.change(H.quantity, {
+            inbound: (m) => m.txnType !== 'SCRAP_OUT',
+            sub: (m) => (m.enteredUom && m.enteredUom !== 'KG' ? `${fmtEntered(m.enteredQty, m.enteredUom)} ${unitLabel(m.enteredUom)}` : null),
+          }),
+          ledgerCol.balance(H.balanceAfter),
+          {
+            key: 'why', label: 'Why', sx: { minWidth: 120 }, render: (m) => (
+              <Box>
+                <Typography sx={{ fontSize: '0.76rem', fontWeight: 600, color: O2D.body }}>{SCRAP_REASON_LABEL[m.reason] || m.reason || '—'}</Typography>
+                {m.reason === 'OTHER' && !!m.customReason && <Typography sx={{ fontSize: '0.68rem', color: O2D.sub, whiteSpace: 'normal', overflowWrap: 'break-word' }}>{m.customReason}</Typography>}
+              </Box>
+            ),
+          },
+          {
+            key: 'party', label: 'Party', hint: H.party, sx: { minWidth: 110, maxWidth: 220 }, render: (m) => (
+              <Box>
+                <Typography sx={{ fontSize: '0.76rem', fontWeight: m.buyer ? 700 : 500, color: O2D.body, whiteSpace: 'normal', overflowWrap: 'break-word' }}>{m.partyName || '—'}</Typography>
+                {!!m.buyer && (
+                  <Typography sx={{ fontSize: '0.66rem', color: O2D.sub, whiteSpace: 'normal', overflowWrap: 'break-word' }}>
+                    {[m.buyer.code, m.buyer.phone, m.buyer.gstNo && `GSTIN ${m.buyer.gstNo}`].filter(Boolean).join(' · ')}
+                  </Typography>
+                )}
+              </Box>
+            ),
+          },
+          { key: 'ref', label: 'Reference', hint: H.reference, sx: { maxWidth: 180 }, render: (m) => <Typography sx={{ fontSize: '0.75rem', fontWeight: 600, color: m.refNumber ? O2D.body : O2D.faint, whiteSpace: 'normal', overflowWrap: 'break-word' }}>{m.refNumber || '—'}</Typography> },
+          ledgerCol.by(),
+        ]}
+        rows={rows} startIndex={page * limit} loading={isFetching}
+        emptyTitle={isError ? 'Could not load the scrap movements.' : 'No scrap movements yet'}
+        emptyHint={isError ? (error?.data?.message || 'The server did not answer. Refresh the page to try again.')
+          : (activeCount ? 'Change or reset the filters to see more.' : 'Cutting a coil in-house adds its scrap here automatically. Use Scrap In for scrap that arrived some other way.')}
+        pagination={{ count: meta.total || 0, page, rowsPerPage: limit, onPageChange: setPage, onRowsPerPageChange: (n) => { setLimit(n); setPage(0); } }}
+      />
     </ScrapShell>
   );
 };

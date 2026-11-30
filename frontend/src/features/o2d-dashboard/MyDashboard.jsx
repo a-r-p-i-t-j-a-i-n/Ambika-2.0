@@ -7,7 +7,8 @@
  * the buddy are left out: the KPIs are about their own work.
  */
 import React, { useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
+import { Alert, Box, Button, Typography } from '@mui/material';
+import DashSkeleton from './components/DashSkeleton';
 import { AlarmClock, CircleCheck, Clock, Hourglass, Layers, Timer } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useGetO2dFmsTasksQuery } from '../../store/api/o2dFmsApi';
@@ -121,7 +122,7 @@ const MyDashboard = ({ switcher }) => {
   );
 
   if (isLoading || (!data && !isError)) {
-    return <DashPage>{header}<Box sx={{ display: 'grid', placeItems: 'center', py: 12 }}><CircularProgress /></Box></DashPage>;
+    return <DashPage>{header}<DashSkeleton /></DashPage>;
   }
   if (isError) {
     return (
