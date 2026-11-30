@@ -38,8 +38,10 @@ import {
   PO_SUBMISSION_STATUS, SUBMITTED_FILTER, NOT_SUBMITTED_FILTER, NOT_SUBMITTED_APPROVE_MESSAGE,
   submissionFieldsFor, createdNote, isPoSubmitted,
 } from './poSubmission.js';
-import { poApprovalBlock, canApprovePos, PO_APPROVE_FORBIDDEN, NEW_VENDOR_APPROVE_FORBIDDEN } from './poApproval.js';
-import { isMdForDirectSave } from './poDirectSave.js';
+import {
+  poApprovalBlock, canApprovePos, makerCheckApplies, PO_APPROVE_FORBIDDEN, NEW_VENDOR_APPROVE_FORBIDDEN, PO_APPROVAL_STEP,
+} from './poApproval.js';
+import { isStepDoer } from '../../fms-doers/fmsStepDoer.js';
 import { computeEffectivePermissions } from '../../../middleware/permission.middleware.js';
 import { rateChangeService } from '../rate-change/rateChange.service.js';
 import { evaluateNewVendor, newVendorStamp, poNeedsNewVendorApproval } from '../approvers/newVendorRule.js';
@@ -1882,20 +1884,27 @@ export const purchaseOrderService = {
   // `permissions` — the caller's effective permission set (the route passes
   // req.userPermissions, which includes Delegation Suite session grants); left
   // out, it is computed from the user record. Either way the service itself
-  // enforces procurement.approve and maker-checker (poApproval.js).
+  // enforces who may decide — procurement.approve, or being a doer of the PO
+  // Approval step in Doer Assignment — and maker-checker (poApproval.js).
   async approve(id, data, user, { permissions } = {}) {
     const approved = data.decision !== 'REJECTED';
     const perms = permissions || await computeEffectivePermissions(user);
-    // Who may decide depends on the PO: any procurement.approve holder, except a
-    // PO for a NEW vendor (approvers/newVendorRule.js), which only the MD or the
-    // purchase approver may decide. Either of those two is enough — one decision.
+    // Who may decide depends on the PO:
+    //   - a PO for a NEW vendor (approvers/newVendorRule.js): only the MD or the
+    //     purchase approver — either one is enough (one decision);
+    //   - any other PO: a procurement.approve holder, or a doer / buddy of the PO
+    //     Approval step in Doer Assignment (Doer Assignment decides who approves
+    //     POs) — who may decide even a PO they prepared (poApproval.js).
     const designated = isDesignatedApprover(user);
     let checkedAt = null;
     const current = await VendorPurchaseOrder.findOne({ _id: id, isDeleted: { $ne: true } }).lean();
     const newVendor = !current ? false
       : current.approvalStatus === PO_APPROVAL_STATUS.DRAFT ? await poNeedsNewVendorApproval(current)
         : current.newVendorApproval?.isRequired === true;
-    if (newVendor ? !designated : !canApprovePos(perms)) {
+    const isApprovalDoer = newVendor
+      ? false
+      : await isStepDoer({ ...PO_APPROVAL_STEP, entityId: id, userId: user?._id });
+    if (newVendor ? !designated : !canApprovePos(perms, { isApprovalDoer })) {
       throw new AppError(newVendor ? NEW_VENDOR_APPROVE_FORBIDDEN : PO_APPROVE_FORBIDDEN, 403);
     }
     const approval = {
@@ -1931,9 +1940,10 @@ export const purchaseOrderService = {
     }
     const makerFilter = {};
     if (current?.approvalStatus === PO_APPROVAL_STATUS.DRAFT) {
-      const block = poApprovalBlock(user, current, perms, { newVendor, designated });
+      const block = poApprovalBlock(user, current, perms, { newVendor, designated, isApprovalDoer });
       if (block) throw new AppError(block.message, block.status);
-      if (user?._id && !isMdForDirectSave(user)) {
+      // isApprovalDoer is already false for a new-vendor PO (full maker-checker there).
+      if (makerCheckApplies(user, { isApprovalDoer })) {
         makerFilter.createdBy = { $ne: user._id };
         makerFilter.submittedById = { $ne: user._id };
       }
@@ -1965,7 +1975,7 @@ export const purchaseOrderService = {
       if (now.approvalStatus === PO_APPROVAL_STATUS.DRAFT && !isPoSubmitted(now)) {
         throw new AppError(NOT_SUBMITTED_APPROVE_MESSAGE, 400);
       }
-      const lateBlock = now.approvalStatus === PO_APPROVAL_STATUS.DRAFT ? poApprovalBlock(user, now, perms, { newVendor, designated }) : null;
+      const lateBlock = now.approvalStatus === PO_APPROVAL_STATUS.DRAFT ? poApprovalBlock(user, now, perms, { newVendor, designated, isApprovalDoer }) : null;
       if (lateBlock) throw new AppError(lateBlock.message, lateBlock.status);
       if (now.approvalStatus === PO_APPROVAL_STATUS.DRAFT) {
         throw new AppError('This PO was changed while it was being approved — refresh and approve again', 409);

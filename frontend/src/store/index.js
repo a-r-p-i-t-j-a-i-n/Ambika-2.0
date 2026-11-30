@@ -1,4 +1,4 @@
-import { configureStore } from '@reduxjs/toolkit';
+import { configureStore, isPlain } from '@reduxjs/toolkit';
 import { setupListeners } from '@reduxjs/toolkit/query';
 import { baseApi } from './api/baseApi.js';
 import authReducer from './slices/authSlice.js';
@@ -25,7 +25,14 @@ export const store = configureStore({
     auth: authReducer,
   },
   middleware: (getDefaultMiddleware) =>
-    getDefaultMiddleware().concat(baseApi.middleware),
+    getDefaultMiddleware({
+      // PDF previews (PO, voucher…) come back as a Blob, which RTK Query keeps as
+      // the request's data. That is intended — accept Blobs so the dev-only check
+      // stops printing "A non-serializable value was detected" on every action.
+      serializableCheck: {
+        isSerializable: (value) => isPlain(value) || (typeof Blob !== 'undefined' && value instanceof Blob),
+      },
+    }).concat(baseApi.middleware),
 });
 
 // Wire window focus / reconnect so live views (My Tasks, the task page, trackers)

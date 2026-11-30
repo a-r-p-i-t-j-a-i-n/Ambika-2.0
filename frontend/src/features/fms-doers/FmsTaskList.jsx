@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box, Paper, Stack, Typography, TextField, MenuItem, ListSubheader, InputAdornment, Button, Skeleton,
-  Table, TableHead, TableBody, TableRow, TableCell, Pagination, Tooltip, alpha,
+  Table, TableHead, TableBody, TableRow, TableCell, Pagination, Tooltip, alpha, Checkbox, ListItemText,
 } from '@mui/material';
 import {
   ClipboardList, AlertCircle, CalendarClock, CheckCircle2, History, ChevronRight, Layers, ShoppingCart, UserCog, AlertTriangle,
-  Search, ListFilter, UserRound, CalendarDays, ArrowUpDown, Truck, Play, ArrowRight, Inbox, RefreshCw,
+  Search, ListFilter, UserRound, CalendarDays, ArrowUpDown, Truck, Play, ArrowRight, Inbox, RefreshCw, Users,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
@@ -38,7 +38,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const PAGE_SIZES = [5, 10, 20, 50, 100, 200, 500];
 const DEFAULT_PAGE_SIZE = 10;
 // A filter at its default stays out of the address.
-const FILTER_DEFAULTS = { q: '', source: 'all', status: 'open', by: 'anyone', due: 'any', sort: 'newest', page: 1, size: DEFAULT_PAGE_SIZE };
+// `to` — Assigned To: comma-separated user ids ('' = everyone).
+const FILTER_DEFAULTS = { q: '', source: 'all', status: 'open', to: '', by: 'anyone', due: 'any', sort: 'newest', page: 1, size: DEFAULT_PAGE_SIZE };
 const oneOf = (value, options, fallback) => (options.some((o) => o.value === value) ? value : fallback);
 const POLL = { pollingInterval: 60_000, skipPollingIfUnfocused: true, refetchOnMountOrArgChange: 30 };
 // The server completes a Purchase task just after the save that finished it,
@@ -162,6 +163,10 @@ const fromO2d = (r) => ({
 });
 
 const idOf = (p) => String(p?._id || p?.id || p || '');
+// Assigned To: the row's main doers (O2D { id, name } or Purchase { _id, name });
+// "Unassigned" (a row with no doer) is picked like a person.
+const DOER_NONE = '__none__';
+const doerIdsOf = (r) => (r.doers || []).map(idOf).filter(Boolean);
 // A Purchase FMS task (fms-doers API) as a row.
 const fromPurchase = (t, myId) => {
   const doers = (t.doers || []).filter(Boolean);
@@ -266,6 +271,71 @@ const FilterSelect = ({ icon, label, value, onChange, options, defaultValue }) =
   );
 };
 
+// Assigned To — pick any number of people (or Unassigned). Same look as
+// FilterSelect: icon + the choice ("All doers", one name, or "Name +2"), blue
+// once something is picked. Each line has a tick box; "Clear" empties it.
+const CLEAR = '__clear__';
+const PeopleFilter = ({ label, value, onChange, people }) => {
+  const active = value.length > 0;
+  const nameOf = (id) => people.find((p) => p.value === id)?.label || 'Unknown';
+  const summary = !active ? 'All doers' : value.length === 1 ? nameOf(value[0]) : `${nameOf(value[0])} +${value.length - 1}`;
+  return (
+  <Tooltip title={active ? `${label}: ${value.map(nameOf).join(', ')}` : label} placement="top" enterDelay={400} disableInteractive>
+    <TextField
+      select size="small" value={value}
+      onChange={(e) => {
+        const next = e.target.value;
+        onChange(next.includes(CLEAR) ? [] : next);
+      }}
+      inputProps={{ 'aria-label': label }}
+      sx={{
+        flex: '0 1 auto', minWidth: 0, maxWidth: 220,
+        '& .MuiInputBase-root': { height: 40, borderRadius: 2, bgcolor: active ? alpha(BLUE, 0.06) : '#fff' },
+        '& .MuiOutlinedInput-notchedOutline': active ? { borderColor: alpha(BLUE, 0.55) } : {},
+        '& .MuiSelect-select': { display: 'flex', alignItems: 'center', minWidth: 0, pl: 1.25 },
+      }}
+      SelectProps={{
+        multiple: true,
+        displayEmpty: true,
+        renderValue: () => (
+          <Stack direction="row" spacing={0.875} alignItems="center" sx={{ minWidth: 0, fontSize: '0.82rem' }}>
+            <Users size={16} color={active ? BLUE : SUB} style={{ flexShrink: 0 }} />
+            <Box component="span" sx={{ fontWeight: 700, color: active ? BLUE : INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {summary}
+            </Box>
+          </Stack>
+        ),
+        MenuProps: {
+          PaperProps: { sx: { mt: 0.5, minWidth: 240, maxHeight: 420, borderRadius: 2 } },
+          MenuListProps: {
+            subheader: (
+              <ListSubheader sx={{ lineHeight: '30px', fontSize: '0.7rem', fontWeight: 800, color: SUB, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                {label}{active ? ` · ${value.length} picked` : ''}
+              </ListSubheader>
+            ),
+          },
+        },
+      }}
+    >
+      <MenuItem value={CLEAR} disabled={!active} sx={{ fontSize: '0.82rem', fontWeight: 700, color: BLUE, borderBottom: `1px solid ${LINE}` }}>
+        Clear — show everyone
+      </MenuItem>
+      {people.length === 0 && <MenuItem disabled sx={{ fontSize: '0.82rem' }}>No one has tasks here</MenuItem>}
+      {people.map((p) => (
+        <MenuItem key={p.value} value={p.value} dense sx={{ py: 0.25 }}>
+          <Checkbox size="small" checked={value.includes(p.value)} sx={{ p: 0.5, mr: 1 }} />
+          <ListItemText
+            primary={p.label}
+            secondary={`${p.count} task${p.count === 1 ? '' : 's'}`}
+            primaryTypographyProps={{ fontSize: '0.84rem', fontWeight: 600, fontStyle: p.value === DOER_NONE ? 'italic' : 'normal' }}
+            secondaryTypographyProps={{ fontSize: '0.72rem' }}
+          />
+        </MenuItem>
+      ))}
+    </TextField>
+  </Tooltip>
+  );
+};
 const StatusChip = ({ status, row }) => {
   const s = STATUS[status];
   const chip = (
@@ -309,6 +379,8 @@ const FmsTaskList = ({ o2dScope = 'mine', purchaseScope = 'mine', canReassign = 
   const source = oneOf(params.get('source'), SOURCE_FILTERS, FILTER_DEFAULTS.source);
   const status = oneOf(params.get('status'), STATUS_FILTERS, FILTER_DEFAULTS.status);
   const assigner = params.get('by') || FILTER_DEFAULTS.by;
+  const assigneesParam = params.get('to') || '';
+  const assignees = useMemo(() => assigneesParam.split(',').filter(Boolean), [assigneesParam]);
   const due = oneOf(params.get('due'), DUE_FILTERS, FILTER_DEFAULTS.due);
   const sort = oneOf(params.get('sort'), SORTS, FILTER_DEFAULTS.sort);
   const page = Math.max(1, parseInt(params.get('page'), 10) || 1);
@@ -327,6 +399,7 @@ const FmsTaskList = ({ o2dScope = 'mine', purchaseScope = 'mine', canReassign = 
   const setSource = (v) => setFilters({ source: v, by: '', page: 1 });
   const setStatus = (v) => setFilters({ status: v, page: 1 });
   const setAssigner = (v) => setFilters({ by: v, page: 1 });
+  const setAssignees = (ids) => setFilters({ to: ids.join(','), page: 1 });
   const setDue = (v) => setFilters({ due: v, page: 1 });
   const setSort = (v) => setFilters({ sort: v, page: 1 });
   const setPage = (p) => setFilters({ page: p });
@@ -406,18 +479,48 @@ const FmsTaskList = ({ o2dScope = 'mine', purchaseScope = 'mine', canReassign = 
       ...[...seen].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label }))];
   }, [rows]);
 
+  // Assigned To: everyone who is a main doer on a row here (with their task
+  // count), A→Z, then "Unassigned" when some row has no doer.
+  const doerOptions = useMemo(() => {
+    const seen = new Map();
+    let unassigned = 0;
+    rows.forEach((r) => {
+      const ids = doerIdsOf(r);
+      if (!ids.length) unassigned += 1;
+      (r.doers || []).forEach((p) => {
+        const id = idOf(p);
+        if (!id) return;
+        const prev = seen.get(id);
+        seen.set(id, { value: id, label: prev?.label || p.name || 'Unknown', count: (prev?.count || 0) + 1 });
+      });
+    });
+    const list = [...seen.values()].sort((a, b) => a.label.localeCompare(b.label));
+    return unassigned ? [...list, { value: DOER_NONE, label: 'Unassigned', count: unassigned }] : list;
+  }, [rows]);
+
+  // The rows of the picked people (all rows when nobody is picked) — the cards
+  // and the table both count only these.
+  const scoped = useMemo(() => {
+    if (!assignees.length) return rows;
+    const want = new Set(assignees);
+    return rows.filter((r) => {
+      const ids = doerIdsOf(r);
+      return ids.some((id) => want.has(id)) || (!ids.length && want.has(DOER_NONE));
+    });
+  }, [rows, assignees]);
+
   // Card counts.
   const cards = useMemo(() => {
     const today0 = startOfDay(now);
     const plannedToday = (r) => ms(r.plannedAt) >= today0 && ms(r.plannedAt) < today0 + DAY_MS;
     return {
-      total: rows.length,
-      overdue: rows.filter((r) => r.status === 'overdue').length,
-      today: rows.filter((r) => r.state === 'open' && plannedToday(r)).length,
-      done: rows.filter((r) => r.state === 'done').length,
-      late: rows.filter((r) => r.status === 'late').length,
+      total: scoped.length,
+      overdue: scoped.filter((r) => r.status === 'overdue').length,
+      today: scoped.filter((r) => r.state === 'open' && plannedToday(r)).length,
+      done: scoped.filter((r) => r.state === 'done').length,
+      late: scoped.filter((r) => r.status === 'late').length,
     };
-  }, [rows, now]);
+  }, [scoped, now]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -437,7 +540,7 @@ const FmsTaskList = ({ o2dScope = 'mine', purchaseScope = 'mine', canReassign = 
       if (status === 'completed') return r.state === 'done';
       return r.status === status;
     };
-    const list = rows.filter((r) => statusOk(r)
+    const list = scoped.filter((r) => statusOk(r)
       && (assigner === 'anyone' || assignerKey(r) === assigner)
       && dueOk(r)
       && (!q || [...r.words, people(r.doers) || 'Unassigned']
@@ -449,7 +552,7 @@ const FmsTaskList = ({ o2dScope = 'mine', purchaseScope = 'mine', canReassign = 
       dueLate: (a, b) => (ms(b.plannedAt) ?? -Infinity) - (ms(a.plannedAt) ?? -Infinity),
     }[sort];
     return [...list].sort(by);
-  }, [rows, now, search, status, assigner, due, sort]);
+  }, [scoped, now, search, status, assigner, due, sort]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const current = Math.min(page, pageCount);
@@ -531,16 +634,18 @@ const FmsTaskList = ({ o2dScope = 'mine', purchaseScope = 'mine', canReassign = 
 
       {/* Filters */}
       <Paper elevation={0} sx={{ p: 1.5, borderRadius: 2.5, border: `1px solid ${LINE}` }}>
-        {/* One line from a laptop up (a long value shortens with …); wraps on a phone. */}
+        {/* One line from a laptop up (a long value shortens with …); wraps on a phone.
+            The search box keeps a fixed, shorter width there so the filters get the room. */}
         <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: { xs: 'wrap', md: 'nowrap' } }}>
           <TextField
             size="small" value={search} placeholder="Search order, indent, PO, party, vendor or step…"
             onChange={(e) => setSearch(e.target.value)}
-            sx={{ flex: '1 1 220px', minWidth: { xs: '100%', md: 180 }, '& .MuiInputBase-root': { height: 40, borderRadius: 2 } }}
+            sx={{ flex: { xs: '1 1 100%', md: '0 1 260px' }, minWidth: { md: 170 }, '& .MuiInputBase-root': { height: 40, borderRadius: 2 } }}
             InputProps={{ startAdornment: <InputAdornment position="start"><Search size={17} color={SUB} /></InputAdornment> }}
           />
           <FilterSelect icon={Layers} label="Source" value={source} onChange={setSource} options={SOURCE_FILTERS} defaultValue={FILTER_DEFAULTS.source} />
           <FilterSelect icon={ListFilter} label="Status" value={status} onChange={setStatus} options={STATUS_FILTERS} defaultValue={FILTER_DEFAULTS.status} />
+          <PeopleFilter label="Assigned To" value={assignees} onChange={setAssignees} people={doerOptions} />
           <FilterSelect icon={UserRound} label="Assigned By" value={assigner} onChange={setAssigner} options={assigners} defaultValue={FILTER_DEFAULTS.by} />
           <FilterSelect icon={CalendarDays} label="Due Date" value={due} onChange={setDue} options={DUE_FILTERS} defaultValue={FILTER_DEFAULTS.due} />
           <FilterSelect icon={ArrowUpDown} label="Sort" value={sort} onChange={setSort} options={SORTS} defaultValue={FILTER_DEFAULTS.sort} />

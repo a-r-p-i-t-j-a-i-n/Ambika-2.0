@@ -17,6 +17,7 @@ import {
   MD_VIEW_STATUS, MD_VIEW_STATUSES, MD_APPROVAL_MODULES, fmtINR,
 } from './mdApprovalMeta';
 import MdApprovalDetailDrawer from './MdApprovalDetailDrawer';
+import MdPoApprovals from './MdPoApprovals';
 import MdViewStatusChip from './MdViewStatusChip';
 import useRowNavigation, { rowNavigationGridSx } from '../common/useRowNavigation';
 
@@ -115,6 +116,9 @@ const MdApprovalList = () => {
           Every MD approval across Purchase FMS. Work continues while an approval is pending — only payment waits for it.
         </Typography>
       </Box>
+
+      {/* POs waiting for approval — the MD can approve / reject any of them here. */}
+      <MdPoApprovals />
 
       {/* KPIs — each card filters the table by its status. */}
       <Grid container spacing={2}>
