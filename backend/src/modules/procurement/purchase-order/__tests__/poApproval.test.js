@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  poMakerIds, canApprovePos, poApprovalBlock, PO_APPROVE_FORBIDDEN, PO_MAKER_CHECKER_MESSAGE,
+  poMakerIds, canApprovePos, poApprovalBlock, makerCheckApplies, PO_APPROVE_FORBIDDEN, PO_MAKER_CHECKER_MESSAGE,
+  NEW_VENDOR_APPROVE_FORBIDDEN,
 } from '../poApproval.js';
 
 const BUYER = { _id: 'b1', name: 'Buyer', role: 'EA', roles: ['PLANNER'] };
@@ -50,4 +51,53 @@ test('the MD may decide a PO they prepared (as with Save PO Directly); a removed
   assert.equal(poApprovalBlock(MD, mdPo, ROOT), null);
   const exPo = { createdBy: 'x1', activityTimeline: [] };
   assert.deepEqual(poApprovalBlock(EX_MD, exPo, PERM), { status: 403, message: PO_MAKER_CHECKER_MESSAGE });
+});
+
+test('a PO Approval doer (Doer Assignment) may decide a PO without procurement.approve', () => {
+  assert.equal(canApprovePos(NONE, { isApprovalDoer: true }), true);
+  assert.equal(canApprovePos(undefined, { isApprovalDoer: true }), true);
+  assert.equal(canApprovePos(NONE, { isApprovalDoer: false }), false);
+  assert.equal(poApprovalBlock(APPROVER, po, NONE, { isApprovalDoer: true }), null);
+  // Not a doer and no permission → still refused.
+  assert.deepEqual(poApprovalBlock(APPROVER, po, NONE, { isApprovalDoer: false }), { status: 403, message: PO_APPROVE_FORBIDDEN });
+});
+
+test('a PO Approval doer may approve even a PO they prepared (Doer Assignment decides)', () => {
+  for (const u of [BUYER, EDITOR, { _id: 's1', roles: ['PLANNER'] }]) {
+    assert.equal(poApprovalBlock(u, po, NONE, { isApprovalDoer: true }), null, u._id);
+    assert.equal(poApprovalBlock(u, po, PERM, { isApprovalDoer: true }), null, u._id); // doer who also holds the permission
+    assert.equal(makerCheckApplies(u, { isApprovalDoer: true }), false, u._id);
+  }
+});
+
+test('maker-checker still applies to someone approving only through procurement.approve', () => {
+  for (const u of [BUYER, EDITOR, { _id: 's1', roles: ['PLANNER'] }]) {
+    assert.deepEqual(poApprovalBlock(u, po, PERM, { isApprovalDoer: false }), { status: 403, message: PO_MAKER_CHECKER_MESSAGE }, u._id);
+    assert.equal(makerCheckApplies(u), true, u._id);
+  }
+  assert.equal(makerCheckApplies(MD), false);
+  assert.equal(makerCheckApplies(null), false);
+});
+
+// ── New-vendor POs (approvers/) combined with PO Approval doers ──────────────
+test('a new-vendor PO: only a designated approver — a PO Approval doer or a permission holder is not enough', () => {
+  assert.deepEqual(poApprovalBlock(APPROVER, po, NONE, { newVendor: true, designated: false, isApprovalDoer: true }),
+    { status: 403, message: NEW_VENDOR_APPROVE_FORBIDDEN });
+  assert.deepEqual(poApprovalBlock(APPROVER, po, PERM, { newVendor: true, designated: false }),
+    { status: 403, message: NEW_VENDOR_APPROVE_FORBIDDEN });
+  assert.equal(poApprovalBlock(APPROVER, po, NONE, { newVendor: true, designated: true }), null);
+  assert.equal(poApprovalBlock(MD, po, ROOT, { newVendor: true, designated: true }), null);
+});
+
+test('a new-vendor PO keeps full maker-checker — even for a designated approver who is also a doer', () => {
+  assert.deepEqual(poApprovalBlock(BUYER, po, NONE, { newVendor: true, designated: true, isApprovalDoer: true }),
+    { status: 403, message: PO_MAKER_CHECKER_MESSAGE });
+  const mdPo = { ...po, createdBy: 'm1', activityTimeline: [{ action: 'CREATE', actorId: 'm1' }] };
+  assert.equal(poApprovalBlock(MD, mdPo, ROOT, { newVendor: true, designated: true }), null); // MD exempt
+});
+
+test('an ordinary PO ignores the designation: doer or permission decides, as before', () => {
+  assert.equal(poApprovalBlock(BUYER, po, NONE, { newVendor: false, designated: false, isApprovalDoer: true }), null);
+  assert.deepEqual(poApprovalBlock(APPROVER, po, NONE, { newVendor: false, designated: true, isApprovalDoer: false }),
+    { status: 403, message: PO_APPROVE_FORBIDDEN });
 });

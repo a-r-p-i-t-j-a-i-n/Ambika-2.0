@@ -35,8 +35,14 @@ const Field = ({ label, value, dense }) => (
  * 0.92rem title, and the PDF/Sign buttons on the title row instead of a row
  * of their own, so the card is no taller than its content. Same data, same
  * buttons, same conditions either way.
+ *
+ * `combinedSign` (opt-in, Voucher panel only): the MD gets ONE "Review & Sign"
+ * button instead of Preview PDF + Sign Document — it calls
+ * `onPreviewPdf({ onSign })`, and the parent's PDF dialog shows a Sign button
+ * that calls `onSign` (opening the same SignDocumentDialog). Everyone else
+ * still sees Preview PDF; once signed it is View Signed PDF.
  */
-const MdApprovalCard = ({ documentType, documentId, documentTitle, isMd, onPreviewPdf, skip, dense = false }) => {
+const MdApprovalCard = ({ documentType, documentId, documentTitle, isMd, onPreviewPdf, skip, dense = false, combinedSign = false }) => {
   const [signOpen, setSignOpen] = useState(false);
   const { data, isFetching } = useGetApprovalQuery({ documentType, documentId }, { skip: skip || !documentId });
   const approval = data?.data;
@@ -58,15 +64,26 @@ const MdApprovalCard = ({ documentType, documentId, documentTitle, isMd, onPrevi
       <ShieldCheck size={18} /> MD Approval
     </Typography>
   );
+  // One button for the MD: read the PDF, sign from inside it.
+  const reviewAndSign = combinedSign && !isApproved && isMd && Boolean(onPreviewPdf);
   const actions = (
     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-      <Button size="small" variant="outlined" startIcon={<Eye size={14} />} onClick={onPreviewPdf} disabled={!onPreviewPdf}>
-        {isApproved ? 'View Signed PDF' : 'Preview PDF'}
-      </Button>
-      {!isApproved && isMd && (
-        <Button size="small" variant="contained" startIcon={<PenTool size={14} />} onClick={() => setSignOpen(true)}>
-          Sign Document
+      {reviewAndSign ? (
+        <Button size="small" variant="contained" startIcon={<PenTool size={14} />} data-testid="md-review-sign"
+          onClick={() => onPreviewPdf({ onSign: () => setSignOpen(true) })}>
+          Review &amp; Sign
         </Button>
+      ) : (
+        <>
+          <Button size="small" variant="outlined" startIcon={<Eye size={14} />} onClick={onPreviewPdf} disabled={!onPreviewPdf}>
+            {isApproved ? 'View Signed PDF' : 'Preview PDF'}
+          </Button>
+          {!isApproved && isMd && (
+            <Button size="small" variant="contained" startIcon={<PenTool size={14} />} onClick={() => setSignOpen(true)}>
+              Sign Document
+            </Button>
+          )}
+        </>
       )}
     </Box>
   );

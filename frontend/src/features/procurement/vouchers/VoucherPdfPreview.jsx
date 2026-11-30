@@ -5,8 +5,12 @@ import {
 import { X, Download, ExternalLink, FileX2 } from 'lucide-react';
 import { resolveFileUrl } from '../../../utils/fileUrl';
 
-/** In-app preview of the generated Voucher PDF (Step 1.11). */
-const VoucherPdfPreview = ({ open, onClose, voucher }) => {
+/**
+ * In-app preview of the generated Voucher PDF (Step 1.11).
+ * `action` — an extra button at the end of the footer (the MD's "Sign Document"
+ * when opened from "Review & Sign"); Download then steps back to outlined.
+ */
+const VoucherPdfPreview = ({ open, onClose, voucher, action = null }) => {
   // `voucherPdfUrl` is an absolute URL baked at generation time — if the backend
   // lacked SERVER_URL it points at localhost, so repair it against the current
   // API origin (same fix already applied to PO PDFs) so it always loads.
@@ -36,11 +40,12 @@ const VoucherPdfPreview = ({ open, onClose, voucher }) => {
         {url && (
           <>
             <Button startIcon={<ExternalLink size={15} />} href={url} target="_blank" rel="noopener">Open in tab</Button>
-            <Button variant="contained" startIcon={<Download size={15} />} href={url} target="_blank" rel="noopener" download={voucher?.voucherPdfFileName || 'voucher.pdf'}>
+            <Button variant={action ? 'outlined' : 'contained'} startIcon={<Download size={15} />} href={url} target="_blank" rel="noopener" download={voucher?.voucherPdfFileName || 'voucher.pdf'}>
               Download
             </Button>
           </>
         )}
+        {action}
       </DialogActions>
     </Dialog>
   );

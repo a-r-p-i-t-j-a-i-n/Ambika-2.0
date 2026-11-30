@@ -44,6 +44,7 @@ import RowActionsMenu from '../components/RowActionsMenu';
 import { usePermissions } from '../../../hooks/usePermission';
 import { useSelector } from 'react-redux';
 import { poApprovalBlockReason } from './poApproval';
+import { useMyPoApprovalIds } from './useMyPoApprovalIds';
 import useRecordDelete from '../components/useRecordDelete';
 import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx } from '../components/rowActionsColumn';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
@@ -188,6 +189,8 @@ const PurchaseOrderList = () => {
   const { can } = usePermissions();
   const canDeleteRecord = can('procurement.deletePurchaseOrder');
   const authUser = useSelector((s) => s.auth.user);
+  // POs in the user's own PO Approval tasks (Doer Assignment) — they may approve these.
+  const myApprovalIds = useMyPoApprovalIds();
   const del = useRecordDelete({
     type: 'PO', what: 'PO', numberOf: (r) => r.poNumber || r.draftNumber, remove: removePo,
     needsReason: (r) => r.approvalStatus !== 'DRAFT',
@@ -201,7 +204,7 @@ const PurchaseOrderList = () => {
       // Not submitted yet: the buyer submits it; only a submitted draft is decided.
       if (awaitsSubmission(r)) a.push({ key: 'submit', label: 'Submit for Approval', icon: <Send size={16} />, fn: () => onSubmit(r) });
       // Approve / Reject only for an approver who did not prepare the PO (server enforces).
-      if (awaitsApproval(r) && !poApprovalBlockReason(r, authUser, can)) a.push({ key: 'approve', label: 'Approve / Reject', icon: <CheckCircle2 size={16} />, fn: () => onApprove(r) });
+      if (awaitsApproval(r) && !poApprovalBlockReason(r, authUser, can, { isApprovalDoer: myApprovalIds.has(String(r._id)) })) a.push({ key: 'approve', label: 'Approve / Reject', icon: <CheckCircle2 size={16} />, fn: () => onApprove(r) });
     }
     if (r.approvalStatus === 'APPROVED' && r.releaseStatus !== 'RELEASED') {
       a.push({ key: 'release', label: 'Release to Supplier', icon: <Send size={16} />, fn: () => onRelease(r) });
