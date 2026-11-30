@@ -38,8 +38,8 @@ import {
   PO_SUBMISSION_STATUS, SUBMITTED_FILTER, NOT_SUBMITTED_FILTER, NOT_SUBMITTED_APPROVE_MESSAGE,
   submissionFieldsFor, createdNote, isPoSubmitted,
 } from './poSubmission.js';
-import { poApprovalBlock, canApprovePos, PO_APPROVE_FORBIDDEN } from './poApproval.js';
-import { isMdForDirectSave } from './poDirectSave.js';
+import { poApprovalBlock, canApprovePos, makerCheckApplies, PO_APPROVE_FORBIDDEN, PO_APPROVAL_STEP } from './poApproval.js';
+import { isStepDoer } from '../../fms-doers/fmsStepDoer.js';
 import { computeEffectivePermissions } from '../../../middleware/permission.middleware.js';
 import { rateChangeService } from '../rate-change/rateChange.service.js';
 import mongoose from 'mongoose';
@@ -1870,11 +1870,16 @@ export const purchaseOrderService = {
   // `permissions` — the caller's effective permission set (the route passes
   // req.userPermissions, which includes Delegation Suite session grants); left
   // out, it is computed from the user record. Either way the service itself
-  // enforces procurement.approve and maker-checker (poApproval.js).
+  // enforces who may decide — procurement.approve, or being a doer of the PO
+  // Approval step in Doer Assignment — and maker-checker (poApproval.js).
   async approve(id, data, user, { permissions } = {}) {
     const approved = data.decision !== 'REJECTED';
     const perms = permissions || await computeEffectivePermissions(user);
-    if (!canApprovePos(perms)) throw new AppError(PO_APPROVE_FORBIDDEN, 403);
+    // Doer Assignment decides who approves POs: its PO Approval doers / buddies
+    // may decide this PO even without procurement.approve — and even one they
+    // prepared (maker-checker does not apply to them, poApproval.js).
+    const isApprovalDoer = await isStepDoer({ ...PO_APPROVAL_STEP, entityId: id, userId: user?._id });
+    if (!canApprovePos(perms, { isApprovalDoer })) throw new AppError(PO_APPROVE_FORBIDDEN, 403);
     const approval = {
       decidedBy: user?.name || '',
       decidedById: user?._id,
@@ -1910,9 +1915,9 @@ export const purchaseOrderService = {
     }
     const makerFilter = {};
     if (current?.approvalStatus === PO_APPROVAL_STATUS.DRAFT) {
-      const block = poApprovalBlock(user, current, perms);
+      const block = poApprovalBlock(user, current, perms, { isApprovalDoer });
       if (block) throw new AppError(block.message, block.status);
-      if (user?._id && !isMdForDirectSave(user)) {
+      if (makerCheckApplies(user, { isApprovalDoer })) {
         makerFilter.createdBy = { $ne: user._id };
         makerFilter.submittedById = { $ne: user._id };
       }
@@ -1944,7 +1949,7 @@ export const purchaseOrderService = {
       if (now.approvalStatus === PO_APPROVAL_STATUS.DRAFT && !isPoSubmitted(now)) {
         throw new AppError(NOT_SUBMITTED_APPROVE_MESSAGE, 400);
       }
-      const lateBlock = now.approvalStatus === PO_APPROVAL_STATUS.DRAFT ? poApprovalBlock(user, now, perms) : null;
+      const lateBlock = now.approvalStatus === PO_APPROVAL_STATUS.DRAFT ? poApprovalBlock(user, now, perms, { isApprovalDoer }) : null;
       if (lateBlock) throw new AppError(lateBlock.message, lateBlock.status);
       if (now.approvalStatus === PO_APPROVAL_STATUS.DRAFT) {
         throw new AppError('This PO was changed while it was being approved — refresh and approve again', 409);

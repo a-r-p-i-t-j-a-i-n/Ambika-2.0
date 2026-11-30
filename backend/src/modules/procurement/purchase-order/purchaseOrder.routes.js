@@ -5,7 +5,6 @@
 import { Router } from 'express';
 import { protect } from '../../../middleware/auth.middleware.js';
 import { attachUserPermissions, requirePermission } from '../../../middleware/permission.middleware.js';
-import { PO_APPROVE_PERMISSION } from './poApproval.js';
 import validate from '../../../middleware/validate.js';
 import { purchaseOrderController as c } from './purchaseOrder.controller.js';
 import {
@@ -71,11 +70,11 @@ router.post('/:id/pdf', validate(mongoIdParamSchema, 'params'), c.generatePdf);
 router.patch('/:id/terms', validate(mongoIdParamSchema, 'params'), validate(updatePoTermsSchema), c.updateTerms);
 // Draft → submitted for approval (poSubmission.js). Approval stays a separate step.
 router.post('/:id/submit', validate(mongoIdParamSchema, 'params'), c.submit);
-// Approve / reject: procurement.approve (MD always) — the service re-checks it and
+// Approve / reject: procurement.approve (MD always) OR a doer of the PO Approval
+// step in Doer Assignment — checked in the service (it needs the PO), which also
 // refuses the PO's own makers (maker-checker, poApproval.js).
 router.post('/:id/approve',
   attachUserPermissions,
-  requirePermission(PO_APPROVE_PERMISSION),
   validate(mongoIdParamSchema, 'params'),
   validate(approvePoSchema),
   c.approve);

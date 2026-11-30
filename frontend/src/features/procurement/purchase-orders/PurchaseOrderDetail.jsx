@@ -52,6 +52,7 @@ import { isMdForDirectSave } from './poDirectSave';
 import PoApprovalStateChip from './PoApprovalStateChip';
 import { awaitsSubmission } from './poSubmission';
 import { poApprovalBlockReason } from './poApproval';
+import { useMyPoApprovalIds } from './useMyPoApprovalIds';
 import { usePermissions } from '../../../hooks/usePermission';
 
 import { GrnStatusChip } from '../grn/grnMeta';
@@ -167,6 +168,8 @@ const PurchaseOrderDetail = () => {
   const isMd = useSelector((s) => isMdForDirectSave(s.auth.user));
   const authUser = useSelector((s) => s.auth.user);
   const { can } = usePermissions();
+  // POs in the user's own PO Approval tasks (Doer Assignment) — they may approve these.
+  const myApprovalIds = useMyPoApprovalIds();
   const [termsOpen, setTermsOpen] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -387,7 +390,7 @@ const PurchaseOrderDetail = () => {
     }
     if (isDraft) {
       // Only an approver who did not prepare it may decide (server enforces).
-      const blocked = poApprovalBlockReason(po, authUser, can);
+      const blocked = poApprovalBlockReason(po, authUser, can, { isApprovalDoer: myApprovalIds.has(String(po._id)) });
       if (blocked) return { tone: 'info', text: `Submitted for approval. ${blocked}` };
       return {
         tone: 'info', text: 'Submitted for approval — approve or reject this PO to move it forward.',

@@ -11,9 +11,12 @@ import { resolveFileUrl } from '../../../utils/fileUrl';
  * iframe inside a modal, with Open-in-tab + Download actions. Used wherever we
  * previously opened a PDF in a new browser tab.
  *
- * Props: open, onClose, url, title, fileName, loading
+ * Props: open, onClose, url, title, fileName, loading, action
+ *   action — an extra button at the end of the footer (e.g. the MD's "Approve &
+ *            Sign" when opened from "Review & Approve"); Download then steps back
+ *            to outlined.
  */
-const PdfViewerModal = ({ open, onClose, url: rawUrl = '', title = 'Document', fileName, loading = false }) => {
+const PdfViewerModal = ({ open, onClose, url: rawUrl = '', title = 'Document', fileName, loading = false, action = null }) => {
   // Stored PDF URLs are baked against whatever host generated them (often
   // localhost, if the backend's SERVER_URL isn't set in that environment) —
   // never trust it as-is, repair it against the current API origin the same
@@ -48,11 +51,12 @@ const PdfViewerModal = ({ open, onClose, url: rawUrl = '', title = 'Document', f
       {url && (
         <>
           <Button startIcon={<ExternalLink size={15} />} href={url} target="_blank" rel="noopener">Open in tab</Button>
-          <Button variant="contained" startIcon={<Download size={15} />} href={url} target="_blank" rel="noopener" download={fileName || 'document.pdf'}>
+          <Button variant={action ? 'outlined' : 'contained'} startIcon={<Download size={15} />} href={url} target="_blank" rel="noopener" download={fileName || 'document.pdf'}>
             Download
           </Button>
         </>
       )}
+      {action}
     </DialogActions>
   </Dialog>
   );

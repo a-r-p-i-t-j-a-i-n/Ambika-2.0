@@ -3,7 +3,7 @@ import {
   Drawer, Box, Typography, IconButton, Button, Divider, Alert, CircularProgress, Grid,
   Table, TableHead, TableBody, TableRow, TableCell,
 } from '@mui/material';
-import { X, ExternalLink, Eye, CheckCircle2, ShieldCheck, Wallet, History } from 'lucide-react';
+import { X, ExternalLink, Eye, CheckCircle2, ShieldCheck, Wallet, History, PenTool } from 'lucide-react';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -215,6 +215,13 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
   const signed = approval ? approval.status === 'APPROVED' : row?.engineStatus === 'APPROVED';
   const pending = !signed;
   const pdfUrl = signed ? (approval?.signedPdfUrl || row?.signedPdfUrl) : (approval?.unsignedPdfUrl || row?.unsignedPdfUrl);
+  // Passing Voucher: the MD gets ONE "Review & Approve" — the PDF opens with an
+  // "Approve & Sign" button (no PDF yet → straight to signing). GRN / PI keep
+  // View PDF + Approve.
+  const reviewAndApprove = row?.documentType === 'VOUCHER' && pending && isMd;
+  const openReview = () => (pdfUrl
+    ? setPdf({ url: pdfUrl, title: `${row.documentNumber} — review, then approve`, sign: true })
+    : setSignOpen(true));
 
   return (
     <Drawer anchor="right" open={open} onClose={onClose}
@@ -302,21 +309,38 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
             <Button size="small" variant="text" startIcon={<ExternalLink size={15} />} onClick={() => navigate(row.detailPath)}>
               Open full document
             </Button>
-            <Button size="small" variant="outlined" startIcon={<Eye size={15} />} disabled={!pdfUrl}
-              onClick={() => setPdf({ url: pdfUrl, title: `${row.documentNumber}${signed ? ' — signed' : ''}` })}>
-              {signed ? 'View Signed PDF' : 'View PDF'}
-            </Button>
-            {pending && isMd && (
-              <Button size="small" variant="contained" color="success" startIcon={<CheckCircle2 size={15} />}
-                data-testid="md-approve" onClick={() => setSignOpen(true)}>
-                Approve
+            {reviewAndApprove ? (
+              <Button size="small" variant="contained" color="success" startIcon={<PenTool size={15} />}
+                data-testid="md-review-approve" onClick={openReview}>
+                Review &amp; Approve
               </Button>
+            ) : (
+              <>
+                <Button size="small" variant="outlined" startIcon={<Eye size={15} />} disabled={!pdfUrl}
+                  onClick={() => setPdf({ url: pdfUrl, title: `${row.documentNumber}${signed ? ' — signed' : ''}` })}>
+                  {signed ? 'View Signed PDF' : 'View PDF'}
+                </Button>
+                {pending && isMd && (
+                  <Button size="small" variant="contained" color="success" startIcon={<CheckCircle2 size={15} />}
+                    data-testid="md-approve" onClick={() => setSignOpen(true)}>
+                    Approve
+                  </Button>
+                )}
+              </>
             )}
           </Box>
 
           <SignDocumentDialog open={signOpen} documentType={row.documentType} documentId={row.documentId}
             documentTitle={row.documentNumber} onClose={() => setSignOpen(false)} />
-          <PdfViewerModal open={Boolean(pdf)} url={pdf?.url} title={pdf?.title} onClose={() => setPdf(null)} />
+          <PdfViewerModal
+            open={Boolean(pdf)} url={pdf?.url} title={pdf?.title} onClose={() => setPdf(null)}
+            action={pdf?.sign && pending && isMd ? (
+              <Button variant="contained" color="success" startIcon={<PenTool size={15} />} data-testid="md-preview-approve"
+                onClick={() => { setPdf(null); setSignOpen(true); }}>
+                Approve &amp; Sign
+              </Button>
+            ) : null}
+          />
         </Box>
       )}
     </Drawer>
