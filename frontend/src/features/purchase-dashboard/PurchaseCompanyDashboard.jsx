@@ -9,7 +9,8 @@
  * blocks are reused as they are; only the data and the wording are Purchase.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
+import { Alert, Box, Button, Typography } from '@mui/material';
+import DashSkeleton from '../o2d-dashboard/components/DashSkeleton';
 import {
   AlarmClock, BadgeIndianRupee, CircleCheck, ClipboardList, Hourglass, Layers, PackageCheck, Scale,
   TimerOff, Truck, Wallet,
@@ -137,7 +138,7 @@ const PurchaseCompanyDashboard = ({ switcher, onDenied }) => {
   );
 
   if (isLoading || (!data && !isError)) {
-    return <DashPage>{header}<Box sx={{ display: 'grid', placeItems: 'center', py: 12 }}><CircularProgress /></Box></DashPage>;
+    return <DashPage>{header}<DashSkeleton /></DashPage>;
   }
   if (isError) {
     return (

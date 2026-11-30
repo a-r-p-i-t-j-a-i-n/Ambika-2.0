@@ -7,7 +7,8 @@
  * bar or a calendar day filters the whole page, and the table's Clear resets it.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
+import { Alert, Box, Button, Typography } from '@mui/material';
+import DashSkeleton from './components/DashSkeleton';
 import { AlarmClock, CircleCheck, ClipboardList, Hourglass, Layers, Truck } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useGetO2dDashboardOrdersQuery } from '../../store/api/o2dFmsApi';
@@ -121,7 +122,7 @@ const CompanyDashboard = ({ switcher, onDenied }) => {
     return (
       <DashPage>
         <DashHeader title="O2D" subtitle="Order to Dispatch · whole company">{switcher}</DashHeader>
-        <Box sx={{ display: 'grid', placeItems: 'center', py: 12 }}><CircularProgress /></Box>
+        <DashSkeleton />
       </DashPage>
     );
   }

@@ -180,7 +180,7 @@ const FgImsProductionIn = () => {
                   <li {...props} key={code}>
                     <Box sx={{ minWidth: 0 }}>
                       <Typography sx={{ fontSize: '0.8rem', fontWeight: 700, color: O2D.ink }}>{code}</Typography>
-                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.66rem', color: O2D.sub }}>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.66rem', color: O2D.sub }}>
                         {[m?.name, m?.machineType].filter(Boolean).join(' · ') || 'Machine'}
                       </Typography>
                     </Box>
@@ -255,7 +255,7 @@ const FgImsProductionIn = () => {
                     <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{i + 1}</TableCell>
                     <TableCell sx={{ fontFamily: 'ui-monospace, monospace', fontWeight: 700, color: FG_ACCENT, whiteSpace: 'nowrap' }}>{l.skuCode}</TableCell>
                     <TableCell sx={{ minWidth: 180 }}>
-                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }} title={l.skuName}>{l.skuName}</Typography>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.8rem', fontWeight: 600, color: O2D.ink }} title={l.skuName}>{l.skuName}</Typography>
                     </TableCell>
                     <TableCell sx={{ whiteSpace: 'nowrap', fontWeight: 700, color: O2D.sub }}>{l.unit || '—'}</TableCell>
                     <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', color: O2D.sub, whiteSpace: 'nowrap' }}>{num(l.onHand)}</TableCell>

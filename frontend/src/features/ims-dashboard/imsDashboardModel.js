@@ -129,12 +129,58 @@ export const STOCK_MEASURES = [
 ];
 
 /**
+ * One item over time: its movements of one direction in the period, grouped by
+ * day (period up to 14 days), week (up to ~3 months, Monday first) or month
+ * (longer), oldest first, the latest 12 groups. Groups with nothing are left
+ * out, and each bar is named by its date, so nothing reads as a zero day.
+ */
+const DAY = 86400000;
+const bucketOf = (t, size) => {
+  const d = new Date(t);
+  if (size === 'month') return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  if (size === 'day') return day;
+  return day - ((new Date(day).getDay() + 6) % 7) * DAY;
+};
+const bucketName = (start, size) => {
+  const d = new Date(start);
+  if (size === 'month') return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+  const label = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+  return size === 'week' ? `Week of ${label}` : label;
+};
+export const itemTrendBars = (movements, sku, opts, now = Date.now()) => {
+  const wantIn = opts.mode === 'in';
+  const mine = movements.filter((m) => itemKey(m) === sku && isIn(m) === wantIn && ms(moveDay(m)) != null);
+  let [from, to] = stagePeriod(opts, now);
+  const times = mine.map((m) => ms(moveDay(m)));
+  if (!times.length) return { bars: [], size: 'day' };
+  if (!Number.isFinite(from)) from = Math.min(...times);
+  if (!Number.isFinite(to)) to = Math.max(...times) + DAY;
+  const span = (to - from) / DAY;
+  const size = span <= 14 ? 'day' : span <= 92 ? 'week' : 'month';
+  const byKey = new Map();
+  mine.forEach((m) => {
+    const t = ms(moveDay(m));
+    if (t < from || t >= to) return;
+    const start = bucketOf(t, size);
+    const bar = byKey.get(start) || { key: String(start), name: bucketName(start, size), value: 0, start };
+    bar.value += moveQty(m);
+    byKey.set(start, bar);
+  });
+  const bars = [...byKey.values()].sort((a, b) => a.start - b.start).slice(-12).map((b) => ({ key: b.key, name: b.name, value: b.value }));
+  return { bars, size };
+};
+
+/**
  * Quantity (or value) by item, biggest first (top 10):
  *   out / in — movements of that direction dated in the period
  *   onhand / value — today's figure per item (the period does not apply)
+ * With `opts.sku`: in / out show that item over time (itemTrendBars); on hand /
+ * value are today's figures, so they show that one item.
  */
 export const stockBars = (items, movements, opts, now = Date.now()) => {
-  const allowed = new Set(items.map(itemKey));
+  if (opts.sku && (opts.mode === 'in' || opts.mode === 'out')) return itemTrendBars(movements, opts.sku, opts, now).bars;
+  const allowed = new Set(items.filter((i) => !opts.sku || itemKey(i) === opts.sku).map(itemKey));
   const byKey = new Map();
   const add = (key, name, value) => {
     if (!value || !allowed.has(key)) return;
@@ -156,8 +202,11 @@ export const stockBars = (items, movements, opts, now = Date.now()) => {
   return [...byKey.values()].sort((a, b) => b.value - a.value).slice(0, 10);
 };
 
-export const stockBarsEmptyText = ({ mode, time }, hasItems) => {
+export const stockBarsEmptyText = ({ mode, time, sku }, hasItems) => {
   if (!hasItems) return 'No items in this view.';
+  if (sku && (mode === 'in' || mode === 'out')) {
+    return `This item had no stock ${mode === 'in' ? 'received' : 'issued'} in this period.${time === 'all' ? '' : ' Choose "All time" to look further back.'}`;
+  }
   if (mode === 'onhand') return 'Nothing on hand for the items in this view.';
   if (mode === 'value') return 'No stock value for the items in this view.';
   const all = time === 'all';
@@ -277,11 +326,13 @@ export const SCRAP_MEASURES = [
 export const scrapBars = (records, opts, now = Date.now()) => {
   const [from, to] = stagePeriod(opts, now);
   const inPeriod = (r) => { const t = ms(r.scrapDate); return t != null && t >= from && t < to; };
-  const list = records.filter(isCut).filter(inPeriod);
+  const list = records.filter(isCut).filter(inPeriod).filter((r) => !opts.coil || r.coilSkuCode === opts.coil);
+  // One coil picked: its scrap (or yield) month by month instead of one bar.
+  const byMonth = opts.mode === 'month' || Boolean(opts.coil);
   const byKey = new Map();
   list.forEach((r) => {
-    const key = opts.mode === 'month' ? String(r.scrapDate).slice(0, 7) : (r.coilSkuCode || '—');
-    const name = opts.mode === 'month'
+    const key = byMonth ? String(r.scrapDate).slice(0, 7) : (r.coilSkuCode || '—');
+    const name = byMonth
       ? new Date(`${key}-01T00:00:00`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
       : (r.coilSkuName || r.coilSkuCode || '—');
     const bar = byKey.get(key) || { key, name, value: 0, cuts: [] };
@@ -291,7 +342,7 @@ export const scrapBars = (records, opts, now = Date.now()) => {
   });
   let bars = [...byKey.values()];
   if (opts.mode === 'yield') bars = bars.map((b) => ({ ...b, value: avgYieldOf(b.cuts) || 0 }));
-  bars = opts.mode === 'month' ? bars.sort((a, b) => a.key.localeCompare(b.key)).slice(-12) : bars.sort((a, b) => b.value - a.value).slice(0, 10);
+  bars = byMonth ? bars.sort((a, b) => a.key.localeCompare(b.key)).slice(-12) : bars.sort((a, b) => b.value - a.value).slice(0, 10);
   return bars.map((b) => ({ key: b.key, name: b.name, value: round2(b.value) }));
 };
 

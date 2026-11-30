@@ -8,7 +8,8 @@
  * O2D my-view rules and building blocks are reused as they are.
  */
 import React, { useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
+import { Alert, Box, Button, Typography } from '@mui/material';
+import DashSkeleton from '../o2d-dashboard/components/DashSkeleton';
 import { AlarmClock, CircleCheck, Clock, Hourglass, Layers, Timer } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useGetMyFmsTasksQuery } from '../../store/api/fmsDoerApi';
@@ -123,7 +124,7 @@ const PurchaseMyDashboard = ({ switcher }) => {
   );
 
   if (isLoading || (!data && !isError)) {
-    return <DashPage>{header}<Box sx={{ display: 'grid', placeItems: 'center', py: 12 }}><CircularProgress /></Box></DashPage>;
+    return <DashPage>{header}<DashSkeleton /></DashPage>;
   }
   if (isError) {
     return (

@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  avgYieldOf, categoryOptions, coilOptions, dayTotals, EMPTY_SCRAP_FILTER, EMPTY_STOCK_FILTER, filterItems, filterRecords,
+  avgYieldOf, categoryOptions, coilOptions, itemTrendBars, dayTotals, EMPTY_SCRAP_FILTER, EMPTY_STOCK_FILTER, filterItems, filterRecords,
   groupOf, monthCuts, monthMoves, scrapBars, scrapInsights, scrapKpis, scrapSplit, skuKeysOf, stockBars, stockBarsEmptyText,
   stockInsights, stockKpis, stockSplit, urgentItems,
 } from '../imsDashboardModel.js';
@@ -164,4 +164,44 @@ test('scrap stock not set up: no stock figure is claimed', () => {
   assert.equal(k.stockKnown, false);
   assert.ok(!scrapInsights(cuts, k).some((l) => /Scrap stock on hand/.test(l)));
   assert.ok(scrapInsights(cuts, scrapKpis(cuts, { totalKg: 45 }, [])).some((l) => /Scrap stock on hand: 45 kg/.test(l)));
+});
+
+test('one SKU picked: in / out over time, by day / week / month; on hand shows that item', () => {
+  const NOW2 = new Date('2026-11-28T10:00:00').getTime();
+  const mv = [
+    { skuId: 'x', skuName: 'Cone', movementType: 'OUT', quantity: 5, movementDate: '2026-11-03T10:00:00' },
+    { skuId: 'x', skuName: 'Cone', movementType: 'OUT', quantity: 7, movementDate: '2026-11-03T15:00:00' },
+    { skuId: 'x', skuName: 'Cone', movementType: 'OUT', quantity: 4, movementDate: '2026-11-20T10:00:00' },
+    { skuId: 'x', skuName: 'Cone', movementType: 'IN', quantity: 50, movementDate: '2026-11-20T10:00:00' },
+    { skuId: 'x', skuName: 'Cone', movementType: 'OUT', quantity: 9, movementDate: '2026-06-10T10:00:00' },
+    { skuId: 'y', skuName: 'Bag', movementType: 'OUT', quantity: 99, movementDate: '2026-11-03T10:00:00' },
+  ];
+  const its = [{ skuId: 'x', skuName: 'Cone', onHand: 30, stockValue: 300 }, { skuId: 'y', skuName: 'Bag', onHand: 10, stockValue: 50 }];
+  // this month (Nov) → ~30 days → by week
+  const week = itemTrendBars(mv, 'x', { mode: 'out', time: 'monthly' }, NOW2);
+  assert.equal(week.size, 'week');
+  assert.deepEqual(week.bars.map((b) => [b.name, b.value]), [['Week of 02 Nov', 12], ['Week of 16 Nov', 4]]);
+  // this week → by day
+  const day = itemTrendBars(mv, 'x', { mode: 'in', time: 'weekly' }, new Date('2026-11-21T10:00:00').getTime());
+  assert.equal(day.size, 'day');
+  assert.deepEqual(day.bars.map((b) => b.value), [50]);
+  // all time (Jun → Nov) → by month
+  const month = itemTrendBars(mv, 'x', { mode: 'out', time: 'all' }, NOW2);
+  assert.equal(month.size, 'month');
+  assert.deepEqual(month.bars.map((b) => b.value), [9, 16]);
+  // through stockBars
+  assert.deepEqual(stockBars(its, mv, { mode: 'out', time: 'all', sku: 'x' }, NOW2).map((b) => b.value), [9, 16]);
+  assert.deepEqual(stockBars(its, mv, { mode: 'onhand', time: 'all', sku: 'x' }, NOW2), [{ key: 'x', name: 'Cone', value: 30 }]);
+  assert.match(stockBarsEmptyText({ mode: 'in', time: 'weekly', sku: 'y' }, true), /This item had no stock received/);
+});
+
+test('one coil picked: its scrap and yield month by month', () => {
+  const recs = [
+    { scrapDate: '2026-10-05T06:00:00', coilSkuCode: 'C8', coilSkuName: 'Cu 0.8', scrapKg: 100, yieldRatioPct: 80, batchStatus: 'CUT' },
+    { scrapDate: '2026-11-05T06:00:00', coilSkuCode: 'C8', coilSkuName: 'Cu 0.8', scrapKg: 50, yieldRatioPct: 90, batchStatus: 'CUT' },
+    { scrapDate: '2026-11-06T06:00:00', coilSkuCode: 'C7', coilSkuName: 'Cu 0.7', scrapKg: 999, yieldRatioPct: 60, batchStatus: 'CUT' },
+  ];
+  assert.deepEqual(scrapBars(recs, { mode: 'coil', time: 'all', coil: 'C8' }).map((b) => [b.key, b.value]), [['2026-10', 100], ['2026-11', 50]]);
+  assert.deepEqual(scrapBars(recs, { mode: 'yield', time: 'all', coil: 'C8' }).map((b) => b.value), [80, 90]);
+  assert.deepEqual(scrapBars(recs, { mode: 'coil', time: 'all' }).map((b) => b.key), ['C7', 'C8']);
 });

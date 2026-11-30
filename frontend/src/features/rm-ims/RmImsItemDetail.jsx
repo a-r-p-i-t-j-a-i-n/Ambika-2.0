@@ -1,6 +1,7 @@
 import React from 'react';
 import { Stack, Skeleton } from '@mui/material';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
+import useSmartBack from '../../hooks/useSmartBack';
 import { Layers } from 'lucide-react';
 import { RmShell, StatusChip, KindChip, uomOf } from './rmImsMeta';
 import ItemHistoryView from '../ims/ItemHistoryView';
@@ -13,7 +14,9 @@ import { useGetRmItemDetailQuery, useGetRmMovementsQuery } from '../../store/api
  */
 const RmImsItemDetail = () => {
   const { skuId } = useParams();
-  const navigate = useNavigate();
+  // Back returns to wherever the item was opened from (a dashboard, a list…);
+  // with no history (a pasted link) it falls back to /rm-ims/stock.
+  const goBack = useSmartBack('/rm-ims/stock');
   const { data, isLoading } = useGetRmItemDetailQuery(skuId);
   const d = data?.data;
   const sku = d?.sku;
@@ -21,7 +24,7 @@ const RmImsItemDetail = () => {
 
   if (isLoading || !d) {
     return (
-      <RmShell icon={Layers} title="Item" subtitle="Loading item…" onBack={() => navigate('/rm-ims/stock')} backLabel="Back to the stock list">
+      <RmShell icon={Layers} title="Item" subtitle="Loading item…" onBack={goBack} backLabel="Back">
         <Skeleton variant="rounded" height={340} />
       </RmShell>
     );
@@ -33,8 +36,8 @@ const RmImsItemDetail = () => {
       icon={Layers}
       title={sku.skuName}
       subtitle={`${sku.skuCode} · ${sku.kind === 'CIRCLE' ? 'Circle' : 'Coil'} · counted in ${unit}`}
-      onBack={() => navigate('/rm-ims/stock')}
-      backLabel="Back to the stock list"
+      onBack={goBack}
+      backLabel="Back"
       actions={<Stack direction="row" spacing={0.75} alignItems="center"><KindChip kind={sku.kind} /><StatusChip status={m.status} /></Stack>}
     >
       {/* RM movements, narrowed to this item, answer the same shape as a ledger. */}

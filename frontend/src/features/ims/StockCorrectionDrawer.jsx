@@ -288,7 +288,7 @@ const StockCorrectionDrawer = ({ open, onClose }) => {
                 <Checkbox size="small" checked={on} sx={{ mr: 0.75, p: 0.25 }} />
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 800, color: O2D.ink }}>{o.skuCode}</Typography>
-                  <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.68rem', color: O2D.sub }}>{o.skuName}</Typography>
+                  <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.68rem', color: O2D.sub }}>{o.skuName}</Typography>
                 </Box>
                 <Box sx={{ textAlign: 'right', ml: 1, whiteSpace: 'nowrap' }}>
                   <Typography sx={{ fontSize: '0.74rem', fontWeight: 700, color: O2D.body, fontVariantNumeric: 'tabular-nums' }}>
@@ -353,7 +353,7 @@ const StockCorrectionDrawer = ({ open, onClose }) => {
                           <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 800, color: O2D.ink }}>{r.sku.skuCode}</Typography>
                           <ModuleChip module={r.sku.module} />
                         </Stack>
-                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.66rem', color: O2D.sub }} title={r.sku.skuName}>
+                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.66rem', color: O2D.sub }} title={r.sku.skuName}>
                           {scrap ? `Scrap weight · ${r.sku.skuName}` : r.sku.skuName}
                         </Typography>
                       </TableCell>

@@ -498,8 +498,8 @@ export const OverviewItem = ({ date, person, title, sub, overdue, done, onClick,
     <Typography sx={{ fontSize: 10.5, fontWeight: 700, color: T.text2, minWidth: 46 }}>{date}</Typography>
     <PersonAvatar name={person} />
     <Box sx={{ minWidth: 0 }}>
-      <Typography noWrap={!wrap} sx={{ fontSize: big ? 15 : 12, fontWeight: 600, color: T.text, ...(wrap ? { overflowWrap: 'anywhere' } : null) }}>{title}</Typography>
-      <Typography noWrap={!wrap} sx={{ fontSize: big ? 12 : 10.5, color: T.muted, ...(wrap ? { overflowWrap: 'anywhere' } : null) }}>{sub}</Typography>
+      <Typography noWrap={!wrap} sx={{ fontSize: big ? 15 : 12, fontWeight: 600, color: T.text, ...(wrap ? { overflowWrap: 'break-word' } : null) }}>{title}</Typography>
+      <Typography noWrap={!wrap} sx={{ fontSize: big ? 12 : 10.5, color: T.muted, ...(wrap ? { overflowWrap: 'break-word' } : null) }}>{sub}</Typography>
     </Box>
     <Box
       sx={{

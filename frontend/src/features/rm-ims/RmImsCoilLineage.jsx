@@ -4,6 +4,7 @@ import {
   Skeleton, Button, Alert, Collapse, IconButton, Tooltip, Chip,
 } from '@mui/material';
 import { useParams, useNavigate } from 'react-router-dom';
+import useSmartBack from '../../hooks/useSmartBack';
 import {
   Disc3, Scissors, Recycle, CircleDashed, AlertTriangle, ChevronRight, ChevronDown,
   ArrowUpRight, ScrollText, Download,
@@ -37,7 +38,7 @@ const Metric = ({ label, value, hint, sub, tone }) => (
     <Typography sx={{ fontSize: '0.95rem', fontWeight: 800, color: tone || O2D.ink, fontVariantNumeric: 'tabular-nums', lineHeight: 1.3 }}>
       {value}
     </Typography>
-    {sub && <Typography sx={{ fontSize: '0.62rem', color: O2D.faint, overflowWrap: 'anywhere' }}>{sub}</Typography>}
+    {sub && <Typography sx={{ fontSize: '0.62rem', color: O2D.faint, overflowWrap: 'break-word' }}>{sub}</Typography>}
   </Box>
 );
 
@@ -57,6 +58,9 @@ const Metric = ({ label, value, hint, sub, tone }) => (
 const RmImsCoilLineage = () => {
   const { receiptId } = useParams();
   const navigate = useNavigate();
+  // Back returns to wherever the item was opened from (a dashboard, a list…);
+  // with no history (a pasted link) it falls back to /rm-ims/conversion.
+  const goBack = useSmartBack('/rm-ims/conversion');
   const { data, isLoading, isError, error } = useGetRmCoilLineageQuery(receiptId, { skip: !receiptId });
 
   // Round 1 opens by default on a coil cut once — a single collapsed row is a
@@ -77,7 +81,7 @@ const RmImsCoilLineage = () => {
   if (isLoading) {
     return (
       <RmShell icon={Disc3} title="Coil history" subtitle="Loading…"
-        onBack={() => navigate('/rm-ims/conversion')} backLabel="Back to Cut coils">
+        onBack={goBack} backLabel="Back">
         <Skeleton variant="rounded" height={120} />
         <Skeleton variant="rounded" height={320} />
       </RmShell>
@@ -87,7 +91,7 @@ const RmImsCoilLineage = () => {
   if (isError || !r) {
     return (
       <RmShell icon={Disc3} title="Coil history" subtitle="This coil could not be opened"
-        onBack={() => navigate('/rm-ims/conversion')} backLabel="Back to Cut coils">
+        onBack={goBack} backLabel="Back">
         <Alert severity="error" icon={<AlertTriangle size={17} />} sx={{ borderRadius: '8px' }}>
           <Typography sx={{ fontSize: '0.8rem', fontWeight: 700 }}>
             {error?.data?.message || 'That received coil could not be found.'}
@@ -135,8 +139,8 @@ const RmImsCoilLineage = () => {
       icon={Disc3}
       title={`Coil ${r.batchNo || r.movementNumber}`}
       subtitle={`${r.itemName} · ${r.skuCode} · ${isManual ? 'entered' : 'received'} ${day(r.receivedDate)}${identity ? ` · ${identity}` : ''}`}
-      onBack={() => navigate('/rm-ims/conversion')}
-      backLabel="Back to Cut coils"
+      onBack={goBack}
+      backLabel="Back"
       actions={(
         <Stack direction="row" spacing={0.75}>
           <Button size="small" variant="outlined" startIcon={<Download size={14} />} onClick={exportCsv} disabled={!rounds.length}
@@ -377,7 +381,7 @@ const RmImsCoilLineage = () => {
                                   {x.circles.map((c, i) => (
                                     <TableRow key={`${x.conversionId}-${c.skuCode}-${i}`}>
                                       <TableCell sx={{ maxWidth: 220 }}>
-                                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.76rem', fontWeight: 600, color: O2D.ink }}>{c.itemName}</Typography>
+                                        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.76rem', fontWeight: 600, color: O2D.ink }}>{c.itemName}</Typography>
                                         <Typography sx={{ fontSize: '0.63rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{c.skuCode}</Typography>
                                       </TableCell>
                                       <TableCell sx={{ fontSize: '0.72rem', color: O2D.sub }}>{c.sizeLabel || '—'}</TableCell>
@@ -431,7 +435,7 @@ const RmImsCoilLineage = () => {
                     </TableCell>
                     <TableCell sx={{ fontSize: '0.72rem', color: O2D.sub }}>{m.warehouse || '—'}</TableCell>
                     <TableCell sx={{ fontSize: '0.72rem', color: O2D.sub, maxWidth: 260 }}>
-                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.72rem', color: O2D.sub }}>
+                      <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.72rem', color: O2D.sub }}>
                         {m.reason || m.remarks || m.refNumber || '—'}
                       </Typography>
                     </TableCell>

@@ -11,7 +11,8 @@
  * correction (they clear its cache tags), every minute, and with Refresh.
  */
 import React, { useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
+import { Alert, Box, Button, Typography } from '@mui/material';
+import DashSkeleton from '../o2d-dashboard/components/DashSkeleton';
 import {
   ClipboardCheck, Factory, Gauge, Hourglass, Layers, Recycle, RefreshCw, Scissors, TrendingDown, Truck, Warehouse,
 } from 'lucide-react';
@@ -61,7 +62,7 @@ const ScrapImsBoard = () => {
 
   const [f, setF] = useState(EMPTY_SCRAP_FILTER);
   const [via, setVia] = useState('All cuts');
-  const [bar, setBar] = useState({ mode: 'coil', time: 'all', from: '', to: '', location: '' });
+  const [bar, setBar] = useState({ mode: 'coil', time: 'all', from: '', to: '', location: '', coil: '' });
   const [cal, setCal] = useState(() => { const d = new Date(); return { year: d.getFullYear(), month: d.getMonth() }; });
   const [openDay, setOpenDay] = useState(null);
   const tableRef = useRef(null);
@@ -128,7 +129,7 @@ const ScrapImsBoard = () => {
   );
 
   if (isLoading || (!data && !isError)) {
-    return <DashPage>{header}<Box sx={{ display: 'grid', placeItems: 'center', py: 12 }}><CircularProgress /></Box></DashPage>;
+    return <DashPage>{header}<DashSkeleton /></DashPage>;
   }
   if (isError) {
     return (
@@ -281,20 +282,22 @@ const ScrapImsBoard = () => {
               )}
               <MiniSelect label="Where" value={bar.location} onChange={(v) => setBar((s) => ({ ...s, location: v }))}
                 options={[{ value: '', label: 'All locations' }, ...Object.entries(LOCATION_TOKENS).map(([value, t]) => ({ value, label: t.label }))]} />
+              <MiniSelect label="Coil" value={bar.coil} onChange={(v) => setBar((s) => ({ ...s, coil: v }))}
+                options={[{ value: '', label: 'All coils' }, ...coils]} sx={{ maxWidth: 160 }} />
             </Box>
           )}
         >
           {(big) => (
             <Bars
               bars={bars}
-              colors={SKU_COLORS}
+              colors={bar.coil ? [SKU_COLORS[0]] : SKU_COLORS}
               height={big ? '46vh' : 330}
-              selected={bar.mode === 'month' ? `${cal.year}-${String(cal.month + 1).padStart(2, '0')}` : f.coil}
-              onSelect={toggleBar}
+              selected={bar.mode === 'month' || bar.coil ? `${cal.year}-${String(cal.month + 1).padStart(2, '0')}` : f.coil}
+              onSelect={bar.coil ? (key) => { const [y, m] = key.split('-').map(Number); setCal({ year: y, month: m - 1 }); } : toggleBar}
               format={bar.mode === 'yield' ? (v) => `${v}%` : (v) => kg(v)}
               labelLines={0}
               emptyText={barRecords.length
-                ? `No coils cut in this period.${bar.time === 'all' ? '' : ' Choose "All time" to look further back.'}`
+                ? `No ${bar.coil ? 'cuts of this coil' : 'coils cut'} in this period.${bar.time === 'all' ? '' : ' Choose "All time" to look further back.'}`
                 : 'No cuts in this view.'}
             />
           )}
@@ -337,9 +340,9 @@ const ScrapImsBoard = () => {
           )}
         </DashCard>
 
-        <DashCard title="Coil cut calendar" onExpand={() => navigate('/scrap-ims/history')} expandLabel="Open Cut History">
+        <DashCard title="Coil cut calendar" onExpand={() => navigate(`/scrap-ims/calendar?month=${cal.year}-${String(cal.month + 1).padStart(2, '0')}`)} expandLabel="Open calendar"
+          actions={<CalendarNav value={cal} onChange={setCal} showToday={false} sx={{ mx: 0, ml: 'auto' }} />}>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-            <CalendarNav value={cal} onChange={setCal} />
             <CalendarGrid value={cal} eventsOf={eventsOf} selectedDay={f.day} onDay={pickDay} />
             <Typography sx={{ fontSize: 11.5, color: T.text2, textAlign: 'center' }}>
               {monthList.length

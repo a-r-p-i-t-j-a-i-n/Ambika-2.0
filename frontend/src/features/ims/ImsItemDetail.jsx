@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Stack, Button, Skeleton } from '@mui/material';
 import { Pencil, Boxes } from 'lucide-react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
+import useSmartBack from '../../hooks/useSmartBack';
 import { ImsShell, StatusChip, O2D } from './imsMeta';
 import ItemHistoryView from './ItemHistoryView';
 import { useGetImsForecastQuery, useGetImsItemLedgerQuery } from '../../store/api/imsApi';
@@ -14,7 +15,9 @@ import PolicyDialog from './PolicyDialog';
  * from the header.
  */
 const ImsItemDetail = () => {
-  const navigate = useNavigate();
+  // Back returns to wherever the item was opened from (a dashboard, a list…);
+  // with no history (a pasted link) it falls back to /ims/stock.
+  const goBack = useSmartBack('/ims/stock');
   const { skuId } = useParams();
   const [editSku, setEditSku] = useState(null);
 
@@ -28,8 +31,8 @@ const ImsItemDetail = () => {
       icon={Boxes}
       title={sku?.skuName || 'Item'}
       subtitle={sku ? `${sku.skuCode}${sku.category ? ` · ${sku.category}` : ''}${sku.unit ? ` · counted in ${sku.unit}` : ''}` : 'Loading item…'}
-      onBack={() => navigate('/ims/stock')}
-      backLabel="Back to the stock list"
+      onBack={goBack}
+      backLabel="Back"
       actions={(
         <Stack direction="row" spacing={0.75} alignItems="center">
           {m.status && <StatusChip status={m.status} />}

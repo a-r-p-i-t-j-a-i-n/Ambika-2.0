@@ -68,7 +68,7 @@ export const CircleSkus = ({ list = [] }) => {
           {first.code}
           {rest.length > 0 && <Box component="span" sx={{ fontWeight: 600, color: O2D.sub, fontSize: '0.66rem' }}> +{rest.length} more</Box>}
         </Typography>
-        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.66rem', color: O2D.sub }}>{first.name || '—'}</Typography>
+        <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.66rem', color: O2D.sub }}>{first.name || '—'}</Typography>
       </Box>
     </Tooltip>
   );

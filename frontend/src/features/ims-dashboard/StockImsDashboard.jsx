@@ -13,7 +13,8 @@
  * minute while the tab is in view, and with the Refresh button.
  */
 import React, { useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material';
+import { Alert, Box, Button, Typography } from '@mui/material';
+import DashSkeleton from '../o2d-dashboard/components/DashSkeleton';
 import {
   AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Boxes, CircleCheck, CircleDashed, ClipboardList, Disc3, Factory,
   FlaskConical, IndianRupee, PackageX, RefreshCw, Truck, TrendingDown, Warehouse,
@@ -72,7 +73,7 @@ const StockImsDashboard = ({ module }) => {
 
   const [f, setF] = useState(EMPTY_STOCK_FILTER);
   const [via, setVia] = useState('All items');
-  const [bar, setBar] = useState({ mode: 'out', time: 'monthly', from: '', to: '', category: '' });
+  const [bar, setBar] = useState({ mode: 'out', time: 'monthly', from: '', to: '', category: '', sku: '' });
   const [cal, setCal] = useState(() => { const d = new Date(); return { year: d.getFullYear(), month: d.getMonth() }; });
   const [openItem, setOpenItem] = useState(null);
   const [openDay, setOpenDay] = useState(null);
@@ -86,6 +87,11 @@ const StockImsDashboard = ({ module }) => {
   const insights = useMemo(() => stockInsights(viewAnyGroup, stockKpis(viewAnyGroup, moves, now), { unitWord: cfg.itemWord, produce: cfg.produce }), [viewAnyGroup, moves, now, cfg]);
   const barItems = useMemo(() => filterItems(items, { ...f, sku: '', category: bar.category || f.category }), [items, f, bar.category]);
   const bars = useMemo(() => stockBars(barItems, moves, bar, now), [barItems, moves, bar, now]);
+  // The SKU picker lists the items in the chosen category, by name.
+  const skuOptions = useMemo(() => [...barItems]
+    .sort((a, b) => String(a.skuName || a.skuCode).localeCompare(String(b.skuName || b.skuCode)))
+    .map((i) => ({ value: String(i.skuId || i.skuCode), label: i.skuName || i.skuCode })), [barItems]);
+  const skuTrend = Boolean(bar.sku) && (bar.mode === 'in' || bar.mode === 'out');
   const urgent = useMemo(() => urgentItems(view), [view]);
   const categories = useMemo(() => categoryOptions(items), [items]);
   const byDay = useMemo(() => monthMoves(moves, cal.year, cal.month), [moves, cal]);
@@ -154,7 +160,7 @@ const StockImsDashboard = ({ module }) => {
   );
 
   if (isLoading || (!data && !isError)) {
-    return <DashPage>{header}<Box sx={{ display: 'grid', placeItems: 'center', py: 12 }}><CircularProgress /></Box></DashPage>;
+    return <DashPage>{header}<DashSkeleton /></DashPage>;
   }
   if (isError) {
     return (
@@ -321,18 +327,20 @@ const StockImsDashboard = ({ module }) => {
                   <MiniDate label="To" value={bar.to} onChange={(v) => setBar((s) => ({ ...s, to: v }))} />
                 </>
               )}
-              <MiniSelect label="Category" value={bar.category} onChange={(v) => setBar((s) => ({ ...s, category: v }))}
+              <MiniSelect label="Category" value={bar.category} onChange={(v) => setBar((s) => ({ ...s, category: v, sku: '' }))}
                 options={[{ value: '', label: 'All categories' }, ...categories]} sx={{ maxWidth: 150 }} />
+              <MiniSelect label="SKU" value={bar.sku} onChange={(v) => setBar((s) => ({ ...s, sku: v }))}
+                options={[{ value: '', label: 'All items' }, ...skuOptions]} sx={{ maxWidth: 170 }} />
             </Box>
           )}
         >
           {(big) => (
             <Bars
               bars={bars}
-              colors={SKU_COLORS}
+              colors={skuTrend ? [SKU_COLORS[0]] : SKU_COLORS}
               height={big ? '46vh' : 330}
-              selected={f.sku}
-              onSelect={toggleSku}
+              selected={skuTrend ? undefined : f.sku}
+              onSelect={skuTrend ? undefined : toggleSku}
               format={bar.mode === 'value' ? fmtMoney : fmtNum}
               labelLines={0}
               emptyText={stockBarsEmptyText(bar, barItems.length > 0)}
@@ -379,9 +387,9 @@ const StockImsDashboard = ({ module }) => {
           )}
         </DashCard>
 
-        <DashCard title="Stock movement calendar" onExpand={() => navigate(`${cfg.base}/movements`)} expandLabel="Open Movements">
+        <DashCard title="Stock movement calendar" onExpand={() => navigate(`${cfg.base}/calendar?month=${cal.year}-${String(cal.month + 1).padStart(2, '0')}`)} expandLabel="Open calendar"
+          actions={<CalendarNav value={cal} onChange={setCal} showToday={false} sx={{ mx: 0, ml: 'auto' }} />}>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-            <CalendarNav value={cal} onChange={setCal} />
             <CalendarGrid value={cal} eventsOf={eventsOf} selectedDay={f.day} onDay={pickDay} />
             <Typography sx={{ fontSize: 11.5, color: T.text2, textAlign: 'center' }}>
               {monthTotals.inCount + monthTotals.outCount

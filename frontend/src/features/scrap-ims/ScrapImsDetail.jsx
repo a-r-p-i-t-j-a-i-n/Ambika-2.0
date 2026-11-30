@@ -3,6 +3,7 @@ import {
   Box, Paper, Stack, Typography, Skeleton, Table, TableHead, TableBody, TableRow, TableCell, Button, Alert,
 } from '@mui/material';
 import { useParams, useNavigate } from 'react-router-dom';
+import useSmartBack from '../../hooks/useSmartBack';
 import { Recycle, AlertTriangle, ArrowUpRight, CircleDashed } from 'lucide-react';
 import dayjs from 'dayjs';
 import {
@@ -35,13 +36,16 @@ const Metric = ({ label, value, hint, sub, tone }) => (
 const ScrapImsDetail = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  // Back returns to wherever the item was opened from (a dashboard, a list…);
+  // with no history (a pasted link) it falls back to /scrap-ims/records.
+  const goBack = useSmartBack('/scrap-ims/records');
   const { data, isLoading } = useGetScrapRecordQuery(id);
   const r = data?.data;
 
   if (isLoading || !r) {
     return (
       <ScrapShell icon={Recycle} title="Scrap record" subtitle="Loading…"
-        onBack={() => navigate('/scrap-ims/records')} backLabel="Back to scrap master data">
+        onBack={goBack} backLabel="Back">
         <Skeleton variant="rounded" height={320} />
       </ScrapShell>
     );
@@ -57,8 +61,8 @@ const ScrapImsDetail = () => {
       icon={Recycle}
       title={`Batch ${r.batchNo}`}
       subtitle={`${r.coilSkuName} · ${r.coilSkuCode} · ${when}`}
-      onBack={() => navigate('/scrap-ims/records')}
-      backLabel="Back to scrap master data"
+      onBack={goBack}
+      backLabel="Back"
     >
       <Paper elevation={0} sx={{ p: 1.25, borderRadius: '8px', border: `1px solid ${O2D.line}`, bgcolor: O2D.surface }}>
         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
@@ -128,7 +132,7 @@ const ScrapImsDetail = () => {
                 <TableRow key={c._id || i} hover>
                   <TableCell align="center" sx={{ width: 64, fontVariantNumeric: 'tabular-nums', color: O2D.sub }}>{i + 1}</TableCell>
                   <TableCell sx={{ maxWidth: 220 }}>
-                    <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: '0.78rem', fontWeight: 600, color: O2D.ink }}>{c.circleSkuName}</Typography>
+                    <Typography sx={{ whiteSpace: 'normal', overflowWrap: 'break-word', fontSize: '0.78rem', fontWeight: 600, color: O2D.ink }}>{c.circleSkuName}</Typography>
                     <Typography sx={{ fontSize: '0.64rem', color: O2D.sub, fontFamily: 'ui-monospace, monospace' }}>{c.circleSkuCode}</Typography>
                   </TableCell>
                   <TableCell sx={{ fontSize: '0.73rem', color: O2D.sub }}>{c.sizeLabel || '—'}</TableCell>
