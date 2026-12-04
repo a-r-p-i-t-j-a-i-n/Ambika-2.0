@@ -28,6 +28,11 @@ const INDENTS = {
   awaiting:       { approvalStatus: 'PENDING_APPROVAL', overallStatus: 'INDENT_GENERATED' },
   rejected:       { approvalStatus: 'REJECTED', overallStatus: 'CLOSED' },
   quotePending:   { approvalStatus: 'APPROVED', overallStatus: 'QUOTE_PENDING', quoteStep: { status: 'PENDING' } },
+  // Items unticked in Receive Quote: the whole indent waits at Step 1.2 on hold.
+  quoteHeld:      {
+    approvalStatus: 'APPROVED', overallStatus: 'QUOTE_PENDING', quoteStep: { status: 'PENDING' },
+    quoteComparativeStep: { statusDone: null, hold: true, heldItemIds: [ID(1)] },
+  },
   quoteReceived:  {
     approvalStatus: 'APPROVED', overallStatus: 'QUOTE_RECEIVED',
     quoteStep: { status: 'RECEIVED' }, quoteComparativeStep: { statusDone: 'YES' }, quotationApprovalStep: { statusDone: null, skipped: false },
@@ -68,6 +73,15 @@ test('Step 1.2 pending = approved indents waiting for a quote — the doer-task 
   assert.deepEqual(QUOTE_COMPARATIVE_PENDING, { overallStatus: 'QUOTE_PENDING' });
 });
 
+test('Step 1.2 hold: the held indent is on Hold, not Pending, and is still the doer task', () => {
+  assert.deepEqual(rowsAt('QUOTE_COMPARATIVE', 'HOLD'), ['quoteHeld']);
+  assert.ok(!rowsAt('QUOTE_COMPARATIVE', 'PENDING').includes('quoteHeld'));
+  assert.ok(sift(QUOTE_COMPARATIVE_PENDING)(INDENTS.quoteHeld), 'doer task source still matches it');
+  // never at Step 1.3, in any state
+  for (const state of [...QUOTATION_STEP_STATES, undefined]) assert.ok(!rowsAt('QUOTATION_APPROVAL', state).includes('quoteHeld'), String(state));
+  assert.deepEqual(rowsAt('QUOTATION_APPROVAL', 'HOLD'), []);
+});
+
 test('Step 1.2 done vs not required', () => {
   assert.deepEqual(rowsAt('QUOTE_COMPARATIVE', 'DONE'), ['approved', 'approvedPoed', 'legacyReceived', 'quoteReceived']);
   assert.deepEqual(rowsAt('QUOTE_COMPARATIVE', 'NOT_REQUIRED'), ['legacyNotReq', 'notRequired', 'notRequiredPo', 'serviceSkipped']);
@@ -92,7 +106,7 @@ test('draft, awaiting-approval and rejected indents never reach either step', ()
   }
 });
 
-test('the three states partition each step: every indent of the step in exactly one state', () => {
+test('the states partition each step: every indent of the step in exactly one state', () => {
   for (const step of QUOTATION_FMS_STEPS) {
     const all = rowsAt(step, undefined);
     const byState = QUOTATION_STEP_STATES.flatMap((s) => rowsAt(step, s));

@@ -38,6 +38,8 @@ import BulkReleasePoDialog from './BulkReleasePoDialog';
 import PoItemsQuickViewDialog from './PoItemsQuickViewDialog';
 import PendingForPoGrid from './PendingForPoGrid';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { useKpiFilter, listEmptyLabel } from '../components/useKpiFilter';
 import RowActionsCell from '../components/RowActionsCell';
 import RowActionsMenu from '../components/RowActionsMenu';
@@ -106,7 +108,11 @@ const PurchaseOrderList = () => {
   // active PO (same source as the Create PO drawer's item picker).
   const [view, setView] = useState('orders');
   // A card filters the Purchase Orders tab, so it brings that tab forward.
-  const kpiCard = (k) => ({ active: kpi.isActive(k), onClick: () => { setView('orders'); kpi.select(k); } });
+  // Overdue card: every PO whose step is past its planned time (whole list).
+  // Like the other cards it filters the Purchase Orders tab, so it brings it forward.
+  const od = useStepOverdue({ url: '/procurement/purchase-orders', tag: 'PurchaseOrder' });
+  const kpiCard = (k) => ({ active: kpi.isActive(k) && !od.active, onClick: () => { od.clear(); setView('orders'); kpi.select(k); } });
+  const toggleOverdue = () => { if (!od.active) setView('orders'); od.toggle(); resetPage(); };
   const { data: pendingRes, isFetching: pendingFetching } = useGetAllApprovedItemsQuery();
   const pendingItems = pendingRes?.data?.items || [];
   // Create PO from a pending row — the drawer pre-selects just that item.
@@ -301,6 +307,7 @@ const PurchaseOrderList = () => {
         <PfmsKpiCard icon={<Truck size={20} />}        label="Released"         value={stats.released}        color="#0e7490" {...kpiCard('released')} />
         <PfmsKpiCard icon={<PackageOpen size={20} />}  label="Partial Received" value={stats.partialReceived} color="#c2410c" {...kpiCard('partial')} />
         <PfmsKpiCard icon={<PackageCheck size={20} />} label="Fully Received"   value={stats.fullyReceived}   color="#16a34a" {...kpiCard('full')} />
+        <OverdueKpiCard od={od} onToggle={toggleOverdue} />
       </Box>
 
       <Tabs value={view} onChange={(_e, v) => setView(v)}
@@ -377,16 +384,18 @@ const PurchaseOrderList = () => {
         />
       </Paper>
 
+      <OverdueBanner od={od} noun="purchase orders" onClear={() => { od.clear(); resetPage(); }} />
+
       {/* Grid */}
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
         <DataGrid
-          rows={data?.data || []}
+          rows={od.active ? od.pageRows(paginationModel) : data?.data || []}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No purchase orders yet' }) }}
+          loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue purchase orders' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No purchase orders yet' }) }}
           paginationMode="server"
-          rowCount={data?.meta?.total || 0}
+          rowCount={od.active ? od.total : data?.meta?.total || 0}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps}

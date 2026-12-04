@@ -29,6 +29,8 @@ import GrnFormDialog from './GrnFormDialog';
 import GrnDeleteDialog from './GrnDeleteDialog';
 import { resolveFileUrl } from '../../../utils/fileUrl';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { useKpiFilter, listEmptyLabel } from '../components/useKpiFilter';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
 
@@ -73,7 +75,9 @@ const GrnList = () => {
       full: { status: 'FULLY_RECEIVED' },
     },
   });
-  const kpiCard = (k) => ({ active: kpi.isActive(k), onClick: () => kpi.select(k) });
+  // Overdue card: every GRN whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/grns', tag: 'Grn' });
+  const kpiCard = (k) => ({ active: kpi.isActive(k) && !od.active, onClick: () => { od.clear(); kpi.select(k); } });
   const anyFilterActive = Boolean(search || statusFilter || secondaryCount);
   const clearAll = () => { resetSearch(); setStatusFilter(''); clearSecondary(); };
 
@@ -213,7 +217,8 @@ const GrnList = () => {
         <PfmsKpiCard icon={<PackageCheck size={20} />} label="Fully Received"   value={stats.fullyReceived}   color="#16a34a" {...kpiCard('full')} />
         <PfmsKpiCard icon={<Boxes size={20} />}        label="Received Qty"     value={stats.receivedQty}     color="#0f766e" {...kpiCard('received')} />
         <PfmsKpiCard icon={<Hourglass size={20} />}    label="Pending Qty"      value={stats.pendingQty}      color="#b45309"
-          onClick={() => navigate('/purchase-fms/purchase-orders?poStatus=RELEASED_TO_VENDOR,PARTIAL_RECEIVED')} />
+          onClick={() => { od.clear(); navigate('/purchase-fms/purchase-orders?poStatus=RELEASED_TO_VENDOR,PARTIAL_RECEIVED'); }} />
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       {/* Filters — Search + Status stay visible; Vendor, PO Number, PO Type
@@ -306,16 +311,18 @@ const GrnList = () => {
         />
       </Paper>
 
+      <OverdueBanner od={od} noun="GRNs" onClear={() => { od.clear(); resetPage(); }} />
+
       {/* Grid */}
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
         <DataGrid
-          rows={data?.data || []}
+          rows={od.active ? od.pageRows(paginationModel) : data?.data || []}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No GRNs yet' }) }}
+          loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue GRNs' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No GRNs yet' }) }}
           paginationMode="server"
-          rowCount={data?.meta?.total || 0}
+          rowCount={od.active ? od.total : data?.meta?.total || 0}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps} {...rowActionsGridProps}

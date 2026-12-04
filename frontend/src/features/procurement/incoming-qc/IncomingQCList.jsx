@@ -26,6 +26,8 @@ import IncomingQCFormDialog from './IncomingQCFormDialog';
 import IncomingQCCompleteDialog from './IncomingQCCompleteDialog';
 import { resolveFileUrl } from '../../../utils/fileUrl';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { useKpiFilter, listEmptyLabel } from '../components/useKpiFilter';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
 
@@ -70,7 +72,9 @@ const IncomingQCList = () => {
       partial: { status: 'PARTIAL' },
     },
   });
-  const kpiCard = (k) => ({ active: kpi.isActive(k), onClick: () => kpi.select(k) });
+  // Overdue card: every QC record whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/incoming-qc', tag: 'IncomingQc' });
+  const kpiCard = (k) => ({ active: kpi.isActive(k) && !od.active, onClick: () => { od.clear(); kpi.select(k); } });
   const anyFilterActive = Boolean(search || statusFilter || secondaryCount);
   const clearAll = () => { resetSearch(); setStatusFilter(''); clearSecondary(); };
 
@@ -181,6 +185,7 @@ const IncomingQCList = () => {
         <PfmsKpiCard icon={<BadgeCheck size={20} />}  label="Passed"      value={stats.passed}  color="#16a34a" {...kpiCard('passed')} />
         <PfmsKpiCard icon={<ShieldX size={20} />}     label="Failed"      value={stats.failed}  color="#be123c" {...kpiCard('failed')} />
         <PfmsKpiCard icon={<ShieldAlert size={20} />} label="Partial"     value={stats.partial} color="#c2410c" {...kpiCard('partial')} />
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       {/* Filters — Search + QC Status stay visible; Vendor, Result and the
@@ -261,15 +266,17 @@ const IncomingQCList = () => {
         />
       </Paper>
 
+      <OverdueBanner od={od} noun="QC records" onClear={() => { od.clear(); resetPage(); }} />
+
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
         <DataGrid
-          rows={data?.data || []}
+          rows={od.active ? od.pageRows(paginationModel) : data?.data || []}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No QC records yet' }) }}
+          loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue QC records' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No QC records yet' }) }}
           paginationMode="server"
-          rowCount={data?.meta?.total || 0}
+          rowCount={od.active ? od.total : data?.meta?.total || 0}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps} {...rowActionsGridProps}

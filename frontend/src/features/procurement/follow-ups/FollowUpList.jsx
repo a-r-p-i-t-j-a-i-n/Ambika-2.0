@@ -25,6 +25,8 @@ import FollowUpFormDrawer from './FollowUpFormDrawer';
 import FollowUpDoneDialog from './FollowUpDoneDialog';
 import FollowUpReadyForGrnDialog from './FollowUpReadyForGrnDialog';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { useKpiFilter, listEmptyLabel } from '../components/useKpiFilter';
 import useRowNavigation, { rowNavigationGridSx } from '../common/useRowNavigation';
 import RowQuickViewDialog from '../common/RowQuickViewDialog';
@@ -67,13 +69,15 @@ const FollowUpList = () => {
       ready:   { status: 'READY_FOR_GRN' },
     },
   });
+  // Overdue card: every follow-up whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/follow-ups', tag: 'FollowUp' });
   const kpiCard = (k) => ({
-    active: !delayedOnly && kpi.isActive(k),
-    onClick: () => { setDelayedOnly(false); kpi.select(k); },
+    active: !delayedOnly && kpi.isActive(k) && !od.active,
+    onClick: () => { od.clear(); setDelayedOnly(false); kpi.select(k); },
   });
   const delayedCard = {
-    active: delayedOnly,
-    onClick: () => { kpi.clear(); setStatusFilter(''); onFilterChange(setDelayedOnly)(!delayedOnly); },
+    active: delayedOnly && !od.active,
+    onClick: () => { od.clear(); kpi.clear();setStatusFilter(''); onFilterChange(setDelayedOnly)(!delayedOnly); },
   };
   const DELAYED_OPTION = 'delayed';
   const statusMenuValue = delayedOnly ? DELAYED_OPTION : kpi.menuValue;
@@ -237,6 +241,7 @@ const FollowUpList = () => {
         <PfmsKpiCard icon={<BadgeCheck size={20} />}  label="Done"             value={stats.done}        color="#0f766e" {...kpiCard('done')} />
         <PfmsKpiCard icon={<AlarmClock size={20} />}  label="Delayed"          value={stats.delayed}     color="#be123c" {...delayedCard} />
         <PfmsKpiCard icon={<PackageCheck size={20} />} label="Ready For GRN"   value={stats.readyForGrn} color="#16a34a" {...kpiCard('ready')} />
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       {/* Filters — Search + Status stay visible (Status disables while
@@ -319,16 +324,18 @@ const FollowUpList = () => {
         />
       </Paper>
 
+      <OverdueBanner od={od} noun="follow-ups" onClear={() => { od.clear(); resetPage(); }} />
+
       {/* Grid */}
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
         <DataGrid
-          rows={data?.data || []}
+          rows={od.active ? od.pageRows(paginationModel) : data?.data || []}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No follow-ups yet' }) }}
+          loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue follow-ups' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No follow-ups yet' }) }}
           paginationMode="server"
-          rowCount={data?.meta?.total || 0}
+          rowCount={od.active ? od.total : data?.meta?.total || 0}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           // Row click opens Follow-up Details; Mark Done / Edit stay in the actions menu.

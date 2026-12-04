@@ -1,8 +1,8 @@
 import React, { useRef } from 'react';
 import {
-  Box, Typography, Button, IconButton, CircularProgress, TextField, MenuItem, Tooltip, Autocomplete,
+  Box, Typography, Button, IconButton, CircularProgress, TextField, MenuItem, Tooltip, Autocomplete, Checkbox,
 } from '@mui/material';
-import { Plus, FileText, X, ExternalLink } from 'lucide-react';
+import { Plus, FileText, X, ExternalLink, CheckCircle2 } from 'lucide-react';
 import { fileHref } from './indentMeta';
 import { fmtDate } from '../purchase-orders/poMeta';
 import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
@@ -31,6 +31,10 @@ import { PFMS, pfmsTableHeadSx } from '../pfmsTheme';
  * Step 1.3 keeps using the shared ItemQuotationTable.
  */
 const COLS = '28px minmax(0,1.5fr) 36px 44px 116px minmax(400px,3fr) minmax(130px,1fr)';
+// With item selection (Hold): a checkbox column before the serial number.
+const SELECT_COLS = `44px ${COLS}`;
+// An unticked (held) row: light violet, mild.
+const HOLD = { bg: '#faf7ff', border: '#ddd3fb', fg: '#6d4fc2', pillBg: '#f1ecfe' };
 const QUOTE_COLS = 'minmax(0,1fr) 184px 30px';
 const HEADERS = ['#', 'Item Details', 'Qty', 'Unit', 'Quote Required?', 'Quotations', 'Remarks'];
 
@@ -65,7 +69,17 @@ const VendorQuotationTable = ({
   historyByItem = {},
   historyLoading = false,
   historyError = false,
+  // Optional item selection (Hold): `row.selected === false` = held.
+  //   onToggleSelect(idx), onToggleAll(checked)
+  onToggleSelect,
+  onToggleAll,
 }) => {
+  const selectable = typeof onToggleSelect === 'function';
+  const cols = selectable ? SELECT_COLS : COLS;
+  // Locked rows (already submitted, resuming a hold) never toggle.
+  const toggleable = rows.filter((r) => !r.locked);
+  const allOn = toggleable.every((r) => r.selected !== false);
+  const someOn = toggleable.some((r) => r.selected !== false);
   const inputRefs = useRef([]);
 
   if (!rows.length) {
@@ -83,21 +97,30 @@ const VendorQuotationTable = ({
         sx={{
           ...pfmsTableHeadSx,
           display: { xs: 'none', md: 'grid' },
-          gridTemplateColumns: COLS,
+          gridTemplateColumns: cols,
           columnGap: 1,
           px: 1.5,
           py: 0.75,
           mb: 1,
           borderRadius: '8px',
           border: `1px solid ${PFMS.line}`,
+          alignItems: 'center',
         }}
       >
+        {selectable && (
+          <Checkbox size="small" checked={allOn} indeterminate={someOn && !allOn}
+            onChange={(e) => onToggleAll?.(e.target.checked)}
+            inputProps={{ 'aria-label': 'Select all items', 'data-testid': 'quote-select-all' }}
+            sx={{ p: 0.25 }} />
+        )}
         {HEADERS.map((h) => <Box key={h}>{h}</Box>)}
       </Box>
 
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         {rows.map((row, idx) => {
           const uploading = uploadingIdx === idx;
+          const held = selectable && row.selected === false;
+          const locked = selectable && !!row.locked;
           const needsFile = row.statusDone === yesValue;
           const files = row.files || [];
           const state = !needsFile
@@ -124,9 +147,12 @@ const VendorQuotationTable = ({
             <Box
               key={row.itemId || idx}
               data-testid={`quote-item-${idx}`}
+              data-held={held ? 'true' : undefined}
+              data-locked={locked ? 'true' : undefined}
+              aria-disabled={locked || undefined}
               sx={{
                 display: 'grid',
-                gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: COLS },
+                gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: cols },
                 // Phones: Item / Quotations / Status / Remarks take the full width, Qty + Unit share a line.
                 '& > [data-cell="wide"]': { gridColumn: { xs: '1 / -1', md: 'auto' } },
                 columnGap: 1,
@@ -135,10 +161,34 @@ const VendorQuotationTable = ({
                 px: 1.5,
                 py: 1,
                 borderRadius: '8px',
-                border: `1px solid ${PFMS.line}`,
-                bgcolor: PFMS.surface,
+                border: `1px solid ${held ? HOLD.border : PFMS.line}`,
+                bgcolor: held ? HOLD.bg : locked ? '#f8fafc' : PFMS.surface,
+                transition: 'background-color 0.15s, border-color 0.15s',
+                // Already submitted: faded and read-only (the "Checked" label stays clear).
+                ...(locked ? { '& > *:not([data-cell-check])': { opacity: 0.5, pointerEvents: 'none' } } : {}),
               }}
             >
+              {/* Tick = goes ahead; untick = on hold (the whole indent then waits). */}
+              {selectable && locked && (
+                <Box data-cell="wide" data-cell-check="" data-testid={`quote-checked-${idx}`}
+                  title="Submitted earlier — only the held items can be ticked now"
+                  sx={{ display: 'flex', alignItems: { xs: 'center', md: 'flex-start' }, flexDirection: { xs: 'row', md: 'column' }, gap: 0.25, pt: { md: 0.5 } }}>
+                  <CheckCircle2 size={16} color="#94a3b8" />
+                  <Typography component="span" sx={{ fontSize: '0.6rem', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.02em', lineHeight: 1 }}>
+                    Checked
+                  </Typography>
+                </Box>
+              )}
+              {selectable && !locked && (
+                <Box data-cell="wide" sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                  <Checkbox size="small" checked={!held} onChange={() => onToggleSelect(idx)}
+                    inputProps={{ 'aria-label': `${held ? 'Release' : 'Hold'} ${row.itemName || `item ${idx + 1}`}`, 'data-testid': `quote-select-${idx}` }}
+                    sx={{ p: 0.25, color: held ? HOLD.fg : undefined }} />
+                  <Typography component="span" sx={{ display: { md: 'none' }, fontSize: '0.75rem', fontWeight: 700, color: held ? HOLD.fg : PFMS.sub }}>
+                    {held ? 'On hold' : 'Selected'}
+                  </Typography>
+                </Box>
+              )}
               {/* Serial number (md+) — on phones it is part of the Item label */}
               <Box
                 data-testid={`quote-serial-${idx}`}
@@ -161,6 +211,14 @@ const VendorQuotationTable = ({
                   {row.skuCode ? `SKU: ${row.skuCode}` : 'SKU: —'}
                   {row.itemDisplayNumber ? <Box component="span" sx={{ color: PFMS.sub, fontWeight: 600 }}>{` · ${row.itemDisplayNumber}`}</Box> : null}
                 </Typography>
+                {held && (
+                  <Box component="span" data-testid={`quote-hold-pill-${idx}`} sx={{
+                    display: 'inline-flex', mt: 0.5, px: 1, py: '1px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 700,
+                    color: HOLD.fg, bgcolor: HOLD.pillBg, border: `1px solid ${HOLD.border}`,
+                  }}>
+                    On hold
+                  </Box>
+                )}
               </Box>
 
               {/* Qty */}

@@ -53,7 +53,9 @@ const toneFor = (color) => {
   return STEP_TONES[TONE_BY_COLOR[c] || TONE_BY_CATEGORY[kpiCategoryFor(c)]] || nearestTone(c);
 };
 
-const PfmsKpiCard = ({ icon, label, value, color, onClick, active = false }) => {
+// `style` / `testId` (optional): a card that must keep its own colours whatever
+// its place in the row (e.g. Overdue, always rose) passes the --card-* variables.
+const PfmsKpiCard = ({ icon, label, value, color, onClick, active = false, style, testId }) => {
   const interactive = typeof onClick === 'function';
   const shown = value ?? 0;
   const isMoney = typeof shown === 'string' && shown.trim().startsWith('₹');
@@ -62,6 +64,7 @@ const PfmsKpiCard = ({ icon, label, value, color, onClick, active = false }) => 
       name={label} value={shown} unit="" tone={toneFor(color)} icon={icon}
       active={interactive && active} onClick={interactive ? onClick : undefined} fitValue={isMoney}
       data-kpi-card=""
+      style={style} testId={testId}
       {...(interactive
         ? { 'data-kpi-clickable': 'true', title: active ? `Showing: ${label} (${shown}) — click again to clear` : `Filter by: ${label} (${shown})` }
         : { title: `${label}: ${shown}` })}

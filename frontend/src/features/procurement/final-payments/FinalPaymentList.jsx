@@ -27,6 +27,8 @@ import { PaymentStatusChip, PAYMENT_STATUSES, PAYMENT_MODES, paymentModeLabel, f
 import FinalPaymentFormDialog from './FinalPaymentFormDialog';
 import PdfViewerModal from '../common/PdfViewerModal';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { useKpiFilter, listEmptyLabel } from '../components/useKpiFilter';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
 
@@ -67,7 +69,9 @@ const FinalPaymentList = () => {
       short: { status: 'SHORT_PAYMENT_COMPLETED' },
     },
   });
-  const kpiCard = (k) => ({ active: kpi.isActive(k), onClick: () => kpi.select(k) });
+  // Overdue card: every final payment whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/final-payments', tag: 'FinalPayment' });
+  const kpiCard = (k) => ({ active: kpi.isActive(k) && !od.active, onClick: () => { od.clear(); kpi.select(k); } });
   const anyFilterActive = Boolean(search || statusFilter || secondaryCount);
   const clearAll = () => { resetSearch(); setStatusFilter(''); clearSecondary(); };
 
@@ -179,10 +183,11 @@ const FinalPaymentList = () => {
         <PfmsKpiCard icon={<Wallet size={20} />}                 label="Total Payments" value={allCount}                    color="#2563eb" {...kpiCard('total')} />
         <PfmsKpiCard icon={<Coins size={20} />}                  label="Paid Amount"    value={fmtINR(stats.paidAmount)}    color="#0f766e" {...kpiCard('paid')} />
         <PfmsKpiCard icon={<Hourglass size={20} />}              label="Pending Amount" value={fmtINR(stats.pendingAmount)} color="#b45309"
-          onClick={() => navigate('/procurement/vouchers?finalPaymentStatus=PART_PAYMENT')} />
+          onClick={() => { od.clear(); navigate('/procurement/vouchers?finalPaymentStatus=PART_PAYMENT'); }} />
         <PfmsKpiCard icon={<SplitSquareHorizontal size={20} />} label="Part Payments"  value={stats.part}                  color="#c2410c" {...kpiCard('part')} />
         <PfmsKpiCard icon={<CheckCheck size={20} />}             label="Full Payments"  value={stats.full}                  color="#16a34a" {...kpiCard('full')} />
         <PfmsKpiCard icon={<Scissors size={20} />}               label="Short Closed"   value={stats.shortClosed}           color="#7e22ce" {...kpiCard('short')} />
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       {/* Filters — Search + Status stay visible; Vendor, Payment Mode and the
@@ -263,10 +268,12 @@ const FinalPaymentList = () => {
         />
       </Paper>
 
+      <OverdueBanner od={od} noun="final payments" onClear={() => { od.clear(); resetPage(); }} />
+
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
-        <DataGrid rows={data?.data || []} columns={columns} getRowId={(r) => r._id} loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No final payments yet' }) }}
-          paginationMode="server" rowCount={data?.meta?.total || 0} paginationModel={paginationModel} onPaginationModelChange={setPaginationModel}
+        <DataGrid rows={od.active ? od.pageRows(paginationModel) : data?.data || []} columns={columns} getRowId={(r) => r._id} loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue final payments' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No final payments yet' }) }}
+          paginationMode="server" rowCount={od.active ? od.total : data?.meta?.total || 0} paginationModel={paginationModel} onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps} {...rowActionsGridProps} pageSizeOptions={[10, 25, 50, 100]} disableRowSelectionOnClick
           rowHeight={50} columnHeaderHeight={44} sx={[{ border: 0 }, rowNavigationGridSx, rowActionsGridSx]} />
       </Paper>
