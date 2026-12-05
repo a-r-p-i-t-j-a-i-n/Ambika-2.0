@@ -17,6 +17,9 @@ import {
   quotedVendorsOf, keptVendorsOf, isJslVendorName,
 } from '../indent/itemVendor.js';
 import { previousVendorsForItems } from '../indent/itemVendorHistory.js';
+import { heldQuoteItemIds } from '../indent/quotationSteps.js';
+import { piRequiredChangeBlock } from './poPiRequired.js';
+import { releaseDraftsById, applyReleaseDraft, messageToHtml } from './poReleaseEmailDraft.js';
 import { lineIndentProblems, submitQuantityProblems } from './poLines.js';
 import Party from '../../clients/party.model.js';
 import Vendor from '../../vendors/vendor.model.js';
@@ -179,7 +182,7 @@ const buildPoEmailSubject = (po) => `Purchase Order ${po.poNumber} — ${env.COM
 // dispatch-schedule / invoice emails elsewhere in the app.
 const buildPoEmailHtml = (po, message) => {
   const bodyHtml = message
-    ? String(message).trim().replace(/\n/g, '<br/>')
+    ? messageToHtml(message)
     : `<p>Dear ${po.vendorName || 'Vendor'},</p><p>Please find attached Purchase Order <b>${po.poNumber}</b> for your reference and processing.</p>`;
   const docChip = po.poPdfFileName
     ? `<tr><td style="padding:14px 24px 4px;font:600 13px Arial,Helvetica,sans-serif;color:#334155;">Attached documents</td></tr>`
@@ -261,7 +264,10 @@ const approvedItemIdSet = (indent) => {
   const step1Approved = new Set(
     (indent.items || []).filter((it) => isItemApprovalEffective(indent, it)).map((it) => String(it._id)),
   );
-  return new Set([...set].filter((id) => step1Approved.has(id)));
+  // An item held at Step 1.2 (unticked in Receive Quote) has not been through it
+  // yet — never PO-eligible until the doer resumes it.
+  const held = heldQuoteItemIds(indent);
+  return new Set([...set].filter((id) => step1Approved.has(id) && !held.has(id)));
 };
 
 /**
@@ -393,8 +399,10 @@ const rollupIndentStatus = (indent) => {
   if (!approved.size) return; // nothing approved yet — leave status as-is
   const items = (indent.items || []).filter((it) => approved.has(String(it._id)));
   const poed = items.filter((it) => it.procurementStatus === ITEM_PROCUREMENT_STATUS.PO_CREATED).length;
+  // Never PO_READY while items still wait at Step 1.2 (held) or Step 1.3 (partial).
+  const owed = !!indent.quotationApprovalStep?.partial || heldQuoteItemIds(indent).size > 0;
   if (poed === 0) indent.overallStatus = INDENT_OVERALL_STATUS.QUOTATION_APPROVED;
-  else if (poed === items.length && !indent.quotationApprovalStep?.partial) indent.overallStatus = INDENT_OVERALL_STATUS.PO_READY;
+  else if (poed === items.length && !owed) indent.overallStatus = INDENT_OVERALL_STATUS.PO_READY;
   else indent.overallStatus = INDENT_OVERALL_STATUS.PARTIAL_PO_CREATED;
 };
 
@@ -1624,6 +1632,10 @@ export const purchaseOrderService = {
           total:           { $sum: 1 },
           approved:        { $sum: { $cond: [{ $eq: ['$approvalStatus', PO_APPROVAL_STATUS.APPROVED] }, 1, 0] } },
           released:        { $sum: { $cond: [{ $eq: ['$releaseStatus', PO_RELEASE_STATUS.RELEASED] }, 1, 0] } },
+          // Approved, not yet released to the supplier (Step 1.4 Release PO).
+          pendingRelease:  { $sum: { $cond: [{ $and: [
+            { $eq: ['$approvalStatus', PO_APPROVAL_STATUS.APPROVED] }, { $eq: ['$poStatus', PO_STATUS.APPROVED] },
+          ] }, 1, 0] } },
           partialReceived: { $sum: { $cond: [{ $eq: ['$poStatus', PO_STATUS.PARTIAL_RECEIVED] }, 1, 0] } },
           fullyReceived:   { $sum: { $cond: [{ $eq: ['$poStatus', PO_STATUS.FULLY_RECEIVED] }, 1, 0] } },
           // Drafts (not cancelled): kept back by the buyer vs waiting in PO Approval.
@@ -1639,7 +1651,7 @@ export const purchaseOrderService = {
         },
       },
     ]);
-    return rows[0] || { total: 0, approved: 0, released: 0, partialReceived: 0, fullyReceived: 0, notSubmitted: 0, awaitingApproval: 0, totalValue: 0 };
+    return rows[0] || { total: 0, approved: 0, released: 0, pendingRelease: 0, partialReceived: 0, fullyReceived: 0, notSubmitted: 0, awaitingApproval: 0, totalValue: 0 };
   },
 
   async update(id, data, user) {
@@ -1886,8 +1898,13 @@ export const purchaseOrderService = {
   // out, it is computed from the user record. Either way the service itself
   // enforces who may decide — procurement.approve, or being a doer of the PO
   // Approval step in Doer Assignment — and maker-checker (poApproval.js).
-  async approve(id, data, user, { permissions } = {}) {
+  async approve(id, data, user, { permissions, autoRelease = false } = {}) {
     const approved = data.decision !== 'REJECTED';
+    // autoRelease: "Send for PO Release" — the PO is approved as it is sent (there is
+    // no separate PO approval step any more), so the approver / maker-checker checks
+    // do not apply. A NEW-vendor PO still waits for the MD / purchase approver, and a
+    // line with a pending rate change still blocks it (assertPoRatesApproved).
+    if (autoRelease && !approved) throw new AppError('Only an approval can be automatic', 400);
     const perms = permissions || await computeEffectivePermissions(user);
     // Who may decide depends on the PO:
     //   - a PO for a NEW vendor (approvers/newVendorRule.js): only the MD or the
@@ -1904,7 +1921,8 @@ export const purchaseOrderService = {
     const isApprovalDoer = newVendor
       ? false
       : await isStepDoer({ ...PO_APPROVAL_STEP, entityId: id, userId: user?._id });
-    if (newVendor ? !designated : !canApprovePos(perms, { isApprovalDoer })) {
+    if (autoRelease && newVendor) return current; // waits for the MD / purchase approver
+    if (!autoRelease && (newVendor ? !designated : !canApprovePos(perms, { isApprovalDoer }))) {
       throw new AppError(newVendor ? NEW_VENDOR_APPROVE_FORBIDDEN : PO_APPROVE_FORBIDDEN, 403);
     }
     const approval = {
@@ -1940,10 +1958,10 @@ export const purchaseOrderService = {
     }
     const makerFilter = {};
     if (current?.approvalStatus === PO_APPROVAL_STATUS.DRAFT) {
-      const block = poApprovalBlock(user, current, perms, { newVendor, designated, isApprovalDoer });
+      const block = autoRelease ? null : poApprovalBlock(user, current, perms, { newVendor, designated, isApprovalDoer });
       if (block) throw new AppError(block.message, block.status);
       // isApprovalDoer is already false for a new-vendor PO (full maker-checker there).
-      if (makerCheckApplies(user, { isApprovalDoer })) {
+      if (!autoRelease && makerCheckApplies(user, { isApprovalDoer })) {
         makerFilter.createdBy = { $ne: user._id };
         makerFilter.submittedById = { $ne: user._id };
       }
@@ -1975,7 +1993,7 @@ export const purchaseOrderService = {
       if (now.approvalStatus === PO_APPROVAL_STATUS.DRAFT && !isPoSubmitted(now)) {
         throw new AppError(NOT_SUBMITTED_APPROVE_MESSAGE, 400);
       }
-      const lateBlock = now.approvalStatus === PO_APPROVAL_STATUS.DRAFT ? poApprovalBlock(user, now, perms, { newVendor, designated, isApprovalDoer }) : null;
+      const lateBlock = now.approvalStatus === PO_APPROVAL_STATUS.DRAFT && !autoRelease ? poApprovalBlock(user, now, perms, { newVendor, designated, isApprovalDoer }) : null;
       if (lateBlock) throw new AppError(lateBlock.message, lateBlock.status);
       if (now.approvalStatus === PO_APPROVAL_STATUS.DRAFT) {
         throw new AppError('This PO was changed while it was being approved — refresh and approve again', 409);
@@ -1995,7 +2013,9 @@ export const purchaseOrderService = {
     }
     claimed.activityTimeline.push({
       action: approved ? 'APPROVE' : 'REJECT',
-      description: approved ? `PO approved — assigned ${claimed.poNumber}` : 'PO rejected',
+      description: approved
+        ? (autoRelease ? `PO sent for release — approved automatically, assigned ${claimed.poNumber}` : `PO approved — assigned ${claimed.poNumber}`)
+        : 'PO rejected',
       actorId: user?._id,
     });
     const saved = await claimed.save();
@@ -2126,6 +2146,8 @@ export const purchaseOrderService = {
   async bulkRelease(data, user) {
     const poIds = [...new Set((data.poIds || []).map(String))];
     const result = { total: poIds.length, released: 0, failedCount: 0, success: [], failed: [] };
+    // Each PO's email as set in its row's Preview (To / CC / BCC / subject / message).
+    const drafts = releaseDraftsById(data.emails);
 
     for (const poId of poIds) {
       let poNumberForError = '';
@@ -2174,14 +2196,15 @@ export const purchaseOrderService = {
         // 3) Email the vendor (non-fatal — release already stands either way).
         let emailedTo = '';
         try {
-          const { to, cc, bcc } = await resolvePoEmailRecipients(po, { extraCc: data.ccEmails, extraBcc: data.bccEmails });
+          const resolved = await resolvePoEmailRecipients(po, { extraCc: data.ccEmails, extraBcc: data.bccEmails });
+          const { to, cc, bcc, subject, message } = applyReleaseDraft(resolved, drafts.get(poId));
           if (!to.length) throw new Error('Missing vendor email');
           await emailService.sendEmail({
             to: to.join(', '),
             cc: cc.length ? cc.join(', ') : undefined,
             bcc: bcc.length ? bcc.join(', ') : undefined,
-            subject: buildPoEmailSubject(po),
-            html: buildPoEmailHtml(po, data.emailMessage),
+            subject: subject || buildPoEmailSubject(po),
+            html: buildPoEmailHtml(po, message || data.emailMessage),
             attachments: await emailService.resolveStoredAttachments([{ filename: po.poPdfFileName || `${po.poNumber}.pdf`, url: po.poPdfUrl }]),
           });
           emailedTo = to.join(', ');
@@ -2249,6 +2272,25 @@ export const purchaseOrderService = {
    * Records reason/remarks/who/when forever and advances the PI gate so a GRN
    * can proceed without a proforma invoice or advance payment.
    */
+  // Step 1.4 — "PI Required?" (poPiRequired.js decides when it may change).
+  async setPiRequired(id, data, user) {
+    const po = await findOrThrow(id);
+    const next = data.piRequired === true;
+    const block = piRequiredChangeBlock(po, next);
+    if (block) throw new AppError(block, 400);
+    if (Boolean(po.piRequired) === next) return po;
+    po.piRequired = next;
+    po.updatedBy = user?._id;
+    po.activityTimeline.push({
+      action: 'PI_REQUIRED',
+      description: next
+        ? 'PI Required: Yes — after release: PI (1.06) → Advance Payment (1.07) → Follow-up (1.05)'
+        : 'PI Required: No — after release: Follow-up (1.05) → GRN',
+      actorId: user?._id,
+    });
+    return po.save();
+  },
+
   async markPiNotRequired(id, data, user) {
     const po = await findOrThrow(id);
 

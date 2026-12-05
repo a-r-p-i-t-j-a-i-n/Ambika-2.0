@@ -15,6 +15,7 @@ const ID = (n) => `64b000000000000000000${String(n).padStart(3, '0')}`;
 test('every queue maps a document to a row with a known state and a link', () => {
   const docs = {
     FOLLOW_UP: { _id: ID(1), poNumber: 'PO-1', vendorName: 'V' },
+    PI_FORM: { _id: ID(8), poNumber: 'PO-8', vendorName: 'V', piRequired: true },
     ADVANCE_PAYMENT: { _id: ID(2), piNumber: 'PI-1', mdApprovalStatus: 'MD_APPROVED' },
     GRN: { _id: ID(3), poNumber: 'PO-3', poStatus: 'RELEASED_TO_VENDOR' },
     INCOMING_QC: { _id: ID(4), grnNumber: 'GRN-4' },

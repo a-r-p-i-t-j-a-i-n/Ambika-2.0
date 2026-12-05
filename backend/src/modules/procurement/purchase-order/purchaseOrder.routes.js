@@ -21,6 +21,7 @@ import {
   releasePreviewSchema,
   cancelPoSchema,
   piNotRequiredSchema,
+  piRequiredSchema,
   poQuerySchema,
   mongoIdParamSchema,
 } from './purchaseOrder.validation.js';
@@ -85,6 +86,9 @@ router.post('/:id/approve',
 router.post('/:id/release', validate(mongoIdParamSchema, 'params'), validate(releasePoSchema), c.release);
 router.post('/:id/cancel',  validate(mongoIdParamSchema, 'params'), validate(cancelPoSchema), c.cancel);
 router.post('/:id/revise',  validate(mongoIdParamSchema, 'params'), validate(revisePoSchema), c.revise);
+
+// "PI Required?" (Yes/No) — chooses the steps after release (poPiRequired.js).
+router.patch('/:id/pi-required', validate(mongoIdParamSchema, 'params'), validate(piRequiredSchema), c.setPiRequired);
 
 // PI is optional but never silently skipped — gated on procurement approval rights.
 router.post('/:id/pi-not-required',

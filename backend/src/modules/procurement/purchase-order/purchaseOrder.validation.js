@@ -214,11 +214,22 @@ export const releasePoSchema = Joi.object({
 });
 
 // ── Bulk release (multiple approved, not-yet-released POs) ──
+// One PO's email as set in its row's Preview. A list left out keeps the Vendor
+// Master value; an empty list means nobody (poReleaseEmailDraft.js).
+const releaseEmailDraft = Joi.object({
+  poId:    objectId.required(),
+  to:      emailList,
+  cc:      emailList,
+  bcc:     emailList,
+  subject: Joi.string().trim().max(300).allow('', null),
+  message: Joi.string().trim().max(5000).allow('', null),
+});
 export const bulkReleasePoSchema = Joi.object({
   poIds:        Joi.array().min(1).items(objectId.required()).required(),
   emailMessage: Joi.string().trim().max(2000).allow('', null),
   ccEmails:     emailList.default([]),
   bccEmails:    emailList.default([]),
+  emails:       Joi.array().max(500).items(releaseEmailDraft).default([]),
 });
 
 // ── Release preview (read-only — resolved recipients/subject before sending) ──
@@ -235,6 +246,10 @@ export const cancelPoSchema = Joi.object({
 });
 
 // ── Mark PI Not Required (reason mandatory, remarks optional) ──
+export const piRequiredSchema = Joi.object({
+  piRequired: Joi.boolean().required(),
+});
+
 export const piNotRequiredSchema = Joi.object({
   reason:  Joi.string().trim().min(1).max(500).required(),
   remarks: Joi.string().trim().max(1000).allow('', null),

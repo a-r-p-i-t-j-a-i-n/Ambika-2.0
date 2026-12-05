@@ -21,6 +21,7 @@ import {
   Wallet,
   ReceiptText,
   FileSpreadsheet,
+  FileText,
 } from "lucide-react";
 import { lazyWithRetry } from "../../utils/lazyWithRetry";
 import AppLoader from "../../components/AppLoader";
@@ -105,12 +106,16 @@ const TallyEntryFormDialog = lazyWithRetry(() => import("./tally-entry/TallyEntr
 const FinalPaymentFormDialog = lazyWithRetry(
   () => import("./final-payments/FinalPaymentFormDialog"),
 );
+// The Follow-ups list also lists the released POs still waiting for their
+// first follow-up (FollowUpList), so the step always opens on it.
 const FollowUpStep = () => {
   const { data } = useGetFollowUpStatsQuery();
+  const { data: waitingRes } = useGetStepQueueQuery({ queue: STEP_QUEUES["follow-ups"].queue, limit: 1 });
+  const total = data?.data?.total;
   return (
     <StepWithQueue
       List={FollowUpList}
-      ownTotal={data?.data?.total}
+      ownTotal={total == null ? undefined : total + (waitingOf(waitingRes) || 0)}
       queue={STEP_QUEUES["follow-ups"].queue}
       listLabel="Follow-ups"
       queueLabel="Awaiting First Follow-up"
@@ -118,6 +123,25 @@ const FollowUpStep = () => {
       subtitle="Released POs with no vendor follow-up logged yet"
       action={{ label: "Start Follow-up", icon: <PhoneCall size={14} />, Dialog: FollowUpFormDrawer, props: (r) => ({ presetPo: r.record }) }}
       gridProps={{ numberHeader: "PO No", dateHeader: "Released", showDue: true, amountHeader: "PO Value", emptyText: "Every released PO already has a follow-up" }}
+    />
+  );
+};
+// 1.06 — PIs, plus the released POs marked "PI Required: Yes" still waiting for theirs.
+const ProformaInvoiceFormDrawer = lazyWithRetry(() => import("./proforma-invoices/ProformaInvoiceFormDrawer"));
+const PiFormStep = () => {
+  const { data } = useGetProformaInvoiceStatsQuery();
+  return (
+    <StepWithQueue
+      List={ProformaInvoiceList}
+      ownTotal={data?.data?.total}
+      queue={STEP_QUEUES["pi-forms"].queue}
+      listLabel="PI Forms"
+      queueLabel="Awaiting PI"
+      title="Awaiting PI — Step 1.06"
+      subtitle="Released POs marked PI Required: Yes with no PI yet — get the PI from the vendor and use Create PI. Next: Advance Payment (1.07), then Follow-up (1.05)"
+      preferQueue={STEP_QUEUES["pi-forms"].preferQueue}
+      action={{ label: "Create PI", icon: <FileText size={14} />, Dialog: ProformaInvoiceFormDrawer, props: (r) => ({ presetPo: r.record }) }}
+      gridProps={{ numberHeader: "PO No", dateHeader: "Released", showDue: true, amountHeader: "PO Value", emptyText: "No PO is waiting for its PI" }}
     />
   );
 };
@@ -247,7 +271,7 @@ export const PURCHASE_FMS_STEPS = [
     Component: PurchaseOrderList,
   },
   { slug: "follow-ups", code: "1.05", label: "Follow-ups", Component: FollowUpStep },
-  { slug: "pi-forms", code: "1.06", label: "PI Forms", Component: ProformaInvoiceList },
+  { slug: "pi-forms", code: "1.06", label: "PI Forms", Component: PiFormStep },
   {
     slug: "advance-payments",
     code: "1.07",
@@ -297,6 +321,7 @@ const useStepCounts = () => {
   const { data: fuStats } = useGetFollowUpStatsQuery();
   // The Awaiting summaries — the same { queue, limit: 1 } calls the steps make.
   const { data: fuQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["follow-ups"].queue, limit: 1 });
+  const { data: piQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["pi-forms"].queue, limit: 1 });
   const { data: advQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["advance-payments"].queue, limit: 1 });
   const { data: grnQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES.grn.queue, limit: 1 });
   const { data: invQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["invoices-payments"].queue, limit: 1 });
@@ -333,8 +358,14 @@ const useStepCounts = () => {
   quotes("receive-quotes", "QUOTE_COMPARATIVE");
   quotes("approved-quotations", "QUOTATION_APPROVAL");
   plain("purchase-orders", poStats?.data?.total, "purchase orders");
-  withQueue("follow-ups", { ownTotal: fuStats?.data?.total, queueRes: fuQueue, noun: "follow-ups", waitingNoun: "awaiting first follow-up" });
-  plain("pi-forms", piStats?.data?.total, "PI forms");
+  // Follow-ups: its list shows the follow-ups AND the POs awaiting their first one.
+  {
+    const own = fuStats?.data?.total;
+    const waiting = waitingOf(fuQueue);
+    counts["follow-ups"] = own == null ? undefined : own + (waiting || 0);
+    if (own != null) hints["follow-ups"] = [`${own} follow-ups`, waiting ? `${waiting} awaiting first follow-up` : ""].filter(Boolean).join(" · ");
+  }
+  withQueue("pi-forms", { ownTotal: piStats?.data?.total, queueRes: piQueue, noun: "PI forms", waitingNoun: "awaiting PI" });
   withQueue("advance-payments", { ownTotal: advanceStats?.data?.totalPayments, queueRes: advQueue, noun: "advance payments recorded", waitingNoun: "awaiting advance" });
   withQueue("grn", { ownTotal: grnStats?.data?.total, queueRes: grnQueue, noun: "GRNs", waitingNoun: "awaiting GRN" });
   // The unified Vendor Invoices & Payments step, by invoice count — the list is

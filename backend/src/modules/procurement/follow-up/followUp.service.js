@@ -11,6 +11,7 @@ import { logger } from '../../../utils/logger.js';
 import { laterStepsOf, assertNothingAfter, deleteReason } from '../laterSteps.js';
 import { registerRestoreHook, binPlan } from '../../recycle-bin/recycleBin.restore.js';
 import { binDeleted, followUpMirrorAfterRestore, pick, refuse } from '../recycleBin.js';
+import { followUpBlockReason } from '../purchase-order/poPiRequired.js';
 
 const PO_MIRROR_FIELDS = ['followUpStatus', 'readyForGrnAt', 'finalMaterialDate'];
 
@@ -69,6 +70,9 @@ export const followUpService = {
     if (![PO_STATUS.RELEASED_TO_VENDOR, PO_STATUS.PARTIAL_RECEIVED].includes(po.poStatus)) {
       throw new AppError('Follow-ups can only be created for a released PO with outstanding material', 400);
     }
+    // PI Required = Yes: the follow-up comes after the PI and its advance (poPiRequired.js).
+    const piBlock = followUpBlockReason(po);
+    if (piBlock) throw new AppError(piBlock, 400);
 
     // Rule 2: at most one active (PENDING/RESCHEDULED) follow-up per PO. A
     // concluded cycle (DONE/READY_FOR_GRN/CLOSED) does not block a fresh one,

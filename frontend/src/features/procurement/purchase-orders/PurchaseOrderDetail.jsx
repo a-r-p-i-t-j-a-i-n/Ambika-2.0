@@ -374,16 +374,16 @@ const PurchaseOrderDetail = () => {
     // cannot be approved until then (the server refuses).
     if (isDraft && awaitsSubmission(po)) {
       return {
-        tone: 'info', text: 'This PO is saved as a draft. Review it and submit it for approval — it is not in PO Approval yet.',
+        tone: 'info', text: 'This PO is saved as a draft. Review it and send it for PO release — it is approved as it is sent (a new-vendor PO or a rate change still needs approval first).',
         primary: {
-          label: 'Submit for Approval',
+          label: 'Send for PO Release',
           icon: submittingPo ? <CircularProgress size={14} color="inherit" /> : <Send size={16} />,
           disabled: submittingPo,
           onClick: async () => {
             try {
-              await submitPo({ id: po._id }).unwrap();
-              enqueueSnackbar(`${poDisplayNumber(po)} submitted — it now waits in PO Approval`, { variant: 'success' });
-            } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to submit the PO', { variant: 'error' }); }
+              const res = await submitPo({ id: po._id }).unwrap();
+              enqueueSnackbar(res?.message || `${poDisplayNumber(po)} sent for PO release`, { variant: 'success' });
+            } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to send the PO', { variant: 'error' }); }
           },
         },
       };

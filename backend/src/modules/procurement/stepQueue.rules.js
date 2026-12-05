@@ -44,6 +44,25 @@ export const STEP_QUEUES = {
     }),
   },
 
+  // Step 1.6 — released POs marked "PI Required: Yes" with no PI yet (poPiRequired.js):
+  // the PI comes first, then the advance (1.07), then the follow-up (1.05).
+  PI_FORM: {
+    label: 'Awaiting PI',
+    entityType: 'PO',
+    toRow: (po) => ({
+      number: po.poNumber || po.draftNumber || '',
+      refs: [po.indentNumber && `Indent ${po.indentNumber}`].filter(Boolean),
+      vendorName: po.vendorName || '',
+      date: po.releasedAt || po.poDate || po.createdAt || null,
+      dueDate: po.expectedDeliveryDate || null,
+      amount: num(po.grandTotal ?? po.totalAmount),
+      state: 'READY',
+      statusLabel: 'PI required — not received yet',
+      link: `/procurement/purchase-orders/${po._id}`,
+      action: 'CREATE_PI',
+    }),
+  },
+
   // Step 1.7 — PIs ready for their advance. Mirrors the PI detail page: a PI
   // already sent to the MD waits there; any other one can be paid (the first
   // payment attempt sends it to the MD when it still needs approval).

@@ -242,6 +242,10 @@ const vendorPurchaseOrderSchema = new Schema({
   grnPostingLockAt:     { type: Date, default: null },
   expectedDeliveryDate: { type: Date, default: null }, // poDate + leadTimeDays (legacy fallback: releasedAt + leadTime)
 
+  // ── Step 1.4 — "PI Required?" (poPiRequired.js): No = Release → Follow-up → GRN; Yes = Release →
+  // PI (1.06) → Advance (1.07) → Follow-up (1.05) → GRN. Set on the PO list / Bulk Release.
+  piRequired:   { type: Boolean, default: false, index: true },
+
   // ── Step 1.6 — proforma invoice linkage (additive) ──
   piStatus:     { type: String, enum: Object.values(PO_PI_STATUS), default: PO_PI_STATUS.NOT_RECEIVED, index: true },
   piId:         { type: Schema.Types.ObjectId, ref: 'ProformaInvoice', default: null },

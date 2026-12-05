@@ -283,6 +283,8 @@ const navSectionsSimple = [
               // Purchase FMS user like the lists; only approvers get Approve /
               // Reject, and the API enforces that.
               { text: 'Purchase Approval', icon: <Scale size={19} />, path: '/purchase-fms/rate-change-approvals' },
+              // Every saved draft across Purchase in one list (indent, quotation on hold, PO, GRN, QC, voucher).
+              { text: 'Saved Drafts',   icon: <FilePen size={19} />, path: '/purchase-fms/saved-drafts' },
               { text: 'Master Data',    icon: <FileText size={19} />, path: '/procurement/master-data' },
             ],
           },
@@ -455,6 +457,7 @@ const PAGE_TITLES = {
   '/purchase-fms/tally-entries':       'Purchase FMS — Tally Entries',
   '/purchase-fms/final-payments':      'Purchase FMS — Final Payments',
   '/purchase-fms/rate-change-approvals': 'Purchase Approval',
+  '/purchase-fms/saved-drafts': 'Saved Drafts',
   '/purchase-fms':                   'Purchase FMS',
   '/fms/my-tasks':                     'FMS Tasks',
   '/fms/doer-assignment':              'FMS Doer Assignment',
