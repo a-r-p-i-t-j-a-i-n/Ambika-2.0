@@ -50,6 +50,7 @@ const ApprovalInbox        = lazyWithRetry(() => import('./features/pricing/Appr
 const TurnoverCalculator   = lazyWithRetry(() => import('./features/pricing/TurnoverCalculator'));
 const PricingDocuments     = lazyWithRetry(() => import('./features/pricing/PricingDocuments'));
 const PricingAnalytics     = lazyWithRetry(() => import('./features/pricing/PricingAnalytics'));
+const ItemHistoryMaster    = lazyWithRetry(() => import('./features/pricing/itemHistory/ItemHistoryMaster'));
 const QuotesList           = lazyWithRetry(() => import('./features/quotes/QuotesList'));
 const QuoteDetail          = lazyWithRetry(() => import('./features/quotes/QuoteDetail'));
 const FmsMyTasks           = lazyWithRetry(() => import('./features/o2d-fms/MyTasksWorkspace'));
@@ -334,6 +335,14 @@ function App() {
               element={
                 <RequirePermission slug="pricing.view" fallback="inline">
                   <PricingAnalytics />
+                </RequirePermission>
+              }
+            />
+            <Route
+              path="/pricing/item-history"
+              element={
+                <RequirePermission slug="pricing.view" fallback="inline">
+                  <ItemHistoryMaster />
                 </RequirePermission>
               }
             />

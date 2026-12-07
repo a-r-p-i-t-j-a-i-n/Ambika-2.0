@@ -1,11 +1,20 @@
 import fs from 'fs';
 import path from 'path';
-import DocumentApproval, { APPROVAL_STATUS, APPROVAL_HISTORY_ACTION } from './approval.model.js';
+import DocumentApproval, {
+  APPROVAL_STATUS, APPROVAL_HISTORY_ACTION, APPROVAL_SIGNATURE_TYPE, APPROVAL_STAMP_SOURCE,
+} from './approval.model.js';
 import { getApprovalDocument, getRegisteredApprovalDocuments } from './approval.registry.js';
 import {
   approvalViewStatus, scopeApprovalRows, summarizeApprovalRows, sortApprovalRows,
 } from './approval.policy.js';
+import { ENGINE_PHASE_BY_TYPE, summarizeByPhase, phaseOfRow } from './approvalPhases.js';
+import { loadNonEngineApprovalRows } from './approvalSources.js';
+import { signatureAssetsService, sha256Of } from './signatureAssets.service.js';
+import { SIGNATURE_ASSET_KIND } from './signatureAsset.model.js';
+import { stampTopText, stampBottomText } from './signatureBlock.pdf.js';
 import Role from '../access-control/role.model.js';
+import CompanySettings from '../pricing/company-settings.model.js';
+import { loadPdfCompany, isRenderablePdfImage } from '../pricing/company-pdf-assets.js';
 import { AppError } from '../../utils/apiResponse.js';
 import { s3Enabled, buildKey, uploadBuffer } from '../../common/uploads/s3.service.js';
 import { logger } from '../../utils/logger.js';
@@ -59,6 +68,89 @@ const findOrThrow = async (documentType, documentId) => {
 };
 
 const currentLevel = (row) => row.levels.find((l) => l.order === row.currentLevelOrder) || row.levels[0];
+
+const DEFAULT_STAMP_BAND = ['AUTHORIZED FOR', 'PAYMENT'];
+
+/**
+ * The signature + stamp a sign / replace / preview will put on the PDF, and the
+ * references that record them.
+ *
+ *   signatureType DEFAULT   the company's default signature image (Company
+ *                           Settings), or — none uploaded — the "Digitally
+ *                           authorized <name>" box without an image
+ *   DRAWN / UPLOADED        the image the MD supplied for this one document
+ *   includeStamp (true)     the uploaded company stamp, or the generated stamp
+ *
+ * `persist: false` (preview) writes nothing — no version row, no file.
+ */
+const resolveSignature = async ({ signatureType, signatureImageBase64, includeStamp = true }, { adapter, designation, signedByName, signedAt, documentNumber, user, persist = true }) => {
+  const company = await loadPdfCompany();
+  const refs = { signatureAssetId: null, signatureSha256: '', stampSource: APPROVAL_STAMP_SOURCE.NONE, stampAssetId: null, stampSha256: '' };
+  let imageBuffer = null;
+  let signatureImageUrl = '';
+
+  if (signatureType === APPROVAL_SIGNATURE_TYPE.DEFAULT) {
+    imageBuffer = company.signatureImage || null;
+    refs.signatureAssetId = imageBuffer ? company.signatureVersionId || null : null;
+    refs.signatureSha256 = imageBuffer ? company.signatureSha256 || sha256Of(imageBuffer) : '';
+  } else {
+    imageBuffer = decodeBase64Png(signatureImageBase64);
+    // PDFKit throws asynchronously (and takes the process down) on an image it
+    // cannot decode — prove it renders before it gets near a PDF.
+    if (!isRenderablePdfImage(imageBuffer)) throw new AppError('The signature image could not be read — draw or upload it again', 400);
+    refs.signatureSha256 = sha256Of(imageBuffer);
+    if (persist) {
+      refs.signatureAssetId = (await signatureAssetsService.ensureVersion(SIGNATURE_ASSET_KIND.SIGNATURE, {
+        data: imageBuffer, sha256: refs.signatureSha256, mimeType: 'image/png',
+        fileName: `${safeFileToken(documentNumber)}-signature.png`,
+        uploadedBy: user?._id, uploadedByName: user?.name || '', uploadedAt: signedAt,
+      })).versionId;
+    }
+  }
+
+  let stamp = null;
+  if (includeStamp !== false) {
+    if (company.stampImage) {
+      stamp = { image: company.stampImage };
+      Object.assign(refs, { stampSource: APPROVAL_STAMP_SOURCE.IMAGE, stampAssetId: company.stampVersionId || null, stampSha256: company.stampSha256 || sha256Of(company.stampImage) });
+    } else {
+      stamp = { generated: true };
+      refs.stampSource = APPROVAL_STAMP_SOURCE.GENERATED;
+    }
+  }
+
+  return {
+    company,
+    refs,
+    signatureImageUrl,
+    imageBuffer,
+    pdfSig: { imageBuffer, signedByName, designation, signedAt, stamp, stampBand: adapter.stampBand || DEFAULT_STAMP_BAND },
+  };
+};
+
+/**
+ * Rebuild the PDF signature of an already-signed approval row from the exact
+ * versions it recorded — for documents that print the MD's sign-off later
+ * (e.g. the advance payment advice). Rows signed before versioning have no
+ * references: they print the name box only, as they did.
+ */
+export const pdfSignatureOf = async (row, { stampBand } = {}) => {
+  if (!row || row.status !== APPROVAL_STATUS.APPROVED) return null;
+  const sig = row.signatureAssetId ? await signatureAssetsService.load(row.signatureAssetId) : null;
+  let stamp = null;
+  if (row.stampSource === APPROVAL_STAMP_SOURCE.IMAGE) {
+    const st = row.stampAssetId ? await signatureAssetsService.load(row.stampAssetId) : null;
+    stamp = st?.data ? { image: st.data } : { generated: true };
+  } else if (row.stampSource === APPROVAL_STAMP_SOURCE.GENERATED) stamp = { generated: true };
+  return {
+    imageBuffer: sig?.data || null,
+    signedByName: row.signedByName || '',
+    designation: row.designation || '',
+    signedAt: row.signedAt || null,
+    stamp,
+    stampBand: stampBand || DEFAULT_STAMP_BAND,
+  };
+};
 
 /** Non-fatal — the approval ledger is the source of truth; this is a read-model courtesy. */
 const updateMirror = async (adapter, documentId, fields) => {
@@ -119,8 +211,10 @@ export const approvalService = {
    * filtered, counted and paged here. `summary` counts the rows in the current
    * module / vendor / date / search scope, before the status filter.
    */
-  async list({ status, documentType, vendor, from, to, search, page = 1, limit = 25 } = {}) {
-    const adapters = getRegisteredApprovalDocuments().filter(([type]) => !documentType || type === documentType);
+  async list({ status, documentType, phase, vendor, from, to, search, page = 1, limit = 25 } = {}) {
+    // Every phase is always loaded: the phase cards count all of them while the
+    // table shows one. `documentType` (older callers) selects its engine phase.
+    const adapters = getRegisteredApprovalDocuments();
     const rows = [];
     for (const [type, adapter] of adapters) {
       if (typeof adapter.summarize !== 'function') continue;
@@ -136,8 +230,11 @@ export const approvalService = {
         const s = adapter.summarize(doc);
         // e.g. a PI cancelled before the MD signed: nothing left to approve.
         if (s.withdrawn && a.status !== 'APPROVED') continue;
+        const signed = a.status === APPROVAL_STATUS.APPROVED;
         rows.push({
           _id: a._id,
+          source: 'ENGINE',
+          phase: ENGINE_PHASE_BY_TYPE[type] || null,
           documentType: type,
           documentId: a.documentId,
           documentNumber: a.documentNumber || doc[adapter.numberField] || '',
@@ -149,14 +246,22 @@ export const approvalService = {
           requestedByName: a.createdBy?.name || '',
           signedByName: a.signedByName || '',
           signedAt: a.signedAt || null,
+          decidedByName: signed ? a.signedByName || '' : '',
+          decidedAt: signed ? a.signedAt || null : null,
           unsignedPdfUrl: a.unsignedPdfUrl || '',
           signedPdfUrl: a.signedPdfUrl || '',
         });
       }
     }
+    // PO / rate change / vendor invoice approvals, read from their own records.
+    for (const r of await loadNonEngineApprovalRows()) {
+      rows.push({ ...r, signedByName: r.decidedByName, signedAt: r.decidedAt });
+    }
 
+    const phaseFilter = phase || (documentType ? ENGINE_PHASE_BY_TYPE[documentType] : '') || '';
     const scoped = scopeApprovalRows(rows, { vendor, from, to, search });
-    const filtered = sortApprovalRows(status ? scoped.filter((r) => r.approvalStatus === status) : scoped);
+    const inPhase = phaseFilter ? scoped.filter((r) => phaseOfRow(r) === phaseFilter) : scoped;
+    const filtered = sortApprovalRows(status ? inPhase.filter((r) => r.approvalStatus === status) : inPhase);
     const vendors = [...new Set(rows.map((r) => r.vendorName).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
     const pageNo = Math.max(1, Number(page) || 1);
@@ -164,79 +269,133 @@ export const approvalService = {
     return {
       docs: filtered.slice((pageNo - 1) * size, pageNo * size),
       pagination: { total: filtered.length, page: pageNo, limit: size, totalPages: Math.ceil(filtered.length / size) },
-      summary: summarizeApprovalRows(scoped),
+      // Overall cards: the selected phase (or all) within search / vendor / dates.
+      summary: summarizeApprovalRows(inPhase),
+      // Phase cards: every phase within search / vendor / dates, by status.
+      phases: summarizeByPhase(scoped),
       vendors,
     };
   },
 
+  /**
+   * What the MD's sign dialog and the Signature & Stamp manager show: the
+   * current default images (metadata only — the bytes come from the
+   * role-checked image endpoint) and what is printed when none is uploaded.
+   */
+  async signatureProfile(user) {
+    const s = await CompanySettings.findOne().select('companyName companyAddress authorisedSignature companyStamp').lean();
+    const meta = (a) => (a?.sha256 ? {
+      fileName: a.fileName, mimeType: a.mimeType, width: a.width, height: a.height, sizeBytes: a.sizeBytes,
+      sha256: a.sha256, uploadedByName: a.uploadedByName, uploadedAt: a.uploadedAt, versionId: a.versionId || null,
+    } : null);
+    const company = { name: s?.companyName, address: s?.companyAddress };
+    return {
+      signature: meta(s?.authorisedSignature),
+      stamp: meta(s?.companyStamp),
+      generatedStamp: { top: stampTopText(company), bottom: stampBottomText(company), band: DEFAULT_STAMP_BAND },
+      companyName: s?.companyName || '',
+      signerName: user?.name || '',
+      designation: await resolveDesignation('MD'),
+    };
+  },
+
+  /**
+   * The PDF exactly as signing would produce it, with the chosen signature and
+   * stamp — nothing is stored, signed or versioned. Lets the MD check the
+   * placement before approving.
+   */
+  async previewSigned({ documentType, documentId, signatureImageBase64, signatureType, includeStamp }, user) {
+    const adapter = getApprovalDocument(documentType);
+    const row = await findOrThrow(documentType, documentId);
+    const level = currentLevel(row);
+    const { pdfSig } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
+      adapter, designation: await resolveDesignation(level.roleKey), signedByName: user?.name || '',
+      signedAt: new Date(), documentNumber: row.documentNumber || documentType, user, persist: false,
+    });
+    const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
+    if (!doc) throw new AppError('Source document not found', 404);
+    return { buffer: await adapter.buildPdfBuffer(doc, { signature: pdfSig }), fileName: `${safeFileToken(row.documentNumber || documentType)}-preview.pdf` };
+  },
+
   /** MD signs the document for the first time. */
-  async sign({ documentType, documentId, signatureImageBase64, signatureType, remarks }, user) {
+  async sign({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, remarks }, user) {
     const adapter = getApprovalDocument(documentType);
     const row = await findOrThrow(documentType, documentId);
     if (row.status === APPROVAL_STATUS.APPROVED) throw new AppError('This document is already MD Approved', 400);
 
     const level = currentLevel(row);
-    const signatureBuffer = decodeBase64Png(signatureImageBase64);
     const nextVersion = row.signatureVersion + 1;
-    const signatureFileName = `${safeFileToken(row.documentNumber || documentType)}-sig-v${nextVersion}.png`;
-    const signatureImageUrl = await storeBuffer(signatureBuffer, 'signatures', signatureFileName, 'image/png');
-
     const signedByName = user?.name || '';
     const designation = await resolveDesignation(level.roleKey);
     const signedAt = new Date();
+    const { pdfSig, refs, signatureImageUrl } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
+      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user,
+    });
 
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
-    const pdfBuffer = await adapter.buildPdfBuffer(doc, { signature: { imageBuffer: signatureBuffer, signedByName, designation, signedAt } });
+    const pdfBuffer = await adapter.buildPdfBuffer(doc, { signature: pdfSig });
     const pdfFileName = `${safeFileToken(row.documentNumber || documentType)}-signed.pdf`;
     const signedPdfUrl = await storeBuffer(pdfBuffer, adapter.uploadFolder, pdfFileName, 'application/pdf');
 
-    row.status = APPROVAL_STATUS.APPROVED;
-    row.signedByUserId = user?._id;
-    row.signedByName = signedByName;
-    row.designation = designation;
-    row.signatureImageUrl = signatureImageUrl;
-    row.signatureType = signatureType;
-    row.signatureVersion = nextVersion;
-    row.signedAt = signedAt;
-    row.signedPdfUrl = signedPdfUrl;
-    row.signedPdfFileName = pdfFileName;
-    row.updatedBy = user?._id;
-    row.history.push({
-      action: APPROVAL_HISTORY_ACTION.SIGNED, levelOrder: level.order, roleKey: level.roleKey,
-      actorId: user?._id, actorName: signedByName, designation,
-      signatureImageUrl, signatureType, signatureVersion: nextVersion, pdfSnapshotUrl: signedPdfUrl,
-      reason: remarks || '', timestamp: signedAt,
-    });
-    await row.save();
+    // Claim the approval atomically: of two concurrent signs only one flips the
+    // row; the other is refused and its PDF is simply never referenced.
+    const claimed = await DocumentApproval.findOneAndUpdate(
+      { _id: row._id, status: { $ne: APPROVAL_STATUS.APPROVED } },
+      {
+        $set: {
+          status: APPROVAL_STATUS.APPROVED,
+          signedByUserId: user?._id,
+          signedByName,
+          designation,
+          signatureImageUrl,
+          signatureType,
+          signatureVersion: nextVersion,
+          ...refs,
+          signedAt,
+          signedPdfUrl,
+          signedPdfFileName: pdfFileName,
+          updatedBy: user?._id,
+        },
+        $push: {
+          history: {
+            action: APPROVAL_HISTORY_ACTION.SIGNED, levelOrder: level.order, roleKey: level.roleKey,
+            actorId: user?._id, actorName: signedByName, designation,
+            signatureImageUrl, signatureType, signatureVersion: nextVersion, ...refs, pdfSnapshotUrl: signedPdfUrl,
+            reason: remarks || '', timestamp: signedAt,
+          },
+        },
+      },
+      { new: true },
+    );
+    if (!claimed) throw new AppError('This document is already MD Approved', 400);
 
     await updateMirror(adapter, documentId, {
       [adapter.mirrorStatusField]: 'MD_APPROVED',
       [adapter.pdfUrlField]: signedPdfUrl,
       [adapter.pdfFileNameField]: pdfFileName,
     });
-    return row;
+    return claimed;
   },
 
   /** MD replaces an existing signature — requires a reason, keeps full history. */
-  async replaceSignature({ documentType, documentId, signatureImageBase64, signatureType, reason }, user) {
+  async replaceSignature({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, reason }, user) {
     if (!reason?.trim()) throw new AppError('A reason is required to replace a signature', 400);
     const adapter = getApprovalDocument(documentType);
     const row = await findOrThrow(documentType, documentId);
     if (row.status !== APPROVAL_STATUS.APPROVED) throw new AppError('Only a signed document can have its signature replaced', 400);
 
     const level = currentLevel(row);
-    const signatureBuffer = decodeBase64Png(signatureImageBase64);
     const nextVersion = row.signatureVersion + 1;
-    const signatureFileName = `${safeFileToken(row.documentNumber || documentType)}-sig-v${nextVersion}.png`;
-    const signatureImageUrl = await storeBuffer(signatureBuffer, 'signatures', signatureFileName, 'image/png');
-
     const signedByName = user?.name || '';
     const designation = await resolveDesignation(level.roleKey);
     const signedAt = new Date();
     const previousPdfUrl = row.signedPdfUrl;
+    const { pdfSig, refs, signatureImageUrl } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
+      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user,
+    });
 
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
-    const pdfBuffer = await adapter.buildPdfBuffer(doc, { signature: { imageBuffer: signatureBuffer, signedByName, designation, signedAt } });
+    const pdfBuffer = await adapter.buildPdfBuffer(doc, { signature: pdfSig });
     const pdfFileName = `${safeFileToken(row.documentNumber || documentType)}-signed.pdf`;
     const signedPdfUrl = await storeBuffer(pdfBuffer, adapter.uploadFolder, pdfFileName, 'application/pdf');
 
@@ -246,6 +405,7 @@ export const approvalService = {
     row.signatureImageUrl = signatureImageUrl;
     row.signatureType = signatureType;
     row.signatureVersion = nextVersion;
+    Object.assign(row, refs);
     row.signedAt = signedAt;
     row.signedPdfUrl = signedPdfUrl;
     row.signedPdfFileName = pdfFileName;
@@ -253,7 +413,7 @@ export const approvalService = {
     row.history.push({
       action: APPROVAL_HISTORY_ACTION.SIGNATURE_REPLACED, levelOrder: level.order, roleKey: level.roleKey,
       actorId: user?._id, actorName: signedByName, designation,
-      signatureImageUrl, signatureType, signatureVersion: nextVersion, pdfSnapshotUrl: signedPdfUrl,
+      signatureImageUrl, signatureType, signatureVersion: nextVersion, ...refs, pdfSnapshotUrl: signedPdfUrl,
       previousPdfUrl, reason, timestamp: signedAt,
     });
     await row.save();
@@ -308,6 +468,7 @@ export const approvalService = {
     row.designation = '';
     row.signatureImageUrl = '';
     row.signatureType = undefined;
+    Object.assign(row, { signatureAssetId: null, signatureSha256: '', stampSource: null, stampAssetId: null, stampSha256: '' });
     row.signedAt = null;
     row.signedPdfUrl = '';
     row.signedPdfFileName = '';

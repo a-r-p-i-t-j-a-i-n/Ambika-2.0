@@ -26,6 +26,10 @@ const PdfAssetSchema = new Schema({
   uploadedBy:     { type: Schema.Types.ObjectId, ref: 'User' },
   uploadedByName: { type: String, trim: true },
   uploadedAt:     { type: Date },
+  // The permanent copy of this image (approvals/signatureAsset.model.js) that
+  // signed documents reference. Absent on an image uploaded before versioning
+  // existed — loadPdfCompany() creates the version and fills this in on first use.
+  versionId:      { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion' },
 }, { _id: false });
 
 const CompanySettingsSchema = new Schema({
@@ -58,9 +62,12 @@ const CompanySettingsSchema = new Schema({
   poTermsJsl:                { type: String, default: BUILT_IN_PO_TERMS.JSL },
   poTermsOther:              { type: String, default: BUILT_IN_PO_TERMS.OTHER },
 
-  // ── PO authorised signatory (uploaded by settings.edit admins) ───
-  // The company's fixed authorised signature + stamp — NOT the per-document
-  // MD signature of the approval engine. Absent until an admin uploads one.
+  // ── Default authorised signature + company stamp ─────────────────
+  // Printed on approved Purchase Orders and the DEFAULT the MD signs with on the
+  // approval engine's documents (the MD can still draw / upload a different
+  // signature for one document). Changed by settings.edit holders or the MD.
+  // Absent until uploaded: PDFs then print the "Digitally authorized" box and
+  // the generated company stamp (approvals/signatureBlock.pdf.js).
   authorisedSignature:       { type: PdfAssetSchema, default: undefined },
   companyStamp:              { type: PdfAssetSchema, default: undefined },
 

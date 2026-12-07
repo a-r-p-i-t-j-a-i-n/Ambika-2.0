@@ -1,18 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Drawer, Box, Typography, IconButton, Button, Divider, Alert, CircularProgress, Grid,
   Table, TableHead, TableBody, TableRow, TableCell,
 } from '@mui/material';
-import { X, ExternalLink, Eye, ShieldCheck, Wallet, History, PenTool, FileText } from 'lucide-react';
+import { X, ExternalLink, Eye, CheckCircle2, ShieldCheck, Wallet, History, PenTool } from 'lucide-react';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
+import { useSnackbar } from 'notistack';
 import {
   useGetApprovalQuery, useGetGrnByIdQuery, useGetVoucherByIdQuery, useGetProformaInvoiceByIdQuery,
+  usePreviewSignedDocumentMutation, useSignDocumentMutation,
 } from '../../../store/api/procurementApi';
 import SignDocumentDialog from './SignDocumentDialog';
 import PdfViewerModal from '../common/PdfViewerModal';
+import PurchaseOrderApprovalDialog from '../purchase-orders/PurchaseOrderApprovalDialog';
 import { fmtDate, fmtTime } from './approvalMeta';
-import { isMdUser, fmtINR } from './mdApprovalMeta';
+import { isMdUser, fmtINR, isEngineRow, MD_PHASE_BY_KEY } from './mdApprovalMeta';
 import MdViewStatusChip from './MdViewStatusChip';
 import { expenseTypeOf, expenseTypeMeta } from '../vouchers/voucherMeta';
 import { PFMS, pfmsTableHeadSx } from '../pfmsTheme';
@@ -32,6 +35,9 @@ const Section = ({ title, children }) => (
 );
 
 const HISTORY_LABEL = { SIGNED: 'Approved & signed', SIGNATURE_REPLACED: 'Signature replaced', SIGNATURE_REMOVED: 'Signature removed' };
+// Audit: which signature / stamp the signed PDF carries.
+const SIGNATURE_LABEL = { DEFAULT: 'Default signature', DRAWN: 'Drawn signature', UPLOADED: 'Uploaded signature' };
+const STAMP_LABEL = { IMAGE: 'Company stamp', GENERATED: 'Generated stamp', NONE: 'No stamp' };
 
 /** GRN content: references + received lines. */
 const GrnContent = ({ id }) => {
@@ -155,7 +161,7 @@ const PiContent = ({ id, onOpenPdf }) => {
     <>
       <Grid container spacing={2}>
         <Grid item xs={6}><Field label="PO / Indent" value={[pi.poNumber, pi.indentNumber].filter(Boolean).join(' · ')} /></Grid>
-        <Grid item xs={6}><Field label="PI Raised By" value={[pi.createdBy?.name, fmtDate(pi.createdAt)].filter(Boolean).join(' · ')} /></Grid>
+        <Grid item xs={6}><Field label="PI Approved By" value={pi.approvedBy ? `${pi.approvedBy} · ${fmtDate(pi.approvedAt)}` : ''} /></Grid>
         <Grid item xs={4}><Field label="PI Total" value={fmtINR(pi.totalValue)} /></Grid>
         <Grid item xs={4}><Field label="Advance Paid" value={fmtINR(pi.paidAmount)} /></Grid>
         <Grid item xs={4}><Field label="Balance" value={fmtINR(pi.balanceAmount)} /></Grid>
@@ -185,9 +191,9 @@ const PiContent = ({ id, onOpenPdf }) => {
         </Box>
       )}
       {pi.piDocument?.fileUrl && (
-        <Button size="small" variant="outlined" startIcon={<FileText size={14} />} sx={{ mt: 1.5 }} data-testid="md-vendor-pi"
+        <Button size="small" variant="text" startIcon={<Eye size={14} />} sx={{ mt: 1 }}
           onClick={() => onOpenPdf({ url: pi.piDocument.fileUrl, title: `${pi.piNumber} — vendor PI document` })}>
-          View Vendor&apos;s PI Document
+          Vendor PI document
         </Button>
       )}
     </>
@@ -200,17 +206,95 @@ const PiContent = ({ id, onOpenPdf }) => {
  * Approve reuses the existing SignDocumentDialog → POST /approvals/:type/:id/sign,
  * which the server restricts to MD users.
  */
-const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) => {
+// What the drawer says about an approval that lives in its own record (not the MD sign-off engine).
+const RECORD_NOTE = {
+  PO: 'Purchase Order approval — decided by the PO approvers or the MD (a new-vendor PO by the MD or the purchase approver). Approve or reject it here or from Purchase Orders.',
+  RATE_CHANGE: 'Rate / unit change request — the PO cannot be approved until it is decided. Decide it on the Purchase Approval page.',
+  VENDOR_INVOICE: 'Vendor invoice approval — decided by the invoice approvers on the Vendor Invoices page. Shown here for visibility.',
+};
+const OPEN_LABEL = { PO: 'Open purchase order', RATE_CHANGE: 'Open Purchase Approval', VENDOR_INVOICE: 'Open vendor invoice' };
+
+/** PO / rate change / vendor invoice row: the record's own decision, no MD signature. */
+const RecordApprovalDrawerBody = ({ row, onClose }) => {
+  const navigate = useNavigate();
+  const [poOpen, setPoOpen] = useState(false);
+  const phase = MD_PHASE_BY_KEY[row.phase];
+  const pending = row.approvalStatus === 'PENDING';
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }} data-testid="md-approval-drawer" data-source={row.source}>
+      <Box sx={{ px: 2.5, py: 2, display: 'flex', alignItems: 'flex-start', gap: 1.5, borderBottom: `1px solid ${PFMS.line}` }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography sx={{ fontSize: '0.72rem', fontWeight: 700, color: PFMS.sub }}>{row.documentLabel} · {phase ? `${phase.code} ${phase.label}` : row.module}</Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 0.25 }}>
+            <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: PFMS.ink }}>{row.documentNumber || '—'}</Typography>
+            <MdViewStatusChip status={row.approvalStatus} />
+          </Box>
+        </Box>
+        <IconButton onClick={onClose} aria-label="Close"><X size={18} /></IconButton>
+      </Box>
+      <Box sx={{ flex: 1, overflowY: 'auto', px: 2.5, pb: 2.5 }}>
+        <Alert severity={pending ? 'warning' : 'info'} icon={<ShieldCheck size={18} />} sx={{ mt: 2 }}>{RECORD_NOTE[row.source]}</Alert>
+        <Section title="Summary">
+          <Grid container spacing={2}>
+            <Grid item xs={12} sm={6}><Field label="Vendor" value={row.vendorName} /></Grid>
+            <Grid item xs={6} sm={3}><Field label="Amount" value={fmtINR(row.amount)} /></Grid>
+            <Grid item xs={6} sm={3}><Field label="Document Date" value={fmtDate(row.documentDate)} /></Grid>
+            <Grid item xs={6}><Field label="Requested By" value={row.requestedByName} /></Grid>
+            <Grid item xs={6}><Field label="Requested On" value={`${fmtDate(row.requestedAt)} ${fmtTime(row.requestedAt)}`} /></Grid>
+            <Grid item xs={12}><Field label="Workflow Status" value={row.workflowLabel} /></Grid>
+            {row.source === 'RATE_CHANGE' && row.requestedRate != null && (
+              <Grid item xs={12}><Field label="Requested Rate" value={`${fmtINR(row.requestedRate)}${row.unit ? ` / ${row.unit}` : ''}`} /></Grid>
+            )}
+          </Grid>
+        </Section>
+        <Section title="Decision">
+          {pending ? (
+            <Typography sx={{ fontSize: '0.8rem', color: PFMS.sub }}>Awaiting a decision since {fmtDate(row.requestedAt)}.</Typography>
+          ) : (
+            <Grid container spacing={2}>
+              <Grid item xs={6}><Field label={row.approvalStatus === 'REJECTED' ? 'Rejected By' : 'Approved By'} value={row.decidedByName} /></Grid>
+              <Grid item xs={6}><Field label="On" value={row.decidedAt ? `${fmtDate(row.decidedAt)} ${fmtTime(row.decidedAt)}` : ''} /></Grid>
+              {row.decisionRemarks && <Grid item xs={12}><Field label="Remarks" value={row.decisionRemarks} /></Grid>}
+            </Grid>
+          )}
+        </Section>
+      </Box>
+      <Divider />
+      <Box sx={{ px: 2.5, py: 1.5, display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+        <Button size="small" variant="text" startIcon={<ExternalLink size={15} />} onClick={() => navigate(row.detailPath)} data-testid="md-open-record">
+          {OPEN_LABEL[row.source] || 'Open full document'}
+        </Button>
+        {row.source === 'PO' && pending && (
+          <Button size="small" variant="contained" color="success" startIcon={<CheckCircle2 size={15} />}
+            data-testid="md-po-decide" onClick={() => setPoOpen(true)}>
+            Approve / Reject
+          </Button>
+        )}
+      </Box>
+      {row.source === 'PO' && (
+        <PurchaseOrderApprovalDialog open={poOpen} po={{ _id: row.documentId }} onClose={() => setPoOpen(false)} />
+      )}
+    </Box>
+  );
+};
+
+const MdApprovalDetailDrawer = ({ row, onClose }) => {
+  if (row && !isEngineRow(row)) {
+    return (
+      <Drawer anchor="right" open onClose={onClose} PaperProps={{ sx: { width: { xs: '100%', sm: 580 }, bgcolor: PFMS.surface } }}>
+        <RecordApprovalDrawerBody row={row} onClose={onClose} />
+      </Drawer>
+    );
+  }
+  return <EngineApprovalDrawer row={row} onClose={onClose} />;
+};
+
+const EngineApprovalDrawer = ({ row, onClose }) => {
   const navigate = useNavigate();
   const isMd = useSelector((s) => isMdUser(s.auth.user));
   const [signOpen, setSignOpen] = useState(false);
   const [pdf, setPdf] = useState(null);
   const open = Boolean(row);
-  const isPi = row?.documentType === 'PROFORMA_INVOICE';
-  // The PI behind an advance-payment approval: who raised it, and for which PO
-  // (the same query PiContent makes — fetched once).
-  const { data: piRes } = useGetProformaInvoiceByIdQuery(row?.documentId, { skip: !open || !isPi });
-  const pi = isPi ? piRes?.data : null;
 
   const { data: apRes, isFetching: apLoading } = useGetApprovalQuery(
     { documentType: row?.documentType, documentId: row?.documentId },
@@ -220,22 +304,40 @@ const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) =>
   const signed = approval ? approval.status === 'APPROVED' : row?.engineStatus === 'APPROVED';
   const pending = !signed;
   const pdfUrl = signed ? (approval?.signedPdfUrl || row?.signedPdfUrl) : (approval?.unsignedPdfUrl || row?.unsignedPdfUrl);
-  const requestedAt = row?.requestedAt || approval?.createdAt;
-  const requestedBy = row?.requestedByName || pi?.createdBy?.name || '';
-  // Passing Voucher: the MD gets ONE "Review & Approve" — the PDF opens with an
-  // "Approve & Sign" button (no PDF yet → straight to signing). GRN / PI keep
-  // View PDF + Approve.
-  const reviewAndApprove = row?.documentType === 'VOUCHER' && pending && isMd;
-  const openReview = () => (pdfUrl
-    ? setPdf({ url: pdfUrl, title: `${row.documentNumber} — review, then approve`, sign: true })
-    : setSignOpen(true));
+  // Passing Voucher / GRN: the MD gets ONE "Review & Approve" — the document's
+  // current PDF with the MD's seal & saved signature as approving applies them
+  // (nothing saved), with "Approve" (applies them) and "Sign & Approve" (the sign
+  // dialog: draw / upload, stamp on or off). No preview → the stored PDF, then
+  // straight to signing. PI keeps View PDF + Approve.
+  const { enqueueSnackbar } = useSnackbar();
+  const [previewSigned] = usePreviewSignedDocumentMutation();
+  const [signDocument, { isLoading: approving }] = useSignDocumentMutation();
+  const reviewAndApprove = ['VOUCHER', 'GRN'].includes(row?.documentType) && pending && isMd;
+  useEffect(() => () => { if (pdf?.blob) URL.revokeObjectURL(pdf.url); }, [pdf]);
+  const openReview = async () => {
+    const title = `${row.documentNumber} — review, then approve`;
+    setPdf({ url: '', loading: true, title, sign: true });
+    try {
+      const blob = await previewSigned({ documentType: row.documentType, documentId: row.documentId, signatureType: 'DEFAULT', includeStamp: true }).unwrap();
+      setPdf({ url: URL.createObjectURL(blob), blob: true, title: `${row.documentNumber} — with your seal & signature (preview), then approve`, sign: true });
+    } catch {
+      if (pdfUrl) setPdf({ url: pdfUrl, title, sign: true });
+      else { setPdf(null); setSignOpen(true); }
+    }
+  };
+  // Approve from the review: the company seal + the MD's saved signature.
+  const approveWithDefault = async () => {
+    try {
+      await signDocument({ documentType: row.documentType, documentId: row.documentId, signatureType: 'DEFAULT', includeStamp: true }).unwrap();
+      enqueueSnackbar(`${row.documentNumber} approved — seal & signature applied`, { variant: 'success' });
+      setPdf(null);
+    } catch (err) {
+      enqueueSnackbar(err?.data?.message || 'Could not approve the document', { variant: 'error' });
+    }
+  };
 
   return (
-    // `nested`: opened from inside a dialog (Record Advance Payment) — sit at the
-    // dialogs' level so it shows on top of it, and its own PDF / sign dialogs
-    // (opened later) still show on top of the drawer.
     <Drawer anchor="right" open={open} onClose={onClose}
-      sx={nested ? { zIndex: (t) => t.zIndex.modal } : undefined}
       PaperProps={{ sx: { width: { xs: '100%', sm: 580 }, bgcolor: PFMS.surface } }}>
       {row && (
         <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }} data-testid="md-approval-drawer">
@@ -253,19 +355,6 @@ const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) =>
 
           {/* Body */}
           <Box sx={{ flex: 1, overflowY: 'auto', px: 2.5, pb: 2.5 }}>
-            {isPi && pending && (
-              <Box sx={{ mt: 2, p: 1.5, borderRadius: '10px', bgcolor: '#eff6ff', border: '1px solid #bfdbfe' }} data-testid="md-why">
-                <Typography sx={{ fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#1d4ed8', mb: 0.5 }}>
-                  Why this needs your approval
-                </Typography>
-                <Typography sx={{ fontSize: '0.88rem', color: PFMS.ink, lineHeight: 1.5 }}>
-                  Advance payment of <b>{fmtINR(row.amount)}</b> to <b>{row.vendorName || 'the vendor'}</b>
-                  {pi?.poNumber ? <> against PO <b>{pi.poNumber}</b></> : null}, as per the vendor&apos;s Proforma Invoice <b>{row.documentNumber}</b>
-                  {requestedBy ? <> — raised by <b>{requestedBy}</b></> : null}.
-                  The advance cannot be paid until you approve and sign.
-                </Typography>
-              </Box>
-            )}
             <Box sx={{ mt: 2 }}>
               {row.gatesPayment ? (
                 pending ? (
@@ -289,8 +378,8 @@ const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) =>
                 <Grid item xs={12} sm={6}><Field label="Vendor" value={row.vendorName} /></Grid>
                 <Grid item xs={6} sm={3}><Field label="Amount" value={fmtINR(row.amount)} /></Grid>
                 <Grid item xs={6} sm={3}><Field label="Document Date" value={fmtDate(row.documentDate)} /></Grid>
-                <Grid item xs={6} sm={6}><Field label="Requested By" value={requestedBy} /></Grid>
-                <Grid item xs={6} sm={6}><Field label="Requested On" value={requestedAt ? `${fmtDate(requestedAt)} ${fmtTime(requestedAt)}` : ''} /></Grid>
+                <Grid item xs={6} sm={6}><Field label="Requested By" value={row.requestedByName} /></Grid>
+                <Grid item xs={6} sm={6}><Field label="Requested On" value={`${fmtDate(row.requestedAt)} ${fmtTime(row.requestedAt)}`} /></Grid>
                 <Grid item xs={6} sm={6}><Field label="Workflow Status" value={row.workflowLabel} /></Grid>
                 <Grid item xs={6} sm={6}>
                   <Field label="Approved By" value={signed ? `${approval?.signedByName || row.signedByName || '—'} · ${fmtDate(approval?.signedAt || row.signedAt)}` : 'Awaiting MD'} />
@@ -315,13 +404,20 @@ const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) =>
                         <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>
                           {fmtDate(h.timestamp)} {fmtTime(h.timestamp)}{h.reason ? ` · ${h.reason}` : ''}
                         </Typography>
+                        {h.action !== 'SIGNATURE_REMOVED' && (h.signatureType || h.stampSource) && (
+                          <Typography sx={{ fontSize: '0.7rem', color: PFMS.sub }} data-testid="md-history-assets">
+                            {[SIGNATURE_LABEL[h.signatureType], STAMP_LABEL[h.stampSource]].filter(Boolean).join(' · ')}
+                            {h.signatureSha256 ? ` · sig #${h.signatureSha256.slice(0, 8)}` : ''}
+                            {h.stampSha256 ? ` · stamp #${h.stampSha256.slice(0, 8)}` : ''}
+                          </Typography>
+                        )}
                       </Box>
                     </Box>
                   ))}
                 </Box>
               ) : (
                 <Typography sx={{ fontSize: '0.8rem', color: PFMS.sub }}>
-                  Raised for MD approval on {fmtDate(requestedAt)}{requestedBy ? ` by ${requestedBy}` : ''}. No MD action yet.
+                  Raised for MD approval on {fmtDate(row.requestedAt)} by {row.requestedByName || '—'}. No MD action yet.
                 </Typography>
               ))}
             </Section>
@@ -330,7 +426,7 @@ const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) =>
           {/* Actions */}
           <Divider />
           <Box sx={{ px: 2.5, py: 1.5, display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <Button size="small" variant="text" startIcon={<ExternalLink size={15} />} onClick={() => { onClose?.(); navigate(row.detailPath); }}>
+            <Button size="small" variant="text" startIcon={<ExternalLink size={15} />} onClick={() => navigate(row.detailPath)}>
               Open full document
             </Button>
             {reviewAndApprove ? (
@@ -342,12 +438,12 @@ const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) =>
               <>
                 <Button size="small" variant="outlined" startIcon={<Eye size={15} />} disabled={!pdfUrl}
                   onClick={() => setPdf({ url: pdfUrl, title: `${row.documentNumber}${signed ? ' — signed' : ''}` })}>
-                  {signed ? 'View Signed PDF' : 'View Approval PDF'}
+                  {signed ? 'View Signed PDF' : 'View PDF'}
                 </Button>
                 {pending && isMd && (
-                  <Button size="small" variant="contained" color="success" startIcon={<PenTool size={15} />}
+                  <Button size="small" variant="contained" color="success" startIcon={<CheckCircle2 size={15} />}
                     data-testid="md-approve" onClick={() => setSignOpen(true)}>
-                    Approve &amp; Sign
+                    Approve
                   </Button>
                 )}
               </>
@@ -355,15 +451,20 @@ const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) =>
           </Box>
 
           <SignDocumentDialog open={signOpen} documentType={row.documentType} documentId={row.documentId}
-            documentTitle={row.documentNumber}
-            onClose={(done) => { setSignOpen(false); if (done) onApproved?.(); }} />
+            documentTitle={row.documentNumber} onClose={() => setSignOpen(false)} />
           <PdfViewerModal
-            open={Boolean(pdf)} url={pdf?.url} title={pdf?.title} onClose={() => setPdf(null)}
+            open={Boolean(pdf)} url={pdf?.url} title={pdf?.title} loading={Boolean(pdf?.loading)} onClose={() => setPdf(null)}
             action={pdf?.sign && pending && isMd ? (
-              <Button variant="contained" color="success" startIcon={<PenTool size={15} />} data-testid="md-preview-approve"
-                onClick={() => { setPdf(null); setSignOpen(true); }}>
-                Approve &amp; Sign
-              </Button>
+              <>
+                <Button variant="outlined" color="success" startIcon={approving ? <CircularProgress size={15} color="inherit" /> : <CheckCircle2 size={15} />}
+                  data-testid="md-preview-approve-default" disabled={approving || Boolean(pdf?.loading)} onClick={approveWithDefault}>
+                  Approve
+                </Button>
+                <Button variant="contained" color="success" startIcon={<PenTool size={15} />} data-testid="md-preview-approve"
+                  disabled={approving} onClick={() => { setPdf(null); setSignOpen(true); }}>
+                  Sign &amp; Approve
+                </Button>
+              </>
             ) : null}
           />
         </Box>

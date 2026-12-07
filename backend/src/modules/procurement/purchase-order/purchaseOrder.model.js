@@ -220,6 +220,16 @@ const vendorPurchaseOrderSchema = new Schema({
     decidedById: { type: Schema.Types.ObjectId, ref: 'User' },
     decidedAt:   { type: Date, default: null },
     remarks:     { type: String, trim: true, default: '' },
+    // Signature / stamp images applied by this approval (immutable versions —
+    // approvals/signatureAsset.model.js). The PDF of an approved PO prints these,
+    // never later defaults. Absent on POs approved before it existed.
+    signatory: {
+      recordedAt:       { type: Date },
+      signatureAssetId: { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion' },
+      signatureSha256:  { type: String, trim: true },
+      stampAssetId:     { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion' },
+      stampSha256:      { type: String, trim: true },
+    },
   },
 
   // ── Release information ──

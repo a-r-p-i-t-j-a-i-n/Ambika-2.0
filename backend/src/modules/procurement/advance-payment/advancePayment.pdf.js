@@ -89,7 +89,7 @@ export const buildAdvancePaymentPdfBuffer = (detail, company = {}) => new Promis
       doc.font('Helvetica').fontSize(8).fill(navy).text(p.remarks, PAGE.m, y, { width: W - 200 });
     }
 
-    signature(doc, company, mdApproval?.status === 'APPROVED' ? mdApproval : null, 'This is a computer generated advance payment advice.');
+    signature(doc, company, detail.mdSig || (mdApproval?.status === 'APPROVED' ? mdApproval : null), 'This is a computer generated advance payment advice.');
     doc.end();
   } catch (err) { reject(err); }
 });

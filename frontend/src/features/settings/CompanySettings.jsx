@@ -123,7 +123,9 @@ const AssetCard = ({ def, asset }) => {
         {!asset && (
           <Stack alignItems="center" spacing={0.5} data-testid={`pdf-asset-empty-${def.kind}`}>
             <ImageOff size={22} color={O2D.sub} />
-            <Typography sx={TYPE.caption}>Not uploaded — PO PDFs print without it</Typography>
+            <Typography sx={TYPE.caption}>
+              {def.kind === 'stamp' ? 'Not uploaded — PDFs use the built-in AGL stamp' : 'Not uploaded — PDFs print a "Digitally authorized" box'}
+            </Typography>
           </Stack>
         )}
       </Box>
@@ -157,7 +159,8 @@ const AssetCard = ({ def, asset }) => {
         <DialogTitle sx={{ fontWeight: 800, color: NAVY }}>Remove {def.title.toLowerCase()}?</DialogTitle>
         <DialogContent>
           <DialogContentText sx={TYPE.body}>
-            Purchase Order PDFs generated from now on will print without it. PDFs of POs already released are not changed.
+            Documents approved from now on use the built-in {def.kind === 'stamp' ? 'AGL stamp' : '"Digitally authorized" box'} instead.
+            Documents already approved or signed keep theirs.
           </DialogContentText>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
@@ -235,11 +238,11 @@ const CompanySettings = () => {
       />
 
       <Paper elevation={0} sx={{ ...panelSx, p: 2 }}>
-        <Typography sx={TYPE.sectionTitle}>Purchase Order signatory</Typography>
+        <Typography sx={TYPE.sectionTitle}>Authorised signature &amp; company stamp</Typography>
         <Typography sx={{ ...TYPE.body, mt: 0.5, mb: 2, maxWidth: 820 }}>
-          Printed in the Authorized Signatory section of every Purchase Order PDF (JSL and Other formats) — preview,
-          release and download. PNG or JPEG, up to 1 MB. A PO that has already been released keeps the PDF it was
-          sent with.
+          Printed in the Authorized Signatory section of a Purchase Order once it is approved (JSL and Other formats),
+          and the default the MD signs GRNs, Bill Passing Vouchers and PI advance sheets with. PNG or JPEG, up to 1 MB.
+          Documents already approved or signed keep the signature and stamp they were approved with.
         </Typography>
 
         {isLoading && <Box sx={{ py: 4, display: 'grid', placeItems: 'center' }}><CircularProgress size={26} /></Box>}

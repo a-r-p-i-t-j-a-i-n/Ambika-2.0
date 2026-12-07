@@ -67,6 +67,12 @@ router.route('/:id')
   .delete(requirePermission('procurement.deletePurchaseOrder'), validate(mongoIdParamSchema, 'params'), c.remove);
 
 router.post('/:id/pdf', validate(mongoIdParamSchema, 'params'), c.generatePdf);
+// Approver's review PDF (Step 1.4A): the saved PO with the signature + stamp it
+// gets on approval — signed only for someone who may decide it. No DB write.
+router.post('/:id/approval-preview-pdf',
+  attachUserPermissions,
+  validate(mongoIdParamSchema, 'params'),
+  c.approvalPreviewPdf);
 // Terms & Conditions only — nothing else on the PO changes (MD-only once approved).
 router.patch('/:id/terms', validate(mongoIdParamSchema, 'params'), validate(updatePoTermsSchema), c.updateTerms);
 // Draft → submitted for approval (poSubmission.js). Approval stays a separate step.

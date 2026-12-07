@@ -1,45 +1,62 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useSelector } from 'react-redux';
 import {
   Dialog, DialogTitle, DialogContent, DialogActions, Button, Box, Typography,
-  CircularProgress, Stepper, Step, StepLabel, Alert, ToggleButtonGroup, ToggleButton,
+  CircularProgress, Stepper, Step, StepLabel, Alert, ToggleButtonGroup, ToggleButton, Switch, FormControlLabel,
 } from '@mui/material';
-import { PenTool, CheckCircle2, X, Upload } from 'lucide-react';
+import { PenTool, CheckCircle2, X, Upload, BadgeCheck, Eye } from 'lucide-react';
 import { useSnackbar } from 'notistack';
-import { useSignDocumentMutation } from '../../../store/api/procurementApi';
+import {
+  useSignDocumentMutation, usePreviewSignedDocumentMutation, useGetSignatureProfileQuery,
+} from '../../../store/api/procurementApi';
 import SignaturePad from './SignaturePad';
 import SignatureUpload from './SignatureUpload';
+import PdfViewerModal from '../common/PdfViewerModal';
+import { SignatureBox, StampView, AuthorizationBlockPreview } from './SignatureStampPreview';
+import { useProtectedImage, defaultAssetPath } from './signatureAssets';
 import { PFMS } from '../pfmsTheme';
 
-const STEPS = ['Signature (draw or upload)', 'Confirm & Approve'];
-const METHODS = { DRAW: 'DRAW', UPLOAD: 'UPLOAD' };
+const STEPS = ['Signature & stamp', 'Preview & confirm'];
+const METHODS = { DEFAULT: 'DEFAULT', DRAW: 'DRAW', UPLOAD: 'UPLOAD' };
+const SIGNATURE_TYPE = { DEFAULT: 'DEFAULT', DRAW: 'DRAWN', UPLOAD: 'UPLOADED' };
 
 /**
  * Generic MD sign-off dialog — driven purely by (documentType, documentId),
- * with zero document-specific logic. Reused, unmodified, for GRN and Voucher
- * (and any future document type the approval engine is attached to).
+ * with zero document-specific logic. Reused for GRN, Bill Passing Voucher and
+ * the PI advance sheet (and any future document type the engine registers).
  *
- * Two signature capture methods share one Preview → Confirmation → Sign
- * workflow: SignaturePad (draw) and SignatureUpload (upload PNG/JPG/JPEG/
- * WEBP) both expose the same {isEmpty, clear, toDataUrl} ref contract and
- * both ultimately produce a plain PNG data URL, so everything past
- * `handleNext` — preview, confirmation copy, the sign API call — is
- * completely unaware of which method produced it. Only `signatureType` is
- * threaded through, for the backend's audit record.
+ * Signature: the DEFAULT one is preselected — the company's default signature
+ * image, or, when none is uploaded, the "Digitally authorized <name>" box. The
+ * MD can instead draw or upload a different signature for this one document
+ * (SignaturePad / SignatureUpload share the {isEmpty, clear, toDataUrl} ref
+ * contract and both produce a PNG data URL). Stamp: the company stamp is applied
+ * by default (the uploaded one, else the built-in AGL stamp) and can be switched
+ * off. Step 2 previews the block and can render the real PDF (nothing saved)
+ * before the MD signs. The server re-checks that the signer is the MD.
  */
 const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentTitle }) => {
   const { enqueueSnackbar } = useSnackbar();
+  const userName = useSelector((s) => s.auth.user?.name || '');
   const drawRef = useRef(null);
   const uploadRef = useRef(null);
-  const [method, setMethod] = useState(METHODS.DRAW);
+  const [method, setMethod] = useState(METHODS.DEFAULT);
+  const [includeStamp, setIncludeStamp] = useState(true);
   const [step, setStep] = useState(0);
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
+  const [pdfPreview, setPdfPreview] = useState(null);
   const [signDocument, { isLoading }] = useSignDocumentMutation();
+  const [previewPdf, { isLoading: previewing }] = usePreviewSignedDocumentMutation();
+  const { data: profileRes, isLoading: profileLoading } = useGetSignatureProfileQuery(undefined, { skip: !open });
+  const profile = profileRes?.data || {};
+  const defSig = useProtectedImage(open && profile.signature ? defaultAssetPath('signature') : '', profile.signature?.sha256);
+  const defStamp = useProtectedImage(open && profile.stamp ? defaultAssetPath('stamp') : '', profile.stamp?.sha256);
 
   const activeRef = method === METHODS.DRAW ? drawRef : uploadRef;
 
   useEffect(() => {
-    if (open) { setStep(0); setSignatureDataUrl(''); setMethod(METHODS.DRAW); }
+    if (open) { setStep(0); setSignatureDataUrl(''); setMethod(METHODS.DEFAULT); setIncludeStamp(true); }
   }, [open]);
+  useEffect(() => () => { if (pdfPreview?.url) URL.revokeObjectURL(pdfPreview.url); }, [pdfPreview]);
 
   const handleMethodChange = (_e, next) => {
     if (!next) return; // ToggleButtonGroup fires null when clicking the already-selected option
@@ -47,32 +64,58 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
   };
 
   const handleNext = () => {
-    if (activeRef.current?.isEmpty()) {
-      enqueueSnackbar(
-        method === METHODS.DRAW ? 'Please draw a signature first' : 'Please upload a signature image first',
-        { variant: 'warning' },
-      );
-      return;
-    }
-    setSignatureDataUrl(activeRef.current.toDataUrl());
+    if (method !== METHODS.DEFAULT) {
+      if (activeRef.current?.isEmpty()) {
+        enqueueSnackbar(
+          method === METHODS.DRAW ? 'Please draw a signature first' : 'Please upload a signature image first',
+          { variant: 'warning' },
+        );
+        return;
+      }
+      setSignatureDataUrl(activeRef.current.toDataUrl());
+    } else setSignatureDataUrl('');
     setStep(1);
+  };
+
+  const body = () => ({
+    documentType, documentId,
+    signatureType: SIGNATURE_TYPE[method],
+    ...(method === METHODS.DEFAULT ? {} : { signatureImageBase64: signatureDataUrl }),
+    includeStamp,
+  });
+
+  const handlePreviewPdf = async () => {
+    try {
+      const blob = await previewPdf(body()).unwrap();
+      setPdfPreview({ url: URL.createObjectURL(blob) });
+    } catch (err) {
+      enqueueSnackbar(err?.data?.message || 'Could not render the preview', { variant: 'error' });
+    }
   };
 
   const handleConfirmSign = async () => {
     try {
-      await signDocument({
-        documentType, documentId, signatureImageBase64: signatureDataUrl,
-        signatureType: method === METHODS.DRAW ? 'DRAWN' : 'UPLOADED',
-      }).unwrap();
-      enqueueSnackbar(`${documentTitle || 'Document'} approved & signed by the MD`, { variant: 'success' });
+      await signDocument(body()).unwrap();
+      enqueueSnackbar('Document signed — MD Approved', { variant: 'success' });
       onClose?.(true);
     } catch (err) {
       enqueueSnackbar(err?.data?.message || 'Failed to sign document', { variant: 'error' });
     }
   };
 
+  const signaturePreview = method === METHODS.DEFAULT
+    ? { imageUrl: defSig.url, loading: defSig.loading, name: userName, designation: profile.designation }
+    : { imageUrl: signatureDataUrl, name: userName, designation: profile.designation };
+  const stampPreview = {
+    none: !includeStamp,
+    imageUrl: defStamp.url,
+    loading: defStamp.loading,
+    generated: profile.generatedStamp,
+    idSuffix: 'sign',
+  };
+
   return (
-    <Dialog open={open} onClose={() => onClose?.(false)} maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={() => onClose?.(false)} maxWidth="sm" fullWidth data-testid="sign-document-dialog">
       <DialogTitle sx={{ fontWeight: 800 }}>
         Sign Document
         {documentTitle && <Typography component="span" sx={{ ml: 1, color: 'text.secondary', fontWeight: 600, fontSize: '0.85rem' }}>{documentTitle}</Typography>}
@@ -85,37 +128,66 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
         {step === 0 && (
           <Box>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              Draw your signature, or upload an image of it. It goes on the approval PDF and approves the document.
+              The signature and stamp are embedded permanently into the document's PDF once you sign.
             </Typography>
-            <ToggleButtonGroup value={method} exclusive onChange={handleMethodChange} size="small" sx={{ mb: 2 }} fullWidth>
-              <ToggleButton value={METHODS.DRAW}>
+            <ToggleButtonGroup value={method} exclusive onChange={handleMethodChange} size="small" sx={{ mb: 2, flexWrap: { xs: 'wrap', sm: 'nowrap' } }} fullWidth>
+              <ToggleButton value={METHODS.DEFAULT} data-testid="sign-method-default">
+                <BadgeCheck size={15} style={{ marginRight: 6 }} /> Default
+              </ToggleButton>
+              <ToggleButton value={METHODS.DRAW} data-testid="sign-method-draw">
                 <PenTool size={15} style={{ marginRight: 6 }} /> Draw Signature
               </ToggleButton>
-              <ToggleButton value={METHODS.UPLOAD}>
+              <ToggleButton value={METHODS.UPLOAD} data-testid="sign-method-upload">
                 <Upload size={15} style={{ marginRight: 6 }} /> Upload Signature
               </ToggleButton>
             </ToggleButtonGroup>
 
-            {method === METHODS.DRAW ? <SignaturePad ref={drawRef} /> : <SignatureUpload ref={uploadRef} />}
+            {method === METHODS.DEFAULT && (
+              <Box data-testid="sign-default-panel" sx={{ display: 'flex', flexDirection: 'column', gap: 1, alignItems: 'flex-start' }}>
+                {profileLoading ? <CircularProgress size={18} /> : (
+                  <SignatureBox {...signaturePreview} width={260} testId="sign-default-preview" />
+                )}
+                <Typography sx={{ fontSize: '0.75rem', color: PFMS.sub }}>
+                  {profile.signature
+                    ? 'Your default signature (Company Settings → Signature & Stamp).'
+                    : `No signature image is uploaded — the PDF prints "Digitally authorized ${userName}".`}
+                </Typography>
+              </Box>
+            )}
+            {method === METHODS.DRAW && <SignaturePad ref={drawRef} />}
+            {method === METHODS.UPLOAD && <SignatureUpload ref={uploadRef} />}
+
+            <Box sx={{ mt: 2.5, pt: 2, borderTop: `1px solid ${PFMS.line}`, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+              <StampView {...stampPreview} size={72} />
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <FormControlLabel
+                  control={<Switch checked={includeStamp} onChange={(e) => setIncludeStamp(e.target.checked)} inputProps={{ 'data-testid': 'sign-include-stamp' }} />}
+                  label={<Typography sx={{ fontSize: '0.85rem', fontWeight: 700 }}>Apply company stamp</Typography>}
+                />
+                <Typography sx={{ fontSize: '0.75rem', color: PFMS.sub }}>
+                  {profile.stamp ? 'The uploaded company stamp.' : 'No stamp image is uploaded — the built-in AGL stamp is used.'}
+                </Typography>
+              </Box>
+            </Box>
           </Box>
         )}
 
         {step === 1 && (
           <Box>
             <Alert severity="warning" sx={{ mb: 2 }}>
-              <Typography sx={{ fontWeight: 700, mb: 1 }}>Approve {documentTitle || 'this document'} with this signature?</Typography>
+              <Typography sx={{ fontWeight: 700, mb: 1 }}>Are you sure you want to sign this document?</Typography>
               <Typography sx={{ fontWeight: 700, fontSize: '0.8rem', mb: 0.5 }}>Once signed:</Typography>
               <Box component="ul" sx={{ mt: 0, mb: 0, pl: 2.5 }}>
                 <Typography component="li" variant="body2">This document will become officially approved.</Typography>
-                <Typography component="li" variant="body2">Your signature will be permanently embedded into the PDF.</Typography>
-                <Typography component="li" variant="body2">This action will be recorded in the audit trail.</Typography>
+                <Typography component="li" variant="body2">The signature and stamp below will be permanently embedded into the PDF.</Typography>
+                <Typography component="li" variant="body2">This action — and exactly which signature and stamp were used — is recorded in the audit trail.</Typography>
               </Box>
             </Alert>
-            {signatureDataUrl && (
-              <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: '10px', p: 1.5, display: 'inline-block', bgcolor: PFMS.surfaceAlt }}>
-                <img src={signatureDataUrl} alt="Your signature" style={{ height: 60, display: 'block' }} />
-              </Box>
-            )}
+            <AuthorizationBlockPreview companyName={profile.companyName} stamp={stampPreview} signature={signaturePreview} testId="sign-confirm-preview" />
+            <Button size="small" variant="outlined" sx={{ mt: 1.5 }} onClick={handlePreviewPdf} disabled={previewing}
+              startIcon={previewing ? <CircularProgress size={14} /> : <Eye size={15} />} data-testid="sign-preview-pdf">
+              Preview signed PDF
+            </Button>
           </Box>
         )}
       </DialogContent>
@@ -123,7 +195,7 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
         {step === 0 && (
           <>
             <Button startIcon={<X size={16} />} onClick={() => onClose?.(false)}>Cancel</Button>
-            <Button variant="contained" startIcon={<PenTool size={16} />} onClick={handleNext} data-testid="sign-continue">Continue</Button>
+            <Button variant="contained" startIcon={<PenTool size={16} />} onClick={handleNext}>Continue</Button>
           </>
         )}
         {step === 1 && (
@@ -132,12 +204,14 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
             <Button onClick={() => onClose?.(false)} disabled={isLoading}>Cancel</Button>
             <Button variant="contained" color="success"
               startIcon={isLoading ? <CircularProgress size={16} color="inherit" /> : <CheckCircle2 size={16} />}
-              onClick={handleConfirmSign} disabled={isLoading} data-testid="sign-approve">
-              Approve &amp; Sign
+              onClick={handleConfirmSign} disabled={isLoading}>
+              Sign Document
             </Button>
           </>
         )}
       </DialogActions>
+      <PdfViewerModal open={Boolean(pdfPreview)} url={pdfPreview?.url} title={`${documentTitle || 'Document'} — preview (not signed yet)`}
+        onClose={() => setPdfPreview(null)} />
     </Dialog>
   );
 };
