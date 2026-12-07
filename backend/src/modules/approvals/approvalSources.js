@@ -1,8 +1,7 @@
 import VendorPurchaseOrder from '../procurement/purchase-order/purchaseOrder.model.js';
-import VendorInvoice from '../procurement/vendor-invoice/vendorInvoice.model.js';
 import RateChangeRequest from '../procurement/rate-change/rateChange.model.js';
 import {
-  PHASE_BY_KEY, classifyPo, classifyInvoice, classifyRateChange, RATE_CHANGE_LABEL,
+  PHASE_BY_KEY, classifyPo, classifyRateChange, RATE_CHANGE_LABEL,
 } from './approvalPhases.js';
 
 /**
@@ -55,40 +54,6 @@ const poRows = async () => {
   return rows;
 };
 
-const invoiceRows = async () => {
-  const invs = await VendorInvoice.find({ isDeleted: { $ne: true } })
-    .select('invoiceNumber invoiceDate vendorName poNumber invoiceAmount netPayableAmount invoiceStatus approvedBy approvedAt approvalRemarks rejectedBy rejectedAt rejectionRemarks createdAt createdBy')
-    .populate('createdBy', 'name')
-    .lean();
-  const rows = [];
-  for (const inv of invs) {
-    const c = classifyInvoice(inv);
-    if (!c) continue;
-    const rejected = inv.invoiceStatus === 'REJECTED';
-    const approved = !rejected && c.approvalStatus !== 'PENDING';
-    rows.push({
-      _id: `VENDOR_INVOICE:${inv._id}`,
-      source: 'VENDOR_INVOICE',
-      ...phaseFields('VENDOR_INVOICE'),
-      documentType: null,
-      documentId: inv._id,
-      documentNumber: inv.invoiceNumber || '',
-      documentLabel: inv.poNumber ? `Vendor Invoice · ${inv.poNumber}` : 'Vendor Invoice',
-      vendorName: inv.vendorName || '',
-      amount: Number(inv.invoiceAmount) || 0,
-      documentDate: inv.invoiceDate || null,
-      ...c,
-      requestedAt: inv.createdAt,
-      requestedByName: inv.createdBy?.name || '',
-      decidedByName: rejected ? inv.rejectedBy || '' : approved ? inv.approvedBy || '' : '',
-      decidedAt: rejected ? inv.rejectedAt || null : approved ? inv.approvedAt || null : null,
-      decisionRemarks: rejected ? inv.rejectionRemarks || '' : approved ? inv.approvalRemarks || '' : '',
-      detailPath: `/procurement/vendor-invoices/${inv._id}`,
-    });
-  }
-  return rows;
-};
-
 const rateChangeRows = async () => {
   const rcs = await RateChangeRequest.find({ status: { $in: ['PENDING', 'APPROVED', 'REJECTED'] } })
     .select('requestNumber status changeType vendorName itemName skuCode unit requestedRate quantity poRef requestedByName requestedAt decidedByName decidedAt decisionRemarks rejectionReason createdAt existingVendorRate originalPoRate existingVendorUnit requestedUnit')
@@ -132,6 +97,7 @@ const rateChangeRows = async () => {
 };
 
 export const loadNonEngineApprovalRows = async () => {
-  const [po, inv, rc] = await Promise.all([poRows(), invoiceRows(), rateChangeRows()]);
-  return [...po, ...rc, ...inv];
+  // Vendor invoices (1.10) are not an MD approval — the MD approves their voucher in 1.11.
+  const [po, rc] = await Promise.all([poRows(), rateChangeRows()]);
+  return [...po, ...rc];
 };

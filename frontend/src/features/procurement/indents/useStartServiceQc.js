@@ -22,7 +22,7 @@ export const useStartServiceQc = () => {
       const res = await createQc({ indentId: indent._id }).unwrap();
       enqueueSnackbar('Service QC started', { variant: 'success' });
       const id = res?.data?._id;
-      navigate(id ? `/procurement/incoming-qc/${id}` : '/purchase-fms/grn?view=qc');
+      navigate(id ? `/procurement/incoming-qc/${id}` : '/purchase-fms/incoming-qc?view=records');
     } catch (err) {
       enqueueSnackbar(err?.data?.message || 'Failed to start service QC', { variant: 'error' });
     }

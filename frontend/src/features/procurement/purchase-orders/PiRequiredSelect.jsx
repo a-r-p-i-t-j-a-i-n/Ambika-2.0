@@ -13,7 +13,7 @@ import { poDisplayNumber } from './poMeta';
 const CLOSED = ['CANCELLED', 'CLOSED', 'FULLY_RECEIVED'];
 const FLOW = {
   no: 'After release: Follow-up (1.05) → GRN → QC',
-  yes: 'After release: PI (1.06) → Advance Payment (1.07) → Follow-up (1.05) → GRN → QC',
+  yes: 'After release: PI (1.06) → Advance Payment (1.07, any amount) → Follow-up (1.05) → GRN → QC',
 };
 
 const PiRequiredSelect = ({ po, width = 92 }) => {

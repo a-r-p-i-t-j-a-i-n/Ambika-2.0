@@ -303,7 +303,9 @@ export const procurementApi = baseApi.injectEndpoints({
     }),
     updateProformaInvoice: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/proforma-invoices/${id}`, method: 'PATCH', body }),
-      invalidatesTags: (_r, _e, { id }) => ['ProformaInvoice', 'ProformaInvoiceStats', { type: 'ProformaInvoice', id }],
+      // Saved with its document the PI goes to Advance Payment and the PO's PI
+      // status follows (backend piAdvanceRule.js) — refresh the PO too.
+      invalidatesTags: (_r, _e, { id }) => ['ProformaInvoice', 'ProformaInvoiceStats', 'PurchaseOrder', { type: 'ProformaInvoice', id }],
     }),
     deleteProformaInvoice: builder.mutation({
       query: deleteRequest('/procurement/proforma-invoices'),

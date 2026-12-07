@@ -50,6 +50,7 @@ export const PO_PI_STATUS = {
 // Advance payment lifecycle (independent of PI presence).
 export const PO_ADVANCE_PAYMENT_STATUS = {
   NOT_STARTED:  'NOT_STARTED',
+  PART_PAID:    'PART_PAID',    // some advance paid, balance still due — the follow-up may start (poPiRequired.js)
   COMPLETED:    'COMPLETED',
   NOT_REQUIRED: 'NOT_REQUIRED', // set when PI is marked Not Required
 };

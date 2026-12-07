@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Drawer, Box, Typography, IconButton, Button, Divider, Alert, CircularProgress, Grid,
   Table, TableHead, TableBody, TableRow, TableCell,
@@ -6,8 +6,10 @@ import {
 import { X, ExternalLink, Eye, CheckCircle2, ShieldCheck, Wallet, History, PenTool } from 'lucide-react';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
+import { useSnackbar } from 'notistack';
 import {
   useGetApprovalQuery, useGetGrnByIdQuery, useGetVoucherByIdQuery, useGetProformaInvoiceByIdQuery,
+  usePreviewSignedDocumentMutation, useSignDocumentMutation,
 } from '../../../store/api/procurementApi';
 import SignDocumentDialog from './SignDocumentDialog';
 import PdfViewerModal from '../common/PdfViewerModal';
@@ -302,13 +304,37 @@ const EngineApprovalDrawer = ({ row, onClose }) => {
   const signed = approval ? approval.status === 'APPROVED' : row?.engineStatus === 'APPROVED';
   const pending = !signed;
   const pdfUrl = signed ? (approval?.signedPdfUrl || row?.signedPdfUrl) : (approval?.unsignedPdfUrl || row?.unsignedPdfUrl);
-  // Passing Voucher: the MD gets ONE "Review & Approve" — the PDF opens with an
-  // "Approve & Sign" button (no PDF yet → straight to signing). GRN / PI keep
-  // View PDF + Approve.
-  const reviewAndApprove = row?.documentType === 'VOUCHER' && pending && isMd;
-  const openReview = () => (pdfUrl
-    ? setPdf({ url: pdfUrl, title: `${row.documentNumber} — review, then approve`, sign: true })
-    : setSignOpen(true));
+  // Passing Voucher / GRN: the MD gets ONE "Review & Approve" — the document's
+  // current PDF with the MD's seal & saved signature as approving applies them
+  // (nothing saved), with "Approve" (applies them) and "Sign & Approve" (the sign
+  // dialog: draw / upload, stamp on or off). No preview → the stored PDF, then
+  // straight to signing. PI keeps View PDF + Approve.
+  const { enqueueSnackbar } = useSnackbar();
+  const [previewSigned] = usePreviewSignedDocumentMutation();
+  const [signDocument, { isLoading: approving }] = useSignDocumentMutation();
+  const reviewAndApprove = ['VOUCHER', 'GRN'].includes(row?.documentType) && pending && isMd;
+  useEffect(() => () => { if (pdf?.blob) URL.revokeObjectURL(pdf.url); }, [pdf]);
+  const openReview = async () => {
+    const title = `${row.documentNumber} — review, then approve`;
+    setPdf({ url: '', loading: true, title, sign: true });
+    try {
+      const blob = await previewSigned({ documentType: row.documentType, documentId: row.documentId, signatureType: 'DEFAULT', includeStamp: true }).unwrap();
+      setPdf({ url: URL.createObjectURL(blob), blob: true, title: `${row.documentNumber} — with your seal & signature (preview), then approve`, sign: true });
+    } catch {
+      if (pdfUrl) setPdf({ url: pdfUrl, title, sign: true });
+      else { setPdf(null); setSignOpen(true); }
+    }
+  };
+  // Approve from the review: the company seal + the MD's saved signature.
+  const approveWithDefault = async () => {
+    try {
+      await signDocument({ documentType: row.documentType, documentId: row.documentId, signatureType: 'DEFAULT', includeStamp: true }).unwrap();
+      enqueueSnackbar(`${row.documentNumber} approved — seal & signature applied`, { variant: 'success' });
+      setPdf(null);
+    } catch (err) {
+      enqueueSnackbar(err?.data?.message || 'Could not approve the document', { variant: 'error' });
+    }
+  };
 
   return (
     <Drawer anchor="right" open={open} onClose={onClose}
@@ -427,12 +453,18 @@ const EngineApprovalDrawer = ({ row, onClose }) => {
           <SignDocumentDialog open={signOpen} documentType={row.documentType} documentId={row.documentId}
             documentTitle={row.documentNumber} onClose={() => setSignOpen(false)} />
           <PdfViewerModal
-            open={Boolean(pdf)} url={pdf?.url} title={pdf?.title} onClose={() => setPdf(null)}
+            open={Boolean(pdf)} url={pdf?.url} title={pdf?.title} loading={Boolean(pdf?.loading)} onClose={() => setPdf(null)}
             action={pdf?.sign && pending && isMd ? (
-              <Button variant="contained" color="success" startIcon={<PenTool size={15} />} data-testid="md-preview-approve"
-                onClick={() => { setPdf(null); setSignOpen(true); }}>
-                Approve &amp; Sign
-              </Button>
+              <>
+                <Button variant="outlined" color="success" startIcon={approving ? <CircularProgress size={15} color="inherit" /> : <CheckCircle2 size={15} />}
+                  data-testid="md-preview-approve-default" disabled={approving || Boolean(pdf?.loading)} onClick={approveWithDefault}>
+                  Approve
+                </Button>
+                <Button variant="contained" color="success" startIcon={<PenTool size={15} />} data-testid="md-preview-approve"
+                  disabled={approving} onClick={() => { setPdf(null); setSignOpen(true); }}>
+                  Sign &amp; Approve
+                </Button>
+              </>
             ) : null}
           />
         </Box>

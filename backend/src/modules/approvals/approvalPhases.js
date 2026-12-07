@@ -10,8 +10,10 @@
  *   RATE_CHANGE      1.4    RateChangeRequest             MD or purchase approver (+ rate-change approvers)
  *   ADVANCE_PAYMENT  1.7    DocumentApproval PROFORMA_INVOICE   MD sign-off — gates the advance payment
  *   GRN              1.8    DocumentApproval GRN          MD sign-off — recorded only, never blocks QC
- *   VENDOR_INVOICE   1.10   VendorInvoice                 invoice approvers
  *   BILL_PASSING     1.11   DocumentApproval VOUCHER      MD sign-off — gates the Final Payment (1.13)
+ *
+ * Vendor invoices (1.10) are not an approval here: saving one in 1.10 prepares
+ * its voucher, and the MD reviews, signs & approves that voucher in 1.11.
  *
  * Final Payment (1.13) has no approval of its own: its only approval is the
  * Bill Passing Voucher's MD sign-off, so it is not a separate phase.
@@ -31,7 +33,6 @@ export const APPROVAL_PHASES = [
   { key: 'RATE_CHANGE',     label: 'Rate / Unit Change',      code: '1.4',  source: 'RATE_CHANGE',    gatesPayment: false },
   { key: 'ADVANCE_PAYMENT', label: 'Advance Payments',        code: '1.7',  source: 'ENGINE', documentType: 'PROFORMA_INVOICE', gatesPayment: true },
   { key: 'GRN',             label: 'GRN & QC',                code: '1.8',  source: 'ENGINE', documentType: 'GRN',              gatesPayment: false },
-  { key: 'VENDOR_INVOICE',  label: 'Vendor Invoice Approval', code: '1.10', source: 'VENDOR_INVOICE', gatesPayment: false },
   { key: 'BILL_PASSING',    label: 'Bill Passing / Voucher',  code: '1.11', source: 'ENGINE', documentType: 'VOUCHER',          gatesPayment: true },
 ];
 

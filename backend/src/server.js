@@ -12,6 +12,8 @@ import { startFmsDoerSyncJob } from './jobs/fms-doer.sync.job.js';
 import { startO2dDelegationSync } from './modules/o2d-fms/o2d-delegation.js';
 import { verifyInvoiceNumberIndex } from './modules/procurement/vendor-invoice/invoiceNumberIndexGuard.js';
 import { ensureNewVendorRuleStart } from './modules/procurement/approvers/newVendorRule.js';
+import { sendWaitingPisToAdvance } from './modules/procurement/proforma-invoice/proformaInvoice.service.js';
+import { markPaidAdvancesOnPos } from './modules/procurement/advance-payment/advancePayment.service.js';
 
 const startServer = async () => {
   // Connect to MongoDB
@@ -31,6 +33,19 @@ const startServer = async () => {
   // /api/health/invoice-numbering, and blocks only invoice creates and number
   // changes (503) — the rest of the ERP keeps running.
   await verifyInvoiceNumberIndex();
+
+  // No PI approval any more: a PI saved with its document before that change
+  // and still waiting at Step 1.6 goes on to Advance Payment, as saving it
+  // now would. Touches only those PIs; never throws.
+  if (process.env.PI_ADVANCE_CATCHUP !== 'off') {
+    await sendWaitingPisToAdvance();
+  }
+  // Any advance paid lets a PI-required PO go on to its Follow-up (Step 1.05):
+  // a PO whose advance was (part) paid before the PO tracked it is marked so.
+  // Sets only that PO field, only on those POs; never throws.
+  if (process.env.PO_ADVANCE_CATCHUP !== 'off') {
+    await markPaidAdvancesOnPos();
+  }
 
   const server = http.createServer(app);
   

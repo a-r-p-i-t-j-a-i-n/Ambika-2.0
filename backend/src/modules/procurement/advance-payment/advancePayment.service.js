@@ -1,6 +1,7 @@
 import AdvancePayment, { PAYMENT_STATUS } from './advancePayment.model.js';
 import ProformaInvoice, { PI_STATUS } from '../proforma-invoice/proformaInvoice.model.js';
-import VendorPurchaseOrder, { PO_PI_STATUS } from '../purchase-order/purchaseOrder.model.js';
+import VendorPurchaseOrder, { PO_PI_STATUS, PO_ADVANCE_PAYMENT_STATUS } from '../purchase-order/purchaseOrder.model.js';
+import { poAdvanceStatusFor } from '../purchase-order/poPiRequired.js';
 import { ApiFeatures } from '../../../utils/apiFeatures.js';
 import { AppError } from '../../../utils/apiResponse.js';
 import { generateAdvancePaymentNumber } from '../../../utils/docNumberGenerator.js';
@@ -52,6 +53,22 @@ export const findPayablePis = async (extraPiMatch = {}) => {
 };
 
 /** Keep the PO's PI mirror in sync (non-fatal). */
+/**
+ * Keep the PO's advancePaymentStatus in step with its PI's advance (non-fatal):
+ * any amount paid lets the PO's Follow-up start (poPiRequired.js). A PO whose
+ * PI was marked Not Required keeps that.
+ */
+const syncPoAdvanceStatus = async (pi, opts) => {
+  if (!pi?.poId) return;
+  try {
+    await VendorPurchaseOrder.updateOne(
+      { _id: pi.poId, advancePaymentStatus: { $ne: PO_ADVANCE_PAYMENT_STATUS.NOT_REQUIRED } },
+      { $set: { advancePaymentStatus: poAdvanceStatusFor(pi) } },
+      opts,
+    );
+  } catch (err) { logger.error(`[advance] PO advance status sync failed for ${pi.poId}: ${err.message}`); }
+};
+
 const setPoPiStatus = async (poId, patch) => {
   try { await VendorPurchaseOrder.updateOne({ _id: poId }, { $set: patch }); }
   catch (err) { logger.error(`[advance-payment] PO sync failed for ${poId}: ${err.message}`); }
@@ -184,6 +201,8 @@ export const advancePaymentService = {
       if (closesPayment && pi.poId) {
         await setPoPiStatus(pi.poId, { piStatus: PO_PI_STATUS.PAYMENT_COMPLETED });
       }
+      // Any amount paid → the PO goes on to its Follow-up (Step 1.05).
+      await syncPoAdvanceStatus(pi);
     } else {
       pi.activityTimeline.push({
         action: 'PAYMENT_CANCELLED_ENTRY',
@@ -295,6 +314,7 @@ export const advancePaymentService = {
         if (wasClosed && pi.poId) {
           await setPoPiStatus(pi.poId, { piStatus: PO_PI_STATUS.READY_FOR_ADVANCE_PAYMENT });
         }
+        await syncPoAdvanceStatus(pi);
       }
     }
 
@@ -554,4 +574,41 @@ registerRestoreHook('procurement.advance.repost', async ({ paymentId }, { sessio
     // Same PO mirror as recording the payment.
     await VendorPurchaseOrder.updateOne({ _id: pi.poId }, { $set: { piStatus: PO_PI_STATUS.PAYMENT_COMPLETED } }, opts);
   }
+  if (pi.poId) {
+    await VendorPurchaseOrder.updateOne(
+      { _id: pi.poId, advancePaymentStatus: { $ne: PO_ADVANCE_PAYMENT_STATUS.NOT_REQUIRED } },
+      { $set: { advancePaymentStatus: poAdvanceStatusFor(pi) } },
+      opts,
+    );
+  }
 });
+
+/**
+ * Startup catch-up (server.js): a PO whose PI already had an advance paid
+ * before the PO tracked it (advancePaymentStatus still NOT_STARTED) gets
+ * PART_PAID / COMPLETED, so its Follow-up can start. Only that one field, only
+ * on those POs; nothing is deleted. Idempotent and never throws.
+ */
+export const markPaidAdvancesOnPos = async () => {
+  let marked = 0;
+  try {
+    const pis = await ProformaInvoice.find({
+      isDeleted: { $ne: true }, paidAmount: { $gt: 0 },
+      piStatus: { $in: [PI_STATUS.READY_FOR_ADVANCE_PAYMENT, PI_STATUS.PAYMENT_COMPLETED] },
+    }).select('poId piNumber paidAmount piStatus').lean();
+    for (const pi of pis) {
+      if (!pi.poId) continue;
+      const res = await VendorPurchaseOrder.updateOne(
+        { _id: pi.poId, isDeleted: { $ne: true }, advancePaymentStatus: PO_ADVANCE_PAYMENT_STATUS.NOT_STARTED },
+        { $set: { advancePaymentStatus: poAdvanceStatusFor(pi) } },
+      );
+      if (res.modifiedCount) {
+        marked += 1;
+        logger.info(`[advance] ${pi.piNumber}: advance already paid — its PO goes on to Follow-up`);
+      }
+    }
+  } catch (err) {
+    logger.error(`[advance] catch-up: could not mark paid advances on POs: ${err.message}`);
+  }
+  return marked;
+};

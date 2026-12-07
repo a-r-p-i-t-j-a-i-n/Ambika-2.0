@@ -10,7 +10,7 @@ import {
 import { summarizeApprovalRows, scopeApprovalRows } from '../approval.policy.js';
 
 test('phases are the Purchase FMS approval steps, in step order, each engine type mapped once', () => {
-  assert.deepEqual(APPROVAL_PHASES.map((p) => p.key), ['PO_APPROVAL', 'RATE_CHANGE', 'ADVANCE_PAYMENT', 'GRN', 'VENDOR_INVOICE', 'BILL_PASSING']);
+  assert.deepEqual(APPROVAL_PHASES.map((p) => p.key), ['PO_APPROVAL', 'RATE_CHANGE', 'ADVANCE_PAYMENT', 'GRN', 'BILL_PASSING']);
   assert.deepEqual(ENGINE_PHASE_BY_TYPE, { PROFORMA_INVOICE: 'ADVANCE_PAYMENT', GRN: 'GRN', VOUCHER: 'BILL_PASSING' });
   assert.deepEqual(APPROVAL_PHASES.filter((p) => p.gatesPayment).map((p) => p.key), ['ADVANCE_PAYMENT', 'BILL_PASSING']);
 });
@@ -54,12 +54,11 @@ const rows = [
   { documentType: 'GRN', source: 'ENGINE', phase: 'GRN', approvalStatus: 'PENDING', vendorName: 'Avani', documentNumber: 'GRN-1', requestedAt: '2026-12-02' },
   { documentType: 'VOUCHER', source: 'ENGINE', phase: 'BILL_PASSING', approvalStatus: 'PENDING', gatesPayment: true, vendorName: 'Beta', documentNumber: 'PV-1', requestedAt: '2026-12-03' },
   { documentType: 'VOUCHER', source: 'ENGINE', phase: 'BILL_PASSING', approvalStatus: 'COMPLETED', gatesPayment: true, vendorName: 'Avani', documentNumber: 'PV-0', requestedAt: '2026-11-03' },
-  { phase: 'VENDOR_INVOICE', source: 'VENDOR_INVOICE', approvalStatus: 'APPROVED', vendorName: 'Beta', documentNumber: 'INV-1', requestedAt: '2026-12-03' },
 ];
 
 test('per-phase counts: every phase present, each row counted once, totals add up to the overall summary', () => {
   const phases = summarizeByPhase(rows);
-  assert.equal(phases.length, 6);
+  assert.equal(phases.length, 5);
   const by = Object.fromEntries(phases.map((p) => [p.key, p]));
   assert.deepEqual(
     [by.PO_APPROVAL.total, by.PO_APPROVAL.pending, by.PO_APPROVAL.rejected],

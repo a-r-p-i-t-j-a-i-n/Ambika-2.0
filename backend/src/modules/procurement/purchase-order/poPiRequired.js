@@ -6,32 +6,45 @@
  *   Yes            Release → 1.06 PI → 1.07 Advance Payment → 1.05 Follow-up
  *                  → 1.08 GRN → 1.09 QC …
  *
- * With Yes the Follow-up waits until the advance is settled (the PO's piStatus
- * PAYMENT_COMPLETED, set by the Advance Payment module), or the PI was marked
- * Not Required after all.
+ * With Yes the Follow-up waits until an advance has been paid — ANY amount: a
+ * part payment is enough (the PO's advancePaymentStatus PART_PAID / COMPLETED,
+ * kept by the Advance Payment module), or the PI was marked Not Required after
+ * all. The rest of the advance can still be paid while the follow-up runs.
  */
 
 /** PI statuses that end the PI → Advance stage of a PI-required PO. */
 export const PI_STAGE_DONE = ['PAYMENT_COMPLETED', 'PI_NOT_REQUIRED'];
+
+/** PO advancePaymentStatus values that let the Follow-up start (some advance paid, or none needed). */
+export const ADVANCE_PAID = ['PART_PAID', 'COMPLETED', 'NOT_REQUIRED'];
+
+/**
+ * The PO's advancePaymentStatus for its PI as it now stands: nothing paid →
+ * NOT_STARTED, some paid → PART_PAID, settled (paid up or closed short) → COMPLETED.
+ */
+export const poAdvanceStatusFor = (pi) => {
+  if (!(Number(pi?.paidAmount) > 0)) return 'NOT_STARTED';
+  return pi?.piStatus === 'PAYMENT_COMPLETED' ? 'COMPLETED' : 'PART_PAID';
+};
 
 /** Mongo filter part: POs whose Follow-up may start (PI not required, or its advance settled). */
 export const FOLLOW_UP_UNBLOCKED = {
   $or: [
     { piRequired: { $ne: true } },
     { piStatus: { $in: PI_STAGE_DONE } },
-    { advancePaymentStatus: { $in: ['COMPLETED', 'NOT_REQUIRED'] } },
+    { advancePaymentStatus: { $in: ADVANCE_PAID } },
   ],
 };
 
 /** Whether a PO's Follow-up may start now. */
 export const followUpUnblocked = (po) => po?.piRequired !== true
   || PI_STAGE_DONE.includes(po?.piStatus)
-  || ['COMPLETED', 'NOT_REQUIRED'].includes(po?.advancePaymentStatus);
+  || ADVANCE_PAID.includes(po?.advancePaymentStatus);
 
 /** Why the Follow-up cannot start yet ('' = it can). */
 export const followUpBlockReason = (po) => (followUpUnblocked(po)
   ? ''
-  : `${po?.poNumber || 'This PO'} needs a PI first — its follow-up starts once the PI is received and the advance payment is made (Steps 1.06 → 1.07)`);
+  : `${po?.poNumber || 'This PO'} needs a PI first — its follow-up starts once the PI is received and an advance payment (any amount) is recorded (Steps 1.06 → 1.07)`);
 
 const CLOSED_PO = ['CANCELLED', 'CLOSED', 'FULLY_RECEIVED'];
 // A PI that exists (any status but "none yet" / explicitly not required).

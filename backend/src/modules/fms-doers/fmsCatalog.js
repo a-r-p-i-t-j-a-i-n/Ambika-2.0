@@ -167,7 +167,8 @@ const PURCHASE_STEPS = [
     key: 'MATERIAL_FOLLOWUP', code: '1.5', label: 'Material Follow-up',
     description: 'Released PO — follow up until material is ready for GRN.',
     permissions: [],
-    // A PI-required PO starts its follow-up only after the PI and its advance (poPiRequired.js).
+    // A PI-required PO starts its follow-up once its PI has an advance paid —
+    // any amount; the balance can still be paid meanwhile (poPiRequired.js).
     sources: [byFilter('PO', {
       poStatus: 'RELEASED_TO_VENDOR',
       followUpStatus: { $in: ['NOT_STARTED', 'PENDING', 'IN_PROGRESS'] },
@@ -176,7 +177,10 @@ const PURCHASE_STEPS = [
   },
   {
     key: 'PROFORMA_INVOICE', code: '1.6', label: 'PI (Proforma Invoice)',
-    description: 'A received PI awaiting approval — and a released PO marked "PI Required: Yes" with no PI yet.',
+    // No PI approval: a PI saved with its document goes straight to Advance
+    // Payment (proforma-invoice/piAdvanceRule.js). What still waits here is a
+    // draft without its document (or an older PI saved before that change).
+    description: 'A PI still without its document — and a released PO marked "PI Required: Yes" with no PI yet.',
     permissions: [],
     sources: [
       byFilter('PI', { piStatus: { $in: ['DRAFT', 'RECEIVED'] } }),

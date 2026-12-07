@@ -448,12 +448,13 @@ const PAGE_TITLES = {
   '/purchase-fms/material-follow-ups': 'Purchase FMS — Follow-ups',
   '/purchase-fms/pi-forms':            'Purchase FMS — PI Forms',
   '/purchase-fms/advance-payments':    'Purchase FMS — Advance Payments',
-  '/purchase-fms/grn':                 'Purchase FMS — GRN & QC',
-  '/purchase-fms/invoices-payments':   'Purchase FMS — Vendor Invoices & Payments',
+  '/purchase-fms/grn':                 'Purchase FMS — GRN',
+  '/purchase-fms/incoming-qc':         'Purchase FMS — Incoming QC',
+  '/purchase-fms/invoices-payments':   'Purchase FMS — Vendor Invoices',
   // Old step slugs — kept so a title still resolves for the instant before
   // PurchaseFmsHub's redirect to invoices-payments takes effect.
-  '/purchase-fms/vendor-invoices':     'Purchase FMS — Vendor Invoices & Payments',
-  '/purchase-fms/payment-vouchers':    'Purchase FMS — Vendor Invoices & Payments',
+  '/purchase-fms/vendor-invoices':     'Purchase FMS — Vendor Invoices',
+  '/purchase-fms/payment-vouchers':    'Purchase FMS — Passing Voucher',
   '/purchase-fms/tally-entries':       'Purchase FMS — Tally Entries',
   '/purchase-fms/final-payments':      'Purchase FMS — Final Payments',
   '/purchase-fms/rate-change-approvals': 'Purchase Approval',

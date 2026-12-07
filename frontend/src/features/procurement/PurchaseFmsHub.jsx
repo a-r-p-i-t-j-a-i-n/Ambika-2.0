@@ -19,6 +19,7 @@ import {
   ChevronDown,
   PhoneCall,
   Wallet,
+  PenTool,
   ReceiptText,
   FileSpreadsheet,
   FileText,
@@ -34,13 +35,16 @@ import {
   useGetProformaInvoiceStatsQuery,
   useGetAdvancePaymentStatsQuery,
   useGetGrnStatsQuery,
+  useGetIncomingQcStatsQuery,
   useGetVendorInvoiceStatsQuery,
   useGetTallyEntryStatsQuery,
   useGetFinalPaymentStatsQuery,
   useGetFollowUpStatsQuery,
   useGetStepQueueQuery,
   useGetFinalPaymentsQuery,
+  useGetVoucherStatsQuery,
 } from "../../store/api/procurementApi";
+import { useVoucherApprovalQueue } from "./vouchers/voucherApprovalQueue";
 import { STEP_QUEUES, opensOnQueue, waitingOf } from "./components/stepQueueView";
 // Quick Actions reuse the exact same creation dialogs each module's own list
 // page already uses — same form, same validation, same mutations, same
@@ -50,7 +54,7 @@ import PurchaseOrderFormDrawer from "./purchase-orders/PurchaseOrderFormDrawer";
 import GrnFormDialog from "./grn/GrnFormDialog";
 import VoucherFormDialog from "./vouchers/VoucherFormDialog";
 import { useHiddenSteps, stepKey } from "../../utils/embed";
-import { isMdUser } from "./approvals/mdApprovalMeta";
+import { isMdUser, piWaitsForMd } from "./approvals/mdApprovalMeta";
 import MdApprovalButton from "./approvals/MdApprovalButton";
 import StepWithQueue from "./components/StepWithQueue";
 
@@ -81,6 +85,8 @@ const AdvancePaymentList = lazyWithRetry(
   () => import("./advance-payments/AdvancePaymentList"),
 );
 const GrnQcStep = lazyWithRetry(() => import("./grn/GrnQcStep"));
+const QcStep = lazyWithRetry(() => import("./incoming-qc/QcStep"));
+const VoucherStep = lazyWithRetry(() => import("./vouchers/VoucherStep"));
 const VendorInvoiceList = lazyWithRetry(
   () => import("./vendor-invoices/VendorInvoiceList"),
 );
@@ -147,6 +153,10 @@ const PiFormStep = () => {
 };
 const AdvancePaymentStep = () => {
   const { data } = useGetAdvancePaymentStatsQuery();
+  // The MD's own button on a PI waiting for them: review → sign → approve
+  // (the payment form opens with that review on top; it unlocks right after).
+  const isMd = useSelector((s) => isMdUser(s.auth.user));
+  const mdToApprove = (r) => isMd && piWaitsForMd(r.record);
   return (
     <StepWithQueue
       List={AdvancePaymentList}
@@ -155,9 +165,14 @@ const AdvancePaymentStep = () => {
       listLabel="Advance Payments"
       queueLabel="Awaiting Advance"
       title="Awaiting Advance Payment — Step 1.07"
-      subtitle="Approved PIs whose advance is not fully paid — use Record Payment on a row. A PI sent to the MD waits for the MD's approval first"
+      subtitle="PIs whose advance is not fully paid — Record Payment (any amount). Once something is paid the PO also goes on to Follow-up (1.05); the balance stays here. The MD approves (signs) each advance first"
       preferQueue={STEP_QUEUES["advance-payments"].preferQueue}
-      action={{ label: "Record Payment", icon: <Wallet size={14} />, Dialog: AdvancePaymentFormDialog, props: (r) => ({ pi: r.record }) }}
+      action={{
+        label: (r) => (mdToApprove(r) ? "MD Approve" : "Record Payment"),
+        icon: (r) => (mdToApprove(r) ? <PenTool size={14} /> : <Wallet size={14} />),
+        Dialog: AdvancePaymentFormDialog,
+        props: (r) => ({ pi: r.record, reviewFirst: mdToApprove(r) }),
+      }}
       gridProps={{ numberHeader: "PI Number", dateHeader: "PI Date", showAmount: false, extraColumns: awaitingAdvanceColumns, emptyText: "No approved PI is waiting for an advance payment" }}
     />
   );
@@ -169,12 +184,16 @@ const InvoicesPaymentsStep = () => {
       List={VendorInvoiceList}
       ownTotal={data?.data?.total}
       queue={STEP_QUEUES["invoices-payments"].queue}
-      listLabel="Invoices & Vouchers"
+      listLabel="Invoices"
       queueLabel="Awaiting Invoice"
       title="Awaiting Vendor Invoice — Step 1.10"
-      subtitle="QC-accepted GRNs not yet (fully) invoiced. Invoices awaiting a voucher are under Invoices & Vouchers → Awaiting Voucher"
+      subtitle="QC-accepted GRNs not yet (fully) invoiced — Create Invoice and upload the vendor's invoice copy. Its voucher is prepared automatically and goes to 1.11 to Sign & Approve"
+      preferQueue={STEP_QUEUES["invoices-payments"].preferQueue}
       action={{ label: "Create Invoice", icon: <ReceiptText size={14} />, Dialog: VendorInvoiceFormDialog, props: (r) => ({ presetQc: r.record }) }}
-      gridProps={{ numberHeader: "GRN No", dateHeader: "QC Date", showAmount: false, emptyText: "No accepted material is waiting for an invoice" }}
+      gridProps={{
+        numberHeader: "GRN No", dateHeader: "QC Done", showAmount: false, emptyText: "No accepted material is waiting for an invoice",
+        extraColumns: [{ field: "pendingQty", headerName: "Qty to Invoice", width: 120, align: "right", headerAlign: "right", sortable: false, renderCell: (p) => p.value ?? "—" }],
+      }}
     />
   );
 };
@@ -225,15 +244,11 @@ const MD_APPROVAL_SLUG = "md-approvals";
 // straight to Incoming QC. Its history stays at /procurement/service-completions.
 // GRN and Incoming QC are ONE step: the QC form sits on the GRN page, under the
 // GRN. The QC records list (history, drafts, service QCs) is a tab inside it.
-// Vendor Invoices (former step 7) and Payment Vouchers (former step 8) are
-// now ONE hub step: Vendor Invoices & Payments. This is a UI/presentation
-// merge only — VendorInvoice and VendorVoucher remain separate backend
-// models, statuses, routes and permissions, unchanged. The invoice list
-// (VendorInvoiceList) is the unified list, with a Voucher column and
-// workflow filter chips added; a given invoice's voucher is then managed
-// in place on VendorInvoiceDetail via the shared VoucherPanel. Standalone
-// Voucher screens (incl. Expense vouchers, which have no invoice) keep
-// their own routes — see the 'payment-vouchers' redirect below.
+// 1.10 Vendor Invoices (Invoice / Debit Note Received) and 1.11 Passing
+// Voucher are their own steps, as on the sheet: 1.10 = the invoices (each
+// one's voucher shown inline) + QC-accepted GRNs awaiting one; 1.11 = every
+// voucher (VoucherList, incl. Expense / Direct Purchase) + approved invoices
+// still without a voucher (vouchers/VoucherStep).
 //
 // Receive Quote & Comparative (1.02) and Approved Quotation (1.03) are their
 // own steps between the indent and the PO. Both live on the indent record and
@@ -278,15 +293,19 @@ export const PURCHASE_FMS_STEPS = [
     label: "Advance Payments",
     Component: AdvancePaymentStep,
   },
-  // 1.08 GRN — the step also holds 1.09 Incoming QC.
-  { slug: "grn", code: "1.08", label: "GRN & QC", Component: GrnQcStep },
+  // 1.08 GRN — its form also takes the QC (GRN + QC on one form).
+  { slug: "grn", code: "1.08", label: "GRN", Component: GrnQcStep },
+  // 1.09 Incoming QC — the QC of each received PO (Do QC / Edit QC open that same form).
+  { slug: "incoming-qc", code: "1.09", label: "Incoming QC", Component: QcStep },
   {
     slug: "invoices-payments",
-    // 1.10 Vendor Invoice — the step also holds 1.11 Payment Voucher.
+    // 1.10 Invoice / Debit Note Received — the vendor invoices (slug kept for old links).
     code: "1.10",
-    label: "Vendor Invoices & Payments",
+    label: "Vendor Invoices",
     Component: InvoicesPaymentsStep,
   },
+  // 1.11 Passing Voucher — every voucher, plus approved invoices awaiting one.
+  { slug: "payment-vouchers", code: "1.11", label: "Passing Voucher", Component: VoucherStep },
   { slug: "tally-entries", code: "1.12", label: "Tally Entries", Component: TallyEntryStep },
   {
     slug: "final-payments",
@@ -324,11 +343,17 @@ const useStepCounts = () => {
   const { data: piQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["pi-forms"].queue, limit: 1 });
   const { data: advQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["advance-payments"].queue, limit: 1 });
   const { data: grnQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES.grn.queue, limit: 1 });
+  // 1.09: the same calls its list makes (what waits for QC + the QC totals).
+  const { data: qcQueue } = useGetStepQueueQuery({ queue: "INCOMING_QC", limit: 1 });
+  const { data: qcStats } = useGetIncomingQcStatsQuery();
   const { data: invQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["invoices-payments"].queue, limit: 1 });
   const { data: tallyQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["tally-entries"].queue, limit: 1 });
   const { data: finalQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES["final-payments"].queue, limit: 1 });
   // Final Payments' header count — the same call FinalPaymentList makes.
   const { data: finalAll } = useGetFinalPaymentsQuery({ page: 1, limit: 1, sort: "-createdAt" });
+  // 1.11: the same calls its step makes (its vouchers + what awaits Sign & Approve).
+  const { data: voucherStats } = useGetVoucherStatsQuery();
+  const { total: awaitingApproval } = useVoucherApprovalQueue();
 
   const counts = {};
   const hints = {};
@@ -367,10 +392,32 @@ const useStepCounts = () => {
   }
   withQueue("pi-forms", { ownTotal: piStats?.data?.total, queueRes: piQueue, noun: "PI forms", waitingNoun: "awaiting PI" });
   withQueue("advance-payments", { ownTotal: advanceStats?.data?.totalPayments, queueRes: advQueue, noun: "advance payments recorded", waitingNoun: "awaiting advance" });
-  withQueue("grn", { ownTotal: grnStats?.data?.total, queueRes: grnQueue, noun: "GRNs", waitingNoun: "awaiting GRN" });
-  // The unified Vendor Invoices & Payments step, by invoice count — the list is
-  // invoice-rows-first (see VendorInvoiceList), each invoice's voucher inline.
+  // GRN & QC: its list shows the GRNs AND the POs awaiting their GRN (like Follow-ups).
+  {
+    const own = grnStats?.data?.total;
+    const waiting = waitingOf(grnQueue);
+    counts.grn = own == null ? undefined : own + (waiting || 0);
+    if (own != null) hints.grn = [`${own} GRNs`, waiting ? `${waiting} awaiting GRN` : ""].filter(Boolean).join(" · ");
+  }
+  // Incoming QC: its list shows what awaits QC AND the QCs completed (as its header counts them).
+  {
+    const st = qcStats?.data;
+    const waiting = waitingOf(qcQueue);
+    const done = st ? (st.passed || 0) + (st.partial || 0) + (st.failed || 0) : undefined;
+    counts["incoming-qc"] = done == null ? undefined : done + (waiting || 0);
+    if (done != null) hints["incoming-qc"] = [waiting ? `${waiting} awaiting QC` : "", `${done} QC completed`].filter(Boolean).join(" · ");
+  }
+  // 1.10 Vendor Invoices, by invoice count (each invoice's voucher inline).
   withQueue("invoices-payments", { ownTotal: invoiceStats?.data?.total, queueRes: invQueue, noun: "invoices", waitingNoun: "awaiting invoice" });
+  // 1.11 Passing Voucher: on Awaiting Approval while something waits to be signed, else its vouchers.
+  {
+    const waiting = awaitingApproval;
+    const own = voucherStats?.data?.total;
+    counts["payment-vouchers"] = opensOnQueue({ waiting, ownTotal: own, preferQueue: true }) ? waiting : own;
+    if (counts["payment-vouchers"] != null) {
+      hints["payment-vouchers"] = [waiting ? `${waiting} awaiting sign & approve` : "", own != null ? `${own} vouchers` : ""].filter(Boolean).join(" · ");
+    }
+  }
   withQueue("tally-entries", { ownTotal: tallyStats?.data?.total, queueRes: tallyQueue, noun: "Tally entries", waitingNoun: "awaiting Tally entry" });
   withQueue("final-payments", { ownTotal: finalStats?.data?.total, recordsCount: finalAll?.meta?.total, queueRes: finalQueue, noun: "final payments", waitingNoun: "awaiting payment" });
   return { counts, hints };
@@ -408,7 +455,7 @@ const QUICK_ACTION_STEP = {
   indent: "purchase-indents",
   po: "purchase-orders",
   grn: "grn",
-  voucher: "invoices-payments",
+  voucher: "payment-vouchers",
 };
 
 const QuickActionsMenu = ({ onOpen, actions = QUICK_ACTIONS }) => {
@@ -535,15 +582,11 @@ const PurchaseFmsHub = () => {
     if (created?._id) navigate(`/procurement/${detailPath}/${created._id}`);
   };
 
-  // The former separate Incoming QC step (bookmarks, back-links) → its records tab.
-  if (step === "incoming-qc")
-    return <Navigate to="/purchase-fms/grn?view=qc" replace />;
-
   // The former separate Vendor Invoices (step 7) and Payment Vouchers (step 8)
   // hub slugs → the merged Vendor Invoices & Payments step, so old bookmarks
   // and links keep working. The standalone /procurement/vouchers... routes
   // are unaffected — this only redirects the Purchase FMS hub slug.
-  if (step === "vendor-invoices" || step === "payment-vouchers") {
+  if (step === "vendor-invoices") {
     return <Navigate to="/purchase-fms/invoices-payments" replace />;
   }
 

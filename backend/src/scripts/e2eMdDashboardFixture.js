@@ -178,7 +178,7 @@ const seed = async () => {
 // ── Expected counts straight from the collections (independent of the app) ──
 const expectedCounts = async (db) => {
   const z = () => ({ total: 0, pending: 0, approved: 0, rejected: 0, completed: 0 });
-  const by = { PO_APPROVAL: z(), RATE_CHANGE: z(), ADVANCE_PAYMENT: z(), GRN: z(), VENDOR_INVOICE: z(), BILL_PASSING: z() };
+  const by = { PO_APPROVAL: z(), RATE_CHANGE: z(), ADVANCE_PAYMENT: z(), GRN: z(), BILL_PASSING: z() };
   const add = (k, s) => { by[k].total += 1; by[k][s] += 1; };
   for (const p of await db.collection('vendorpurchaseorders').find({ isDeleted: { $ne: true } }).toArray()) {
     if (p.approvalStatus === 'APPROVED') add('PO_APPROVAL', ['FULLY_RECEIVED', 'CLOSED', 'CANCELLED'].includes(p.poStatus) ? 'completed' : 'approved');
@@ -188,9 +188,7 @@ const expectedCounts = async (db) => {
   for (const r of await db.collection('ratechangerequests').find().toArray()) {
     if (r.status !== 'WITHDRAWN') add('RATE_CHANGE', r.status.toLowerCase());
   }
-  for (const i of await db.collection('vendorinvoices').find({ isDeleted: { $ne: true } }).toArray()) {
-    add('VENDOR_INVOICE', { DRAFT: 'pending', RECEIVED: 'pending', APPROVED: 'approved', PAYMENT_PENDING: 'approved', PAYMENT_COMPLETED: 'completed', REJECTED: 'rejected' }[i.invoiceStatus]);
-  }
+  // Vendor invoices (1.10) are not an MD approval — their voucher is (1.11).
   const docColl = { VOUCHER: 'vendorvouchers', GRN: 'goodsreceiptnotes', PROFORMA_INVOICE: 'proformainvoices' };
   const phaseOf = { VOUCHER: 'BILL_PASSING', GRN: 'GRN', PROFORMA_INVOICE: 'ADVANCE_PAYMENT' };
   for (const a of await db.collection('documentapprovals').find({ isDeleted: { $ne: true } }).toArray()) {
@@ -264,7 +262,7 @@ const apiCheck = async () => {
   const { exp } = await compare('initial');
   check('excluded: working-copy PO, cancelled draft, withdrawn RC', exp.by.PO_APPROVAL.total === 5 && exp.by.RATE_CHANGE.total === 3);
   const all = (await list('?limit=200')).body.data.rows;
-  check('each row in exactly one phase', all.every((x) => ['PO_APPROVAL', 'RATE_CHANGE', 'ADVANCE_PAYMENT', 'GRN', 'VENDOR_INVOICE', 'BILL_PASSING'].includes(x.phase)));
+  check('each row in exactly one phase', all.every((x) => ['PO_APPROVAL', 'RATE_CHANGE', 'ADVANCE_PAYMENT', 'GRN', 'BILL_PASSING'].includes(x.phase)));
   check('voucher rows are "Bill Passing / Voucher" (not "Vendor Invoices")', all.filter((x) => x.documentType === 'VOUCHER').every((x) => x.module === 'Bill Passing / Voucher'));
   check('no PO working copy / cancelled draft listed', !all.some((x) => [m.po.workingCopy, m.po.cancelledDraft].includes(String(x.documentId))));
   check('badge counter mdSignPending = engine pending only (PV-1, GRN, PI = 3)', (await list('?limit=1')).body.data.summary.mdSignPending === 3);
@@ -387,7 +385,7 @@ const apiCheck = async () => {
   const rjInv = await call('md', 'POST', `/procurement/vendor-invoices/${m.invoices['0']}/reject`, { remarks: 'E2E reject' });
   check('MD rejects a pending invoice', rjInv.status === 200, `${rjInv.status} ${rjInv.body?.message}`);
   const after = await compare('after invoice rejection');
-  check('vendor invoice phase: rejected 2 now', after.exp.by.VENDOR_INVOICE.rejected === 2);
+  check('vendor invoices are not listed as MD approvals', !after.r.body.data.rows.some((x) => x.source === 'VENDOR_INVOICE'));
   const rm = await call('md', 'POST', `/approvals/GRN/${m.grn}/remove`, { reason: 'E2E re-check' });
   const aG3 = await db.collection('documentapprovals').findOne({ documentId: new mongoose.Types.ObjectId(m.grn) });
   check('removing a signature clears its asset refs, history keeps them', rm.status === 200 && !aG3.signatureAssetId && !aG3.stampSource

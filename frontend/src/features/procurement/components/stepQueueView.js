@@ -22,7 +22,7 @@ export const STEP_QUEUES = {
   'pi-forms':          { queue: 'PI_FORM', preferQueue: true },
   'advance-payments':  { queue: 'ADVANCE_PAYMENT', preferQueue: true },
   grn:                 { queue: 'GRN' },
-  'invoices-payments': { queue: 'VENDOR_INVOICE' },
+  'invoices-payments': { queue: 'VENDOR_INVOICE', preferQueue: true },
   'tally-entries':     { queue: 'TALLY_ENTRY' },
   'final-payments':    { queue: 'FINAL_PAYMENT' },
 };
