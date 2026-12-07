@@ -10,7 +10,7 @@ import SignaturePad from './SignaturePad';
 import SignatureUpload from './SignatureUpload';
 import { PFMS } from '../pfmsTheme';
 
-const STEPS = ['Draw Signature', 'Confirmation'];
+const STEPS = ['Signature (draw or upload)', 'Confirm & Approve'];
 const METHODS = { DRAW: 'DRAW', UPLOAD: 'UPLOAD' };
 
 /**
@@ -64,7 +64,7 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
         documentType, documentId, signatureImageBase64: signatureDataUrl,
         signatureType: method === METHODS.DRAW ? 'DRAWN' : 'UPLOADED',
       }).unwrap();
-      enqueueSnackbar('Document signed — MD Approved', { variant: 'success' });
+      enqueueSnackbar(`${documentTitle || 'Document'} approved & signed by the MD`, { variant: 'success' });
       onClose?.(true);
     } catch (err) {
       enqueueSnackbar(err?.data?.message || 'Failed to sign document', { variant: 'error' });
@@ -85,7 +85,7 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
         {step === 0 && (
           <Box>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              Your signature will be embedded permanently into the document's PDF.
+              Draw your signature, or upload an image of it. It goes on the approval PDF and approves the document.
             </Typography>
             <ToggleButtonGroup value={method} exclusive onChange={handleMethodChange} size="small" sx={{ mb: 2 }} fullWidth>
               <ToggleButton value={METHODS.DRAW}>
@@ -103,7 +103,7 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
         {step === 1 && (
           <Box>
             <Alert severity="warning" sx={{ mb: 2 }}>
-              <Typography sx={{ fontWeight: 700, mb: 1 }}>Are you sure you want to sign this document?</Typography>
+              <Typography sx={{ fontWeight: 700, mb: 1 }}>Approve {documentTitle || 'this document'} with this signature?</Typography>
               <Typography sx={{ fontWeight: 700, fontSize: '0.8rem', mb: 0.5 }}>Once signed:</Typography>
               <Box component="ul" sx={{ mt: 0, mb: 0, pl: 2.5 }}>
                 <Typography component="li" variant="body2">This document will become officially approved.</Typography>
@@ -123,7 +123,7 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
         {step === 0 && (
           <>
             <Button startIcon={<X size={16} />} onClick={() => onClose?.(false)}>Cancel</Button>
-            <Button variant="contained" startIcon={<PenTool size={16} />} onClick={handleNext}>Continue</Button>
+            <Button variant="contained" startIcon={<PenTool size={16} />} onClick={handleNext} data-testid="sign-continue">Continue</Button>
           </>
         )}
         {step === 1 && (
@@ -132,8 +132,8 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
             <Button onClick={() => onClose?.(false)} disabled={isLoading}>Cancel</Button>
             <Button variant="contained" color="success"
               startIcon={isLoading ? <CircularProgress size={16} color="inherit" /> : <CheckCircle2 size={16} />}
-              onClick={handleConfirmSign} disabled={isLoading}>
-              Sign Document
+              onClick={handleConfirmSign} disabled={isLoading} data-testid="sign-approve">
+              Approve &amp; Sign
             </Button>
           </>
         )}

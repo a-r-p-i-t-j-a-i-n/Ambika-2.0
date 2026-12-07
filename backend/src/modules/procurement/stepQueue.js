@@ -120,13 +120,14 @@ const SOURCES = {
     const fuDated = needFu.length
       ? idSet(await PurchaseFollowUp.find({ ...live, poId: { $in: needFu }, finalMaterialDate: { $ne: null } }).distinct('poId'))
       : new Set();
-    return items.map(({ entityType, doc }) => ({
+    // Listed on the GRN table too (GrnList) — with the step's planned date and doer.
+    return withOpenTaskTiming('GRN', items.map(({ entityType, doc }) => ({
       entityType,
       doc: {
         ...doc,
         hasFinalMaterialDate: Boolean(doc.readyForGrnAt && (doc.finalMaterialDate || fuDated.has(String(doc._id)))),
       },
-    }));
+    })));
   },
 
   INCOMING_QC: () => fromCatalog('INCOMING_QC'),

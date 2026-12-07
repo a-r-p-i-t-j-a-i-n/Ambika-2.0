@@ -28,7 +28,7 @@ const QUICK_ACTIONS = [
   { key: 'indent', label: 'Indent', title: 'Create Indent', icon: FilePlus2, group: 'purchase', step: 'purchase-indents' },
   { key: 'po', label: 'PO', title: 'Create Purchase Order', icon: ShoppingBag, group: 'purchase', step: 'purchase-orders' },
   { key: 'grn', label: 'GRN', title: 'Create GRN', icon: PackageCheck, group: 'purchase', step: 'grn' },
-  { key: 'voucher', label: 'Passing Voucher', title: 'Create Passing Voucher', icon: Banknote, group: 'purchase', step: 'invoices-payments' },
+  { key: 'voucher', label: 'Passing Voucher', title: 'Create Passing Voucher', icon: Banknote, group: 'purchase', step: 'payment-vouchers' },
   { key: 'order', label: 'Sales Order', title: 'Create Sales Order', icon: ShoppingCart, group: 'o2d' },
   { key: 'dispatch', label: 'Actual Dispatch', title: 'Record Actual Dispatch', icon: Truck, group: 'o2d' },
 ];

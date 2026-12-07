@@ -26,9 +26,10 @@ const ACTIONS = {
     A('FOLLOW_UP', 'Update Follow-up', 'Record the vendor follow-up (or mark Ready for GRN) — as on the PO page'),
     A('OPEN', 'Open PO', 'Open the PO and its follow-up history'),
   ],
+  // No PI approval: saved with its document, the PI goes to Advance Payment by
+  // itself — uploading the document is the only work left at this step.
   'PROFORMA_INVOICE:PI': [
-    A('PI_APPROVE', 'Approve PI', 'Approve the proforma invoice', { approve: true }),
-    A('PI_EDIT', 'Edit PI', 'Edit the PI or upload its document'),
+    A('PI_EDIT', 'Upload PI Document', 'Upload the PI document — saved with it, the PI goes to Advance Payment'),
   ],
   'ADVANCE_PAYMENT:PI': [A('ADVANCE_PAYMENT', 'Record Advance', 'Record the advance payment')],
   'GRN:PO': [A('GRN_CREATE', 'Create GRN', 'Create the goods receipt note')],
@@ -70,7 +71,7 @@ export const PURCHASE_HUB_STEP = {
   GRN: 'grn',
   INCOMING_QC: 'grn',
   VENDOR_INVOICE: 'invoices-payments',
-  BILL_PASSING: 'invoices-payments',
+  BILL_PASSING: 'payment-vouchers',
   TALLY_ENTRY: 'tally-entries',
   FINAL_PAYMENT: 'final-payments',
 };

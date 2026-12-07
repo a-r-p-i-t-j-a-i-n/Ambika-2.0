@@ -3,7 +3,7 @@ import {
   Drawer, Box, Typography, IconButton, Button, Divider, Alert, CircularProgress, Grid,
   Table, TableHead, TableBody, TableRow, TableCell,
 } from '@mui/material';
-import { X, ExternalLink, Eye, CheckCircle2, ShieldCheck, Wallet, History, PenTool } from 'lucide-react';
+import { X, ExternalLink, Eye, ShieldCheck, Wallet, History, PenTool, FileText } from 'lucide-react';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -155,7 +155,7 @@ const PiContent = ({ id, onOpenPdf }) => {
     <>
       <Grid container spacing={2}>
         <Grid item xs={6}><Field label="PO / Indent" value={[pi.poNumber, pi.indentNumber].filter(Boolean).join(' · ')} /></Grid>
-        <Grid item xs={6}><Field label="PI Approved By" value={pi.approvedBy ? `${pi.approvedBy} · ${fmtDate(pi.approvedAt)}` : ''} /></Grid>
+        <Grid item xs={6}><Field label="PI Raised By" value={[pi.createdBy?.name, fmtDate(pi.createdAt)].filter(Boolean).join(' · ')} /></Grid>
         <Grid item xs={4}><Field label="PI Total" value={fmtINR(pi.totalValue)} /></Grid>
         <Grid item xs={4}><Field label="Advance Paid" value={fmtINR(pi.paidAmount)} /></Grid>
         <Grid item xs={4}><Field label="Balance" value={fmtINR(pi.balanceAmount)} /></Grid>
@@ -185,9 +185,9 @@ const PiContent = ({ id, onOpenPdf }) => {
         </Box>
       )}
       {pi.piDocument?.fileUrl && (
-        <Button size="small" variant="text" startIcon={<Eye size={14} />} sx={{ mt: 1 }}
+        <Button size="small" variant="outlined" startIcon={<FileText size={14} />} sx={{ mt: 1.5 }} data-testid="md-vendor-pi"
           onClick={() => onOpenPdf({ url: pi.piDocument.fileUrl, title: `${pi.piNumber} — vendor PI document` })}>
-          Vendor PI document
+          View Vendor&apos;s PI Document
         </Button>
       )}
     </>
@@ -200,12 +200,17 @@ const PiContent = ({ id, onOpenPdf }) => {
  * Approve reuses the existing SignDocumentDialog → POST /approvals/:type/:id/sign,
  * which the server restricts to MD users.
  */
-const MdApprovalDetailDrawer = ({ row, onClose }) => {
+const MdApprovalDetailDrawer = ({ row, onClose, nested = false, onApproved }) => {
   const navigate = useNavigate();
   const isMd = useSelector((s) => isMdUser(s.auth.user));
   const [signOpen, setSignOpen] = useState(false);
   const [pdf, setPdf] = useState(null);
   const open = Boolean(row);
+  const isPi = row?.documentType === 'PROFORMA_INVOICE';
+  // The PI behind an advance-payment approval: who raised it, and for which PO
+  // (the same query PiContent makes — fetched once).
+  const { data: piRes } = useGetProformaInvoiceByIdQuery(row?.documentId, { skip: !open || !isPi });
+  const pi = isPi ? piRes?.data : null;
 
   const { data: apRes, isFetching: apLoading } = useGetApprovalQuery(
     { documentType: row?.documentType, documentId: row?.documentId },
@@ -215,6 +220,8 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
   const signed = approval ? approval.status === 'APPROVED' : row?.engineStatus === 'APPROVED';
   const pending = !signed;
   const pdfUrl = signed ? (approval?.signedPdfUrl || row?.signedPdfUrl) : (approval?.unsignedPdfUrl || row?.unsignedPdfUrl);
+  const requestedAt = row?.requestedAt || approval?.createdAt;
+  const requestedBy = row?.requestedByName || pi?.createdBy?.name || '';
   // Passing Voucher: the MD gets ONE "Review & Approve" — the PDF opens with an
   // "Approve & Sign" button (no PDF yet → straight to signing). GRN / PI keep
   // View PDF + Approve.
@@ -224,7 +231,11 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
     : setSignOpen(true));
 
   return (
+    // `nested`: opened from inside a dialog (Record Advance Payment) — sit at the
+    // dialogs' level so it shows on top of it, and its own PDF / sign dialogs
+    // (opened later) still show on top of the drawer.
     <Drawer anchor="right" open={open} onClose={onClose}
+      sx={nested ? { zIndex: (t) => t.zIndex.modal } : undefined}
       PaperProps={{ sx: { width: { xs: '100%', sm: 580 }, bgcolor: PFMS.surface } }}>
       {row && (
         <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }} data-testid="md-approval-drawer">
@@ -242,6 +253,19 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
 
           {/* Body */}
           <Box sx={{ flex: 1, overflowY: 'auto', px: 2.5, pb: 2.5 }}>
+            {isPi && pending && (
+              <Box sx={{ mt: 2, p: 1.5, borderRadius: '10px', bgcolor: '#eff6ff', border: '1px solid #bfdbfe' }} data-testid="md-why">
+                <Typography sx={{ fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#1d4ed8', mb: 0.5 }}>
+                  Why this needs your approval
+                </Typography>
+                <Typography sx={{ fontSize: '0.88rem', color: PFMS.ink, lineHeight: 1.5 }}>
+                  Advance payment of <b>{fmtINR(row.amount)}</b> to <b>{row.vendorName || 'the vendor'}</b>
+                  {pi?.poNumber ? <> against PO <b>{pi.poNumber}</b></> : null}, as per the vendor&apos;s Proforma Invoice <b>{row.documentNumber}</b>
+                  {requestedBy ? <> — raised by <b>{requestedBy}</b></> : null}.
+                  The advance cannot be paid until you approve and sign.
+                </Typography>
+              </Box>
+            )}
             <Box sx={{ mt: 2 }}>
               {row.gatesPayment ? (
                 pending ? (
@@ -265,8 +289,8 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
                 <Grid item xs={12} sm={6}><Field label="Vendor" value={row.vendorName} /></Grid>
                 <Grid item xs={6} sm={3}><Field label="Amount" value={fmtINR(row.amount)} /></Grid>
                 <Grid item xs={6} sm={3}><Field label="Document Date" value={fmtDate(row.documentDate)} /></Grid>
-                <Grid item xs={6} sm={6}><Field label="Requested By" value={row.requestedByName} /></Grid>
-                <Grid item xs={6} sm={6}><Field label="Requested On" value={`${fmtDate(row.requestedAt)} ${fmtTime(row.requestedAt)}`} /></Grid>
+                <Grid item xs={6} sm={6}><Field label="Requested By" value={requestedBy} /></Grid>
+                <Grid item xs={6} sm={6}><Field label="Requested On" value={requestedAt ? `${fmtDate(requestedAt)} ${fmtTime(requestedAt)}` : ''} /></Grid>
                 <Grid item xs={6} sm={6}><Field label="Workflow Status" value={row.workflowLabel} /></Grid>
                 <Grid item xs={6} sm={6}>
                   <Field label="Approved By" value={signed ? `${approval?.signedByName || row.signedByName || '—'} · ${fmtDate(approval?.signedAt || row.signedAt)}` : 'Awaiting MD'} />
@@ -297,7 +321,7 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
                 </Box>
               ) : (
                 <Typography sx={{ fontSize: '0.8rem', color: PFMS.sub }}>
-                  Raised for MD approval on {fmtDate(row.requestedAt)} by {row.requestedByName || '—'}. No MD action yet.
+                  Raised for MD approval on {fmtDate(requestedAt)}{requestedBy ? ` by ${requestedBy}` : ''}. No MD action yet.
                 </Typography>
               ))}
             </Section>
@@ -306,7 +330,7 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
           {/* Actions */}
           <Divider />
           <Box sx={{ px: 2.5, py: 1.5, display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <Button size="small" variant="text" startIcon={<ExternalLink size={15} />} onClick={() => navigate(row.detailPath)}>
+            <Button size="small" variant="text" startIcon={<ExternalLink size={15} />} onClick={() => { onClose?.(); navigate(row.detailPath); }}>
               Open full document
             </Button>
             {reviewAndApprove ? (
@@ -318,12 +342,12 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
               <>
                 <Button size="small" variant="outlined" startIcon={<Eye size={15} />} disabled={!pdfUrl}
                   onClick={() => setPdf({ url: pdfUrl, title: `${row.documentNumber}${signed ? ' — signed' : ''}` })}>
-                  {signed ? 'View Signed PDF' : 'View PDF'}
+                  {signed ? 'View Signed PDF' : 'View Approval PDF'}
                 </Button>
                 {pending && isMd && (
-                  <Button size="small" variant="contained" color="success" startIcon={<CheckCircle2 size={15} />}
+                  <Button size="small" variant="contained" color="success" startIcon={<PenTool size={15} />}
                     data-testid="md-approve" onClick={() => setSignOpen(true)}>
-                    Approve
+                    Approve &amp; Sign
                   </Button>
                 )}
               </>
@@ -331,7 +355,8 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
           </Box>
 
           <SignDocumentDialog open={signOpen} documentType={row.documentType} documentId={row.documentId}
-            documentTitle={row.documentNumber} onClose={() => setSignOpen(false)} />
+            documentTitle={row.documentNumber}
+            onClose={(done) => { setSignOpen(false); if (done) onApproved?.(); }} />
           <PdfViewerModal
             open={Boolean(pdf)} url={pdf?.url} title={pdf?.title} onClose={() => setPdf(null)}
             action={pdf?.sign && pending && isMd ? (

@@ -139,12 +139,17 @@ const ProformaInvoiceFormDrawer = ({ open, onClose, pi = null, presetPo = null }
     };
 
     try {
-      if (isEdit) {
-        await updatePi({ id: pi._id, ...payload }).unwrap();
-        enqueueSnackbar('Proforma invoice updated', { variant: 'success' });
+      // No PI approval: with its document the PI goes straight to Advance
+      // Payment (backend piAdvanceRule.js) — say so, so nobody waits for one.
+      const res = isEdit
+        ? await updatePi({ id: pi._id, ...payload }).unwrap()
+        : await createPi({ ...payload, poId: po._id }).unwrap();
+      const saved = res?.data || {};
+      const name = `PI ${saved.piNumber || pi?.piNumber || ''}`.trim();
+      if (saved.piStatus === 'READY_FOR_ADVANCE_PAYMENT') {
+        enqueueSnackbar(`${name} ${isEdit ? 'saved' : 'created'} — sent to Advance Payment (Step 1.07)`, { variant: 'success' });
       } else {
-        const res = await createPi({ ...payload, poId: po._id }).unwrap();
-        enqueueSnackbar(`PI ${res?.data?.piNumber || ''} created`, { variant: 'success' });
+        enqueueSnackbar(`${name} ${isEdit ? 'updated' : 'saved as draft'} — upload the PI document to send it to Advance Payment`, { variant: 'success' });
       }
       onClose?.(true);
     } catch (err) {
@@ -224,7 +229,7 @@ const ProformaInvoiceFormDrawer = ({ open, onClose, pi = null, presetPo = null }
           {/* Document upload */}
           <Box sx={{ mt: 2 }}>
             <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', display: 'block', mb: 1 }}>
-              PI DOCUMENT (required before approval)
+              PI DOCUMENT (with it, the PI goes to Advance Payment — no approval needed)
             </Typography>
             <input ref={fileRef} type="file" accept={ACCEPT} onChange={handleFile} hidden />
             {doc?.fileUrl ? (

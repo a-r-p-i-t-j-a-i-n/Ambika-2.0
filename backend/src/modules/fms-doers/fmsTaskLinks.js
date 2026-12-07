@@ -49,7 +49,7 @@ export const PURCHASE_STEP_LINKS = {
   PO_APPROVAL:        { PO: 'Approve the PO' },
   PO_RELEASE:         { PO: 'Release the PO' },
   MATERIAL_FOLLOWUP:  { PO: 'Follow up with the vendor' },
-  PROFORMA_INVOICE:   { PI: 'Approve the PI', PO: 'Get the PI from the vendor and create it (PI Required)' },
+  PROFORMA_INVOICE:   { PI: 'Upload the PI document — it then goes to Advance Payment', PO: 'Get the PI from the vendor and create it (PI Required)' },
   ADVANCE_PAYMENT:    { PI: 'Record the advance payment' },
   GRN:                { PO: 'Create the GRN' },
   INCOMING_QC:        { GRN: 'Do the QC', INDENT: 'Do the service QC' },
