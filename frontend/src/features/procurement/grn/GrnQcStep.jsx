@@ -1,6 +1,6 @@
 import React, { Suspense } from 'react';
 import { Box, Tabs, Tab } from '@mui/material';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { PackageCheck } from 'lucide-react';
 import { lazyWithRetry } from '../../../utils/lazyWithRetry';
 import PfmsStepSkeleton from '../components/PfmsStepSkeleton';
@@ -10,47 +10,44 @@ import { pfmsStepTabsSx, pfmsUnderStepTabsStyle } from '../pfmsTheme';
 import { opensOnQueue, waitingOf, STEP_QUEUES } from '../components/stepQueueView';
 
 const GrnList = lazyWithRetry(() => import('./GrnList'));
-const IncomingQCList = lazyWithRetry(() => import('../incoming-qc/IncomingQCList'));
 const GrnFormDialog = lazyWithRetry(() => import('./GrnFormDialog'));
 
 /**
- * Purchase FMS step "GRN & QC" — one step, because Incoming QC is entered on the
- * GRN page directly under the GRN. The QC records list stays one tab away for
- * historical QCs, draft QCs and internal-service QCs (which have no GRN).
- * `?view=qc` deep-links to that tab (the old /purchase-fms/incoming-qc lands here).
+ * Purchase FMS step 1.08 · GRN. The GRN + QC form receives the material and
+ * takes its QC in one place; the QC has its own step too — 1.09 Incoming QC
+ * (incoming-qc/QcStep), where the QC records and what awaits QC are listed.
+ * This step's former `?view=qc` / `?view=awaiting-qc` links land there.
  *
- * The two "Awaiting" tabs list what is waiting to enter the step and has no
- * record here yet: POs ready for GRN (Create GRN opens the GRN form for that
- * PO) and received GRNs / service indents whose QC is pending (QC is entered on
- * their own page). With no GRN at all yet while POs are waiting, the step opens
- * on Awaiting GRN instead of an empty table.
+ * "Awaiting GRN" lists the POs ready for GRN with no GRN yet (Create GRN opens
+ * the GRN form for that PO). The GRN list itself also shows them on top (each
+ * with Create GRN), so the step opens on it — like Follow-ups.
  */
-const VIEWS = ['grn', 'qc', 'awaiting-grn', 'awaiting-qc'];
+const VIEWS = ['grn', 'awaiting-grn'];
+const MOVED_TO_QC_STEP = { qc: 'records', 'awaiting-qc': 'list' };
 
 const GrnQcStep = () => {
   const [params, setParams] = useSearchParams();
   const { data: grnStats } = useGetGrnStatsQuery();
   const { data: grnQueue } = useGetStepQueueQuery({ queue: STEP_QUEUES.grn.queue, limit: 1 });
-  const { data: qcQueue } = useGetStepQueueQuery({ queue: 'INCOMING_QC', limit: 1 });
   const awaitingGrn = waitingOf(grnQueue);
-  const awaitingQc = qcQueue?.data?.unfilteredTotal;
 
   const requested = params.get('view');
   const view = VIEWS.includes(requested) ? requested
     // Same open rule as every Purchase FMS step (stepQueueView.js) — and as the hub's step card.
-    : (opensOnQueue({ waiting: awaitingGrn, ownTotal: grnStats?.data?.total }) ? 'awaiting-grn' : 'grn');
+    // The GRN list includes the waiting POs, so they count as its own rows.
+    : (opensOnQueue({ waiting: awaitingGrn, ownTotal: grnStats?.data?.total == null ? undefined : grnStats.data.total + (awaitingGrn || 0) }) ? 'awaiting-grn' : 'grn');
   // Always explicit — a bare URL may open on Awaiting GRN (see above).
   const setView = (_e, v) => setParams({ view: v }, { replace: true });
   const count = (n) => (n === undefined ? '' : ` (${n})`);
+
+  if (MOVED_TO_QC_STEP[requested]) return <Navigate to={`/purchase-fms/incoming-qc?view=${MOVED_TO_QC_STEP[requested]}`} replace />;
 
   return (
     <Box>
       <Box sx={{ px: { xs: 1.5, md: 3 } }}>
         <Tabs value={view} onChange={setView} variant="scrollable" allowScrollButtonsMobile sx={pfmsStepTabsSx}>
-          <Tab value="grn" label="GRNs (with QC)" />
-          <Tab value="qc" label="QC Records" />
+          <Tab value="grn" label="GRNs" />
           <Tab value="awaiting-grn" label={`Awaiting GRN${count(awaitingGrn)}`} data-testid="queue-tab-GRN" />
-          <Tab value="awaiting-qc" label={`Awaiting QC${count(awaitingQc)}`} data-testid="queue-tab-INCOMING_QC" />
         </Tabs>
       </Box>
       <Box style={pfmsUnderStepTabsStyle}>
@@ -61,15 +58,9 @@ const GrnQcStep = () => {
             action={{ label: 'Create GRN', icon: <PackageCheck size={14} />, Dialog: GrnFormDialog, props: (r) => ({ presetPo: r.record }) }}
             gridProps={{ numberHeader: 'PO No', dateHeader: 'Ready On', showDue: true, amountHeader: 'PO Value', emptyText: 'No PO is ready for GRN' }} />
         )}
-        {view === 'awaiting-qc' && (
-          <StepQueuePanel queue="INCOMING_QC" total={awaitingQc}
-            title="Awaiting QC — Step 1.09"
-            subtitle="Received GRNs whose Incoming QC is pending, and internal-service indents waiting for their QC — open one to enter its QC"
-            gridProps={{ numberHeader: 'GRN / Indent No', dateHeader: 'Received', showAmount: false, emptyText: 'Nothing is waiting for QC' }} />
-        )}
-        {(view === 'grn' || view === 'qc') && (
-          <Suspense key={view} fallback={<PfmsStepSkeleton />}>
-            {view === 'qc' ? <IncomingQCList /> : <GrnList />}
+        {view === 'grn' && (
+          <Suspense fallback={<PfmsStepSkeleton />}>
+            <GrnList />
           </Suspense>
         )}
       </Box>

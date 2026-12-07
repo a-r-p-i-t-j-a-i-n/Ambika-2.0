@@ -21,9 +21,10 @@ import { TONES } from './StatusChip';
 
 const SIDEBAR = 'var(--app-sidebar-width, 0px)';
 
-export const PfmsFormDialog = ({ open, onClose, children, ...rest }) => (
+// `overSidebar`: open over the whole window instead (a wide form on a laptop screen).
+export const PfmsFormDialog = ({ open, onClose, children, overSidebar = false, ...rest }) => (
   <Dialog open={open} onClose={onClose} maxWidth={false} fullWidth
-    sx={{ left: SIDEBAR }}
+    sx={{ left: overSidebar ? 0 : SIDEBAR }}
     // The backdrop is position:fixed (whole viewport) by default; absolute keeps
     // it inside the modal root, so the sidebar stays undimmed and clickable.
     BackdropProps={{ sx: { position: 'absolute' } }}
@@ -133,9 +134,9 @@ export const FormDialogBody = React.forwardRef(({ children, sx }, ref) => (
 ));
 FormDialogBody.displayName = 'FormDialogBody';
 
-const SECTION_TONE = { blue: PFMS.brand || '#1d4ed8', amber: '#c2410c' };
+const SECTION_TONE = { blue: PFMS.brand || '#1d4ed8', amber: '#c2410c', green: '#047857' };
 
-/** A titled card. `tone` colours the title + icon (blue for data, amber for the material itself). */
+/** A titled card. `tone` colours the title + icon (blue for data, amber for the material itself, green for an inspection). */
 export const FormSection = React.forwardRef(({ icon, title, tone = 'blue', badge, actions, children, sx, ...rest }, ref) => (
   <Paper ref={ref} elevation={0} {...rest} sx={{ ...pfmsCardSx, borderRadius: '10px', p: { xs: 1.5, md: 2 }, minWidth: 0, ...sx }}>
     <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
@@ -224,6 +225,8 @@ const isAccepted = (file, accept) => {
 export const AttachmentDrop = ({
   label, doc, onFile, onRemove, uploading = false, readOnly = false, accept = '.pdf,image/*',
   hint = 'Supported: PDF, JPG, PNG (max 15 MB)', onReject, hrefOf = (u) => u, inputProps, fileTestId,
+  // stacked: a centred drop zone (icon, text, then the Upload button) for a narrow column.
+  stacked = false,
 }) => {
   const fileRef = useRef(null);
   const [over, setOver] = useState(false);
@@ -232,9 +235,35 @@ export const AttachmentDrop = ({
     if (!isAccepted(f, accept)) { onReject?.(f); return; }
     onFile(f);
   };
+  const dropProps = {
+    onDragOver: (e) => { e.preventDefault(); if (!uploading) setOver(true); },
+    onDragLeave: () => setOver(false),
+    onDrop: (e) => { e.preventDefault(); setOver(false); if (!uploading) pick(e.dataTransfer.files?.[0]); },
+  };
+  const zoneSx = { borderRadius: '10px', border: `1.5px dashed ${over ? PFMS.brand : '#cbd5e1'}`, bgcolor: over ? alpha(PFMS.brand, 0.05) : PFMS.surface, transition: 'border-color 120ms, background-color 120ms' };
+  if (stacked && !doc?.fileUrl && !readOnly) {
+    return (
+      <Box>
+        <Typography sx={{ fontSize: '0.82rem', fontWeight: 700, color: PFMS.ink, mb: 0.75 }}>{label}</Typography>
+        <input ref={fileRef} type="file" accept={accept} hidden {...inputProps}
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; pick(f); }} />
+        <Box {...dropProps} sx={{ ...zoneSx, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', gap: 0.5, px: 1.5, py: 1.75, minHeight: 118 }}>
+          <UploadCloud size={22} color={PFMS.sub} />
+          <Typography sx={{ fontSize: '0.84rem', fontWeight: 600, color: PFMS.ink }}>Drag and drop files here</Typography>
+          <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>{hint}</Typography>
+          <Button size="small" variant="outlined" startIcon={uploading ? <CircularProgress size={13} /> : <Upload size={14} />}
+            onClick={() => fileRef.current?.click()} disabled={uploading} sx={{ mt: 0.5, fontWeight: 700, px: 2 }}>
+            Upload File
+          </Button>
+        </Box>
+      </Box>
+    );
+  }
   return (
     <Box>
-      <Typography sx={{ fontSize: '0.78rem', fontWeight: 800, color: PFMS.ink, textTransform: 'uppercase', letterSpacing: '0.02em', mb: 0.75 }}>{label}</Typography>
+      <Typography sx={stacked
+        ? { fontSize: '0.82rem', fontWeight: 700, color: PFMS.ink, mb: 0.75 }
+        : { fontSize: '0.78rem', fontWeight: 800, color: PFMS.ink, textTransform: 'uppercase', letterSpacing: '0.02em', mb: 0.75 }}>{label}</Typography>
       <input ref={fileRef} type="file" accept={accept} hidden {...inputProps}
         onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; pick(f); }} />
       {doc?.fileUrl ? (

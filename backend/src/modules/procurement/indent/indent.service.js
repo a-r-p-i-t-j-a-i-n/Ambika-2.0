@@ -16,7 +16,7 @@ import { generateIndentNumber } from '../../../utils/docNumberGenerator.js';
 import { assertPurchasable } from '../purchase-item-guard.js';
 import {
   QUOTATION_FMS_STEPS, QUOTATION_STEP_STATES, quotationStepFilter, isDownstreamOfQuotation,
-  quoteComparativePlannedAt, quotationStepDone,
+  quoteComparativePlannedAt, quotationStepDone, heldQuoteItemIds,
 } from './quotationSteps.js';
 import { ITEM_VENDOR_SOURCE } from './itemVendor.js';
 import {
@@ -329,19 +329,56 @@ const resolveNotRequiredVendorPicks = async (indent, raw, eligibleItemIds) => {
       }
       continue;
     }
-    open.push({ item, vendorId });
+    open.push({ item, vendorId, newVendor: q.newVendor === true });
   }
   if (!open.length) return picks;
   const history = await vendorHistoryForItems(open.map((o) => o.item));
-  for (const { item, vendorId } of open) {
+  // "Select New Vendor" picks: any ACTIVE vendor of the Vendor Master.
+  const newIds = [...new Set(open.filter((o) => o.newVendor && o.vendorId).map((o) => o.vendorId))];
+  const masters = newIds.length
+    ? new Map((await Vendor.find({ _id: { $in: newIds }, isDeleted: { $ne: true } }).select('name isActive').lean())
+      .map((v) => [String(v._id), v]))
+    : new Map();
+  for (const { item, vendorId, newVendor } of open) {
     const list = history.get(String(item._id)) || [];
+    const lineNo = num(item.itemLineNo) || (indent.items.findIndex((it) => String(it._id) === String(item._id)) + 1);
+    const ref = buildItemDisplayNumber(indent.indentNumber, lineNo);
+    const chosen = list.find((h) => String(h.vendorId) === vendorId);
+    if (!chosen && newVendor && vendorId) {
+      const v = masters.get(vendorId);
+      if (!v || v.isActive === false) {
+        throw new AppError(`The vendor selected for "${item.itemName}" is not an active vendor in the Vendor Master`, 400);
+      }
+      picks.push({ item, ref, vendorId, vendorName: v.name || '', isNewVendor: true });
+      continue;
+    }
     const problem = historyVendorProblem({ history: list, vendorId, itemName: item.itemName });
     if (problem) throw new AppError(problem, 400);
-    const chosen = list.find((h) => String(h.vendorId) === vendorId);
-    const lineNo = num(item.itemLineNo) || (indent.items.findIndex((it) => String(it._id) === String(item._id)) + 1);
-    picks.push({ item, ref: buildItemDisplayNumber(indent.indentNumber, lineNo), vendorId, vendorName: chosen.vendorName });
+    picks.push({ item, ref, vendorId, vendorName: chosen.vendorName });
   }
   return picks;
+};
+
+/**
+ * Put each "Quote Required? = No" vendor pick on its item (the same place — and PO_PREPARATION source — as the
+ * Pending-for-PO pick), so Step 1.3 and the PO use it with no further selection. Logs each change.
+ */
+const applyNotRequiredPicks = (indent, picks, user, pickedAt = new Date()) => {
+  picks.forEach((p) => {
+    const it = p.item;
+    if (String(it.vendorId || '') === p.vendorId && it.vendorSource === ITEM_VENDOR_SOURCE.PO_PREPARATION) return;
+    const was = it.vendorId && it.vendorName ? ` (was ${it.vendorName})` : '';
+    it.vendorId = p.vendorId;
+    it.vendorName = p.vendorName;
+    it.vendorSource = ITEM_VENDOR_SOURCE.PO_PREPARATION;
+    it.vendorSelectedAt = pickedAt;
+    it.vendorSelectedById = user?._id || null;
+    indent.activityTimeline.push({
+      action: 'ITEM_VENDOR',
+      description: `${p.ref}: vendor selected — ${p.vendorName} (quotation not required, ${p.isNewVendor ? 'new vendor for this item, from the Vendor Master' : 'from purchase history'})${was}`,
+      actorId: user?._id,
+    });
+  });
 };
 
 // Normalise an incoming payload into the canonical items[] shape. Falls back to
@@ -924,19 +961,22 @@ export const indentService = {
       && !indent.quotationApprovalStep?.skipped)
       || (!!indent.quotationApprovalStep?.partial && step13HoldsDecisions
         && [INDENT_OVERALL_STATUS.QUOTATION_APPROVED, INDENT_OVERALL_STATUS.PARTIAL_PO_CREATED].includes(indent.overallStatus));
-    if (step13Approved && data.statusDone !== 'YES') {
-      throw new AppError('The quotation has already been approved (Step 1.3) — Step 1.2 cannot be changed to "Quote Not Required"', 400);
-    }
-    // Once a PO was raised (or the service moved on), the only Step 1.2 edit left
-    // is the file correction after an approved quotation, which keeps the status.
-    // Anything else would move the indent back (PO_READY → QUOTATION_APPROVED /
-    // QUOTE_RECEIVED) — e.g. a retried "Quote Not Required" submit.
-    if (isDownstreamOfQuotation(indent) && !(step13Approved && data.statusDone === 'YES')) {
-      throw new AppError(`Indent ${indent.indentNumber || ''} has already moved past the quotation steps (${indent.overallStatus}) — Step 1.2 can no longer be changed`.replace('  ', ' '), 400);
-    }
     // Save only if no other request moved the indent since it was read (a
-    // concurrent Step 1.3 approval or PO creation) — see the save below.
+    // concurrent Step 1.3 approval or PO creation) — see saveGuarded.
     const statusWhenRead = indent.overallStatus;
+    const saveGuarded = async () => {
+      indent.$where = { overallStatus: statusWhenRead };
+      try {
+        return await indent.save();
+      } catch (err) {
+        if (['DocumentNotFoundError', 'VersionError', 'ParallelSaveError'].includes(err?.name)) {
+          throw new AppError(`Indent ${indent.indentNumber || ''} was just updated by someone else — refresh and try again`.replace('  ', ' '), 409);
+        }
+        throw err;
+      }
+    };
+    const plain = (v) => (v?.toObject ? v.toObject() : (v || {}));
+    const isServiceIndent = indent.requestType === INDENT_REQUEST_TYPE.INTERNAL_SERVICE;
 
     const vendors = Array.isArray(data.vendors) && data.vendors.length
       ? buildVendorQuotes(data.vendors)
@@ -953,6 +993,103 @@ export const indentService = {
     const incomingItemQuotations = Array.isArray(data.itemQuotations)
       ? data.itemQuotations.filter((q) => !q.itemId || eligibleItemIds.has(String(q.itemId)))
       : [];
+
+    // ── HOLD (item-wise) ──
+    // Items the doer left unticked are HELD at Step 1.2; the ticked ones go on as
+    // submitted (quoted → Step 1.3, "Quote Not Required" → PO creation). Held items
+    // are in no later step and never PO-eligible (heldQuoteItemIds) until resumed;
+    // the indent stays on the Step 1.2 queue meanwhile. Item-wise needs keyed rows
+    // on a material indent — anything else holds the whole indent (below).
+    const heldItemIds = [...new Set((Array.isArray(data.heldItemIds) ? data.heldItemIds : [])
+      .map(String).filter((hid) => eligibleItemIds.has(hid)))];
+    const heldSet = new Set(heldItemIds);
+    const prevHeld = heldQuoteItemIds(indent);
+    const itemWiseHold = !isServiceIndent && !multiVendor && incomingItemQuotations.length > 0
+      && incomingItemQuotations.every((q) => q.itemId);
+    const nameOf = (hid) => indent.items.id?.(hid)?.itemName || 'item';
+
+    // ── RESUME — items held earlier while the rest of the indent already moved on
+    // (Step 1.3 decided something, or a PO was raised). Only the held items are
+    // processed; every item that went ahead keeps exactly what it has.
+    const decided = step13Approved || step13HoldsDecisions || isDownstreamOfQuotation(indent);
+    if (prevHeld.size && decided && itemWiseHold) {
+      const extra = heldItemIds.filter((hid) => !prevHeld.has(hid));
+      if (extra.length) {
+        throw new AppError(`${extra.map(nameOf).join(', ')} already moved on from Receive Quote — only the items on hold can stay on hold`, 400);
+      }
+      const released = [...prevHeld].filter((hid) => !heldSet.has(hid) && eligibleItemIds.has(hid));
+      const releasedSet = new Set(released);
+      const built = buildItemQuotations(incomingItemQuotations
+        .filter((q) => releasedSet.has(String(q.itemId)) || heldSet.has(String(q.itemId))));
+      await tagQuotationVendors(indent, built);
+      const releasedRows = built.filter((r) => releasedSet.has(String(r.itemId)));
+      const heldRows = built.filter((r) => heldSet.has(String(r.itemId)));
+      const notSent = released.find((hid) => !releasedRows.some((r) => String(r.itemId) === hid));
+      if (notSent) {
+        throw new AppError(`"${nameOf(notSent)}" was ticked but its quotation details were not sent — refresh and try again`, 400);
+      }
+      const noFile = releasedRows.find((r) => r.statusDone === 'YES' && !r.quotationDocuments.length);
+      if (noFile) {
+        throw new AppError(`At least one quotation file is required for each item marked Yes (missing for "${noFile.itemName || 'item'}")`, 400);
+      }
+      const picks = await resolveNotRequiredVendorPicks(indent, incomingItemQuotations, releasedSet);
+      applyNotRequiredPicks(indent, picks, user);
+
+      const prevStep = plain(indent.quoteComparativeStep);
+      const quotedReleased = releasedRows.filter((r) => r.statusDone !== 'QUOTE_NOT_REQUIRED');
+      const keptRows = (prevStep.itemQuotations || []).filter((r) => !releasedSet.has(String(r.itemId)));
+      const stillHeld = heldItemIds.length > 0;
+      indent.quoteComparativeStep = {
+        ...prevStep,
+        statusDone: quotedReleased.length ? 'YES' : (prevStep.statusDone || 'YES'),
+        itemQuotations: [...keptRows, ...releasedRows],
+        quotationDocuments: [...(prevStep.quotationDocuments || []), ...releasedRows.flatMap((r) => r.quotationDocuments)],
+        hold: stillHeld,
+        heldItemIds,
+        heldItemQuotations: heldRows,
+        holdAt: stillHeld ? (prevStep.holdAt || new Date()) : null,
+        holdBy: stillHeld ? (prevStep.holdBy || user?._id || null) : null,
+        updatedBy: user?._id,
+      };
+      // A resumed QUOTED item owes Step 1.3 a decision: the step reopens as partial
+      // (its earlier decisions — and the items already on POs — are kept).
+      if (quotedReleased.length) {
+        indent.quoteStep = { ...plain(indent.quoteStep), status: QUOTE_STEP_STATUS.RECEIVED };
+        const prev13 = plain(indent.quotationApprovalStep);
+        indent.quotationApprovalStep = prev13.skipped
+          ? { stepNo: 'Step 1.3', stepName: 'Approved Quotation 1.03', statusDone: null, partial: true, skipped: false, skippedReason: '', updatedBy: user?._id }
+          : { ...prev13, statusDone: null, partial: true, updatedBy: user?._id };
+      }
+      // A newly released item has no PO yet.
+      if (released.length && indent.overallStatus === INDENT_OVERALL_STATUS.PO_READY) {
+        indent.overallStatus = INDENT_OVERALL_STATUS.PARTIAL_PO_CREATED;
+      }
+      indent.updatedBy = user?._id;
+      const nrCount = releasedRows.length - quotedReleased.length;
+      const outcome = [
+        quotedReleased.length ? `${quotedReleased.length} quoted → Approved Quotation (1.3)` : '',
+        nrCount ? `${nrCount} quotation not required → PO creation` : '',
+      ].filter(Boolean).join(', ');
+      indent.activityTimeline.push({
+        action: 'QUOTE_COMPARATIVE_RESUME',
+        description: released.length
+          ? `Step 1.2 — resumed ${released.length} held item${released.length === 1 ? '' : 's'} (${released.map(nameOf).join(', ')}): ${outcome}${stillHeld ? ` · ${heldItemIds.length} still on hold` : ''}`
+          : `Step 1.2 — ${heldItemIds.length} item${heldItemIds.length === 1 ? '' : 's'} still on hold (details saved)`,
+        actorId: user?._id,
+      });
+      return saveGuarded();
+    }
+
+    if (step13Approved && data.statusDone !== 'YES') {
+      throw new AppError('The quotation has already been approved (Step 1.3) — Step 1.2 cannot be changed to "Quote Not Required"', 400);
+    }
+    // Once a PO was raised (or the service moved on), the only Step 1.2 edit left
+    // is the file correction after an approved quotation, which keeps the status.
+    // Anything else would move the indent back (PO_READY → QUOTATION_APPROVED /
+    // QUOTE_RECEIVED) — e.g. a retried "Quote Not Required" submit.
+    if (isDownstreamOfQuotation(indent) && !(step13Approved && data.statusDone === 'YES')) {
+      throw new AppError(`Indent ${indent.indentNumber || ''} has already moved past the quotation steps (${indent.overallStatus}) — Step 1.2 can no longer be changed`.replace('  ', ' '), 400);
+    }
     // An item already on a PO cannot change between "quote required" and "not required" any more.
     const savedQuotePath = new Map((indent.quoteComparativeStep?.itemQuotations || []).filter((q) => q.itemId).map((q) => [String(q.itemId), q.statusDone]));
     const pathChanged = incomingItemQuotations.find((q) => {
@@ -970,26 +1107,24 @@ export const indentService = {
     // Who quoted: each file's vendor resolved against the Vendor Master.
     await tagQuotationVendors(indent, itemQuotations);
 
-    // HOLD — the doer unticked items: the WHOLE indent waits at Step 1.2. Saves
-    // which items are held and the quotation files given so far (a draft of the
-    // ticked items), and nothing else: statusDone stays null, the indent stays
-    // QUOTE_PENDING, its doer task stays open, nothing reaches Step 1.3 / PO.
-    // Ticking every item and submitting again runs the normal flow below, which
-    // clears the hold.
-    const heldItemIds = [...new Set((Array.isArray(data.heldItemIds) ? data.heldItemIds : [])
-      .map(String).filter((hid) => eligibleItemIds.has(hid)))];
-    if (heldItemIds.length) {
+    const activeIds = [...eligibleItemIds].filter((hid) => !heldSet.has(hid));
+    // HOLD, whole indent — every item unticked (or a shape that cannot be held
+    // item-wise): saves which items are held and the files given so far, and
+    // nothing else: statusDone stays null, the indent stays QUOTE_PENDING, its doer
+    // task stays open, nothing reaches Step 1.3 / PO. Ticking items and submitting
+    // again sends them on.
+    if (heldItemIds.length && (!activeIds.length || !itemWiseHold)) {
       if (indent.overallStatus !== INDENT_OVERALL_STATUS.QUOTE_PENDING) {
         throw new AppError(`Indent ${indent.indentNumber || ''} is past Receive Quote (${indent.overallStatus}) — its items can no longer be put on hold`.replace('  ', ' '), 400);
       }
-      const prevStep = indent.quoteComparativeStep?.toObject?.() || indent.quoteComparativeStep || {};
-      const heldNames = heldItemIds.map((hid) => indent.items.id?.(hid)?.itemName || 'item');
+      const prevStep = plain(indent.quoteComparativeStep);
       indent.quoteComparativeStep = {
         ...prevStep,
         stepNo: 'Step 1.2',
         stepName: 'Receive Quote & Make Comparative 1.02',
         statusDone: null,
         itemQuotations: itemQuotations.length ? itemQuotations : (prevStep.itemQuotations || []),
+        heldItemQuotations: [],
         updatedBy: user?._id,
         remarks: data.remarks ?? prevStep.remarks ?? '',
         hold: true,
@@ -1000,32 +1135,41 @@ export const indentService = {
       indent.updatedBy = user?._id;
       indent.activityTimeline.push({
         action: 'QUOTE_COMPARATIVE_HOLD',
-        description: `Step 1.2 on hold — ${heldItemIds.length} item${heldItemIds.length === 1 ? '' : 's'} held (${heldNames.join(', ')}); the indent waits at Receive Quote`,
+        description: `Step 1.2 on hold — ${heldItemIds.length} item${heldItemIds.length === 1 ? '' : 's'} held (${heldItemIds.map(nameOf).join(', ')}); the indent waits at Receive Quote`,
         actorId: user?._id,
       });
-      indent.$where = { overallStatus: statusWhenRead };
-      try {
-        return await indent.save();
-      } catch (err) {
-        if (['DocumentNotFoundError', 'VersionError', 'ParallelSaveError'].includes(err?.name)) {
-          throw new AppError(`Indent ${indent.indentNumber || ''} was just updated by someone else — refresh and try again`.replace('  ', ' '), 409);
-        }
-        throw err;
-      }
+      return saveGuarded();
     }
-    const wasOnHold = !!indent.quoteComparativeStep?.hold;
+    if (heldItemIds.length && decided) {
+      throw new AppError(`Indent ${indent.indentNumber || ''} has already moved on from Receive Quote — its items can no longer be put on hold`.replace('  ', ' '), 400);
+    }
+
+    // The items going ahead in this submit (all of them when nothing is held).
+    const activeSet = new Set(activeIds);
+    const incomingActive = heldItemIds.length
+      ? incomingItemQuotations.filter((q) => !heldSet.has(String(q.itemId)))
+      : incomingItemQuotations;
+    const activeQuotations = heldItemIds.length
+      ? itemQuotations.filter((r) => !heldSet.has(String(r.itemId)))
+      : itemQuotations;
+    const heldDraftRows = heldItemIds.length ? itemQuotations.filter((r) => heldSet.has(String(r.itemId))) : [];
+    // The step's outcome is that of the items going ahead.
+    const statusDone = heldItemIds.length
+      ? (incomingActive.every((q) => q.statusDone === 'QUOTE_NOT_REQUIRED') ? 'QUOTE_NOT_REQUIRED' : 'YES')
+      : data.statusDone;
+    const wasOnHold = prevHeld.size > 0 || !!indent.quoteComparativeStep?.hold;
     // "Quote Required? = No" items: the mandatory vendor, validated against the
     // item's purchase history.
-    const notRequiredPicks = await resolveNotRequiredVendorPicks(indent, incomingItemQuotations, eligibleItemIds);
-    const hasItemQuotations = itemQuotations.length > 0;
+    const notRequiredPicks = await resolveNotRequiredVendorPicks(indent, incomingActive, activeSet);
+    const hasItemQuotations = activeQuotations.length > 0;
     // Quote path of the items: "no quotation" items are released to PO now, quoted ones wait for Step 1.3.
     // Material indents only (an internal-service indent is approved in full), item-wise only.
-    const split = splitByQuoteNeed([...eligibleItemIds], incomingItemQuotations);
+    const split = splitByQuoteNeed(activeIds, incomingActive);
     const releaseNotRequired = split.mixed && hasItemQuotations && !multiVendor
       && indent.requestType !== INDENT_REQUEST_TYPE.INTERNAL_SERVICE;
     // Aggregate all item-wise files so the legacy quotationDocuments[] field
     // stays populated for older screens.
-    const itemDocs = itemQuotations.flatMap((iq) => iq.quotationDocuments);
+    const itemDocs = activeQuotations.flatMap((iq) => iq.quotationDocuments);
 
     // Simple multi-file upload: collect all valid documents (fall back to the
     // single legacy upload if only that was sent).
@@ -1062,14 +1206,14 @@ export const indentService = {
     // or QUOTE_NOT_REQUIRED. Proof = ≥1 file per item (item-wise) OR ≥1 uploaded
     // document (flat) OR ≥1 vendor RECEIVED (multi-vendor).
     const hasReceivedVendor = vendors.some((v) => v.quotationStatus === VENDOR_QUOTE_STATUS.RECEIVED);
-    if (data.statusDone === 'YES') {
+    if (statusDone === 'YES') {
       if (multiVendor) {
         if (!hasReceivedVendor) {
           throw new AppError('At least one vendor quotation must be marked RECEIVED when status is Yes', 400);
         }
       } else if (hasItemQuotations) {
         // Only items marked YES need a file; QUOTE_NOT_REQUIRED items are optional.
-        const missing = itemQuotations.find((iq) => iq.statusDone === 'YES' && !iq.quotationDocuments.length);
+        const missing = activeQuotations.find((iq) => iq.statusDone === 'YES' && !iq.quotationDocuments.length);
         if (missing) {
           throw new AppError(`At least one quotation file is required for each item marked Yes (missing for "${missing.itemName || 'item'}")`, 400);
         }
@@ -1089,15 +1233,21 @@ export const indentService = {
     indent.quoteComparativeStep = {
       stepNo: 'Step 1.2',
       stepName: 'Receive Quote & Make Comparative 1.02',
-      statusDone: data.statusDone,
+      statusDone,
       quotationUploaded: mirrorDoc,
       quotationDocuments: multiVendor ? [] : legacyDocuments,
-      itemQuotations,
+      itemQuotations: activeQuotations,
       legacyQuotationDocuments: retainedLegacyDocs,
       vendors,
       actualAt,
       updatedBy: user?._id,
       remarks: data.remarks || '',
+      // Items left unticked wait at Step 1.2 (held) while the rest go on.
+      hold: heldItemIds.length > 0,
+      heldItemIds,
+      heldItemQuotations: heldDraftRows,
+      holdAt: heldItemIds.length ? new Date() : null,
+      holdBy: heldItemIds.length ? (user?._id || null) : null,
     };
 
     // Vendor for every "Quote Required? = No" item, held on the item itself (the
@@ -1105,22 +1255,8 @@ export const indentService = {
     // Step 1.3 and the PO use it with no further selection. An item whose quote
     // is required again drops a vendor pre-selected this way.
     const pickedAt = new Date();
-    notRequiredPicks.forEach((p) => {
-      const it = p.item;
-      if (String(it.vendorId || '') === p.vendorId && it.vendorSource === ITEM_VENDOR_SOURCE.PO_PREPARATION) return;
-      const was = it.vendorId && it.vendorName ? ` (was ${it.vendorName})` : '';
-      it.vendorId = p.vendorId;
-      it.vendorName = p.vendorName;
-      it.vendorSource = ITEM_VENDOR_SOURCE.PO_PREPARATION;
-      it.vendorSelectedAt = pickedAt;
-      it.vendorSelectedById = user?._id || null;
-      indent.activityTimeline.push({
-        action: 'ITEM_VENDOR',
-        description: `${p.ref}: vendor selected — ${p.vendorName} (quotation not required, from purchase history)${was}`,
-        actorId: user?._id,
-      });
-    });
-    incomingItemQuotations.forEach((q) => {
+    applyNotRequiredPicks(indent, notRequiredPicks, user, pickedAt);
+    incomingActive.forEach((q) => {
       if (q.statusDone === 'QUOTE_NOT_REQUIRED' || !q.itemId) return;
       const it = indent.items.id?.(q.itemId);
       if (!it || it.vendorSource !== ITEM_VENDOR_SOURCE.PO_PREPARATION || it.procurementStatus === ITEM_PROCUREMENT_STATUS.PO_CREATED) return;
@@ -1133,7 +1269,7 @@ export const indentService = {
 
     // Keep the legacy quoteStep in sync so the quotation-approval guard and
     // existing views stay consistent.
-    const quoteStatus = data.statusDone === 'YES' ? QUOTE_STEP_STATUS.RECEIVED : QUOTE_STEP_STATUS.NOT_REQUIRED;
+    const quoteStatus = statusDone === 'YES' ? QUOTE_STEP_STATUS.RECEIVED : QUOTE_STEP_STATUS.NOT_REQUIRED;
     indent.quoteStep = {
       ...(indent.quoteStep?.toObject?.() || indent.quoteStep || {}),
       status: quoteStatus,
@@ -1147,11 +1283,14 @@ export const indentService = {
     indent.updatedBy = user?._id;
     indent.activityTimeline.push({
       action: 'QUOTE_COMPARATIVE',
-      description: `Step 1.2 — ${data.statusDone}${multiVendor ? ` (${vendors.length} vendor quote(s))` : ''}${wasOnHold ? ' · released from hold' : ''}`,
+      description: `Step 1.2 — ${statusDone}${multiVendor ? ` (${vendors.length} vendor quote(s))` : ''}`
+        + (heldItemIds.length
+          ? ` · ${activeIds.length} item${activeIds.length === 1 ? '' : 's'} submitted and moved on; ${heldItemIds.length} on hold at Receive Quote (${heldItemIds.map(nameOf).join(', ')})`
+          : (wasOnHold ? ' · released from hold' : '')),
       actorId: user?._id,
     });
 
-    if (data.statusDone === 'YES' && step13Approved) {
+    if (statusDone === 'YES' && step13Approved) {
       // Correction to Step 1.2 after the quotation was approved: keep the
       // downstream workflow status and the Step 1.3 approval exactly as they are.
       indent.activityTimeline.push({
@@ -1159,7 +1298,7 @@ export const indentService = {
         description: `Step 1.2 updated after quotation approval — workflow status kept at ${indent.overallStatus}`,
         actorId: user?._id,
       });
-    } else if (data.statusDone === 'YES' && releaseNotRequired) {
+    } else if (statusDone === 'YES' && releaseNotRequired) {
       // MIXED indent: the items answered "Quote Required? = No" (vendor picked above) have no quotation to approve, so they
       // go STRAIGHT to PO creation (Pending for PO); only the quoted items wait for Step 1.3. The step is opened as a
       // PARTIAL one — it stays on the Step 1.3 queue, and the status rolls up as the items get their POs.
@@ -1180,7 +1319,7 @@ export const indentService = {
         description: `Step 1.2 — ${split.notRequired.length} item${split.notRequired.length === 1 ? '' : 's'} need no quotation and moved straight to PO creation; ${split.quoted.length} quoted item${split.quoted.length === 1 ? '' : 's'} wait for Approved Quotation (Step 1.3)`,
         actorId: user?._id,
       });
-    } else if (data.statusDone === 'YES') {
+    } else if (statusDone === 'YES') {
       indent.overallStatus = INDENT_OVERALL_STATUS.QUOTE_RECEIVED;
       // Every item needs a quotation again (an earlier "no quotation" split is gone): the open Step 1.3 is a plain pending one.
       if (indent.quotationApprovalStep?.partial && !indent.quotationApprovalStep?.skipped) {
@@ -1411,7 +1550,8 @@ export const indentService = {
       })]);
       const poed = [...eligible].filter((id) => indent.items.id?.(id)?.procurementStatus === ITEM_PROCUREMENT_STATUS.PO_CREATED).length;
       overallStatus = eligible.size
-        ? statusAfterApproval({ partial: !complete, approvedItemCount: eligible.size, poedItemCount: poed })
+        // Items still held at Step 1.2 keep the indent from PO_READY, like a partial Step 1.3.
+        ? statusAfterApproval({ partial: !complete || heldQuoteItemIds(indent).size > 0, approvedItemCount: eligible.size, poedItemCount: poed })
         : INDENT_OVERALL_STATUS.QUOTE_RECEIVED;
     }
 

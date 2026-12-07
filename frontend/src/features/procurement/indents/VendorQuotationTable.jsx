@@ -56,6 +56,9 @@ const MobileLabel = ({ children }) => (
   </Typography>
 );
 
+// The last entry of a "Quote Required = No" vendor list: switch to the Vendor Master.
+const NEW_VENDOR_OPTION = { isNewVendorAction: true, vendorId: '__new_vendor__', vendorName: 'Select New Vendor' };
+
 const VendorQuotationTable = ({
   rows,
   accept,
@@ -69,6 +72,10 @@ const VendorQuotationTable = ({
   historyByItem = {},
   historyLoading = false,
   historyError = false,
+  // "Select New Vendor": the Vendor Master list ({ _id, name, vendorCode }) for a
+  // "Quote Required = No" item whose vendor never supplied it before.
+  allVendors = [],
+  allVendorsLoading = false,
   // Optional item selection (Hold): `row.selected === false` = held.
   //   onToggleSelect(idx), onToggleAll(checked)
   onToggleSelect,
@@ -322,52 +329,91 @@ const VendorQuotationTable = ({
                   const current = row.vendor || null;
                   const inHistory = !current || history.some((h) => String(h.vendorId) === String(current._id));
                   const empty = loaded && !historyLoading && history.length === 0;
-                  const stale = !!current && loaded && !inHistory && !row.vendorLocked;
+                  // A vendor outside the purchase history = a NEW vendor for this item (from the Vendor Master).
+                  const isNew = !!current && loaded && !inHistory;
+                  // "Select New Vendor" switches the list to the whole Vendor Master.
+                  const masterMode = !!row.newVendorMode || isNew;
+                  const masterOptions = allVendors.map((v) => ({ vendorId: v._id, vendorName: v.name, vendorCode: v.vendorCode || '', master: true }));
+                  const options = masterMode ? masterOptions : [...history, NEW_VENDOR_OPTION];
+                  const value = current
+                    ? (options.find((h) => h.vendorId && String(h.vendorId) === String(current._id)) || { vendorId: current._id, vendorName: current.name })
+                    : null;
                   return (
                     <Box sx={{ mb: 0.75 }} data-testid={`quote-nr-vendor-${idx}`}>
                       <Autocomplete
                         size="small"
                         sx={{ maxWidth: 440 }}
-                        options={history}
-                        loading={historyLoading}
+                        options={options}
+                        loading={masterMode ? allVendorsLoading : historyLoading}
                         disabled={row.vendorLocked || (!loaded && !historyError)}
-                        value={history.find((h) => current && String(h.vendorId) === String(current._id)) || current}
-                        onChange={(_e, h) => onPatchRow(idx, { vendor: h ? { _id: h.vendorId, name: h.vendorName } : null })}
-                        getOptionLabel={(o) => (o?.vendorName || o?.name || '') + (o?.vendorCode ? ` (${o.vendorCode})` : '')}
-                        isOptionEqualToValue={(o, v) => String(o.vendorId || o._id) === String(v.vendorId || v._id)}
-                        noOptionsText={historyLoading ? 'Loading previous vendors…' : 'No previous vendors found for this item'}
-                        renderOption={(props, o) => (
+                        value={value}
+                        // "Select New Vendor" is always offered, whatever is typed.
+                        filterOptions={(opts, state) => {
+                          const q = state.inputValue.trim().toLowerCase();
+                          const hit = (o) => !q || `${o.vendorName || ''} ${o.vendorCode || ''}`.toLowerCase().includes(q);
+                          return [...opts.filter((o) => !o.isNewVendorAction && hit(o)), ...opts.filter((o) => o.isNewVendorAction)];
+                        }}
+                        onChange={(_e, h) => {
+                          if (h?.isNewVendorAction) { onPatchRow(idx, { newVendorMode: true, vendor: null }); return; }
+                          onPatchRow(idx, { vendor: h ? { _id: h.vendorId, name: h.vendorName } : null });
+                        }}
+                        getOptionLabel={(o) => (o?.isNewVendorAction ? '' : (o?.vendorName || o?.name || '') + (o?.vendorCode ? ` (${o.vendorCode})` : ''))}
+                        isOptionEqualToValue={(o, v) => !o.isNewVendorAction && String(o.vendorId || o._id) === String(v.vendorId || v._id)}
+                        noOptionsText={masterMode
+                          ? (allVendorsLoading ? 'Loading vendors…' : 'No vendor found in the Vendor Master')
+                          : (historyLoading ? 'Loading previous vendors…' : 'No previous vendors found for this item')}
+                        renderOption={(props, o) => (o.isNewVendorAction ? (
+                          <li {...props} key="__new_vendor__" data-testid={`quote-nr-select-new-${idx}`}
+                            style={{ ...props.style, borderTop: history.length ? `1px solid ${PFMS.line}` : 'none' }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, color: 'primary.main', py: 0.25 }}>
+                              <Plus size={15} />
+                              <Box>
+                                <Typography sx={{ fontSize: '0.84rem', fontWeight: 800, lineHeight: 1.3 }}>Select New Vendor</Typography>
+                                <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub, lineHeight: 1.3 }}>Choose any vendor from the Vendor Master</Typography>
+                              </Box>
+                            </Box>
+                          </li>
+                        ) : (
                           <li {...props} key={o.vendorId} data-testid={`quote-nr-option-${idx}`}>
                             <Box sx={{ minWidth: 0 }}>
                               <Typography sx={{ fontSize: '0.84rem', fontWeight: 700, lineHeight: 1.3 }}>
                                 {o.vendorName}{o.vendorCode ? <Box component="span" sx={{ color: PFMS.sub, fontWeight: 600 }}>{` · ${o.vendorCode}`}</Box> : null}
                               </Typography>
-                              <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub, lineHeight: 1.3 }}>{historyCaption(o)}</Typography>
+                              {o.master ? null : <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub, lineHeight: 1.3 }}>{historyCaption(o)}</Typography>}
                             </Box>
                           </li>
-                        )}
+                        ))}
                         renderInput={(params) => (
                           <TextField
                             {...params}
-                            placeholder={empty ? 'No previous vendors found for this item' : 'Select vendor (previous suppliers) *'}
-                            error={!row.vendorLocked && (stale || (!current && loaded && !historyLoading))}
+                            autoFocus={!!row.newVendorMode && !current}
+                            placeholder={masterMode ? 'Search the Vendor Master *' : (empty ? 'No previous vendors — pick “Select New Vendor”' : 'Select vendor (previous suppliers) *')}
+                            error={!row.vendorLocked && !current && loaded && !historyLoading}
                             inputProps={{ ...params.inputProps, 'data-testid': `quote-nr-vendor-input-${idx}` }}
                           />
                         )}
                       />
-                      {empty && (
+                      {masterMode && !row.vendorLocked && (
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 0.25 }}>
+                          <Typography variant="caption" sx={{ color: PFMS.sub }} data-testid={`quote-nr-new-note-${idx}`}>
+                            {current ? 'New vendor for this item — picked from the Vendor Master.' : 'Pick any vendor from the Vendor Master.'}
+                          </Typography>
+                          {history.length > 0 && (
+                            <Button size="small" variant="text" onClick={() => onPatchRow(idx, { newVendorMode: false, vendor: null })}
+                              sx={{ minHeight: 0, py: 0, px: 0.5, fontSize: '0.72rem', fontWeight: 700 }}>
+                              Back to previous vendors
+                            </Button>
+                          )}
+                        </Box>
+                      )}
+                      {empty && !masterMode && (
                         <Typography variant="caption" sx={{ display: 'block', color: 'error.main', mt: 0.25 }} data-testid={`quote-nr-empty-${idx}`}>
-                          No previous vendors found for this item — set Quote Required to Yes and add quotations.
+                          No previous vendors found for this item — choose “Select New Vendor” to pick one from the Vendor Master.
                         </Typography>
                       )}
                       {historyError && !loaded && (
                         <Typography variant="caption" sx={{ display: 'block', color: 'error.main', mt: 0.25 }} data-testid={`quote-nr-error-${idx}`}>
                           Could not load this item&apos;s previous vendors — reopen the form.
-                        </Typography>
-                      )}
-                      {stale && (
-                        <Typography variant="caption" sx={{ display: 'block', color: 'error.main', mt: 0.25 }} data-testid={`quote-nr-stale-${idx}`}>
-                          {current.name} is not in this item&apos;s purchase history — select one of its previous vendors.
                         </Typography>
                       )}
                       {row.vendorLocked && (

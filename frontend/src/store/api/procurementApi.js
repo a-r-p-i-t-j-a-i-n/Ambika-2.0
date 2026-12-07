@@ -25,6 +25,9 @@ const deleteRequest = (base) => (arg) => {
   return { url: `${base}/${id}`, method: 'DELETE', ...(reason ? { body: { reason } } : {}) };
 };
 
+// What a new PO changes — refreshed after a PO is created.
+export const PO_CREATED_TAGS = ['PurchaseOrder', 'RateChange', 'Vendor', 'Pricing', 'PurchaseOrderStats', 'Indent', 'IndentStats'];
+
 export const procurementApi = baseApi.injectEndpoints({
   endpoints: (builder) => ({
     // ── Indents ──────────────────────────────────────────────
@@ -35,6 +38,12 @@ export const procurementApi = baseApi.injectEndpoints({
     getIndentStats: builder.query({
       query: () => '/procurement/indents/stats',
       providesTags: ['IndentStats'],
+    }),
+    // Saved Drafts — every saved draft across Purchase (indent, held quotation, PO, GRN, QC, voucher).
+    // Refreshes whenever any of those records changes.
+    getSavedDrafts: builder.query({
+      query: (params = {}) => ({ url: '/procurement/saved-drafts', params }),
+      providesTags: ['Indent', 'PurchaseOrder', 'Grn', 'IncomingQc', 'Voucher'],
     }),
     getIndent: builder.query({
       query: (id) => `/procurement/indents/${id}`,
@@ -131,7 +140,13 @@ export const procurementApi = baseApi.injectEndpoints({
     // New PO form item-picker → one vendor, hand-picked approved items.
     createPurchaseOrderFromItems: builder.mutation({
       query: (body) => ({ url: '/procurement/purchase-orders/create-from-items', method: 'POST', body }),
-      invalidatesTags: ['PurchaseOrder', 'RateChange', 'Vendor', 'Pricing', 'PurchaseOrderStats', 'Indent', 'IndentStats'],
+      invalidatesTags: PO_CREATED_TAGS,
+    }),
+    // Same, without refreshing anything: the New PO form saves one PO per vendor in a
+    // row and refreshes the lists ONCE when all are done (invalidatePoCreated) — not
+    // after every PO, which reloaded every list (and the open form's own data) mid-save.
+    createPurchaseOrderFromItemsQuiet: builder.mutation({
+      query: (body) => ({ url: '/procurement/purchase-orders/create-from-items', method: 'POST', body }),
     }),
     // Returns a PDF Blob (no DB write). On error the backend sends JSON, so branch
     // the responseHandler on response.ok to surface a readable error message.
@@ -141,6 +156,17 @@ export const procurementApi = baseApi.injectEndpoints({
         method: 'POST',
         body,
         responseHandler: async (response) => (response.ok ? response.blob() : response.json()),
+      }),
+    }),
+    // Approver's review PDF of a saved PO: signed (signature + stamp as on
+    // approval) only for someone who may decide it. Returns { blob, signed }.
+    approvalPreviewPurchaseOrderPdf: builder.mutation({
+      query: (id) => ({
+        url: `/procurement/purchase-orders/${id}/approval-preview-pdf`,
+        method: 'POST',
+        responseHandler: async (response) => (response.ok
+          ? { blob: await response.blob(), signed: response.headers.get('X-Signature-Preview') === 'applied' }
+          : response.json()),
       }),
     }),
     updatePurchaseOrder: builder.mutation({
@@ -162,13 +188,19 @@ export const procurementApi = baseApi.injectEndpoints({
       invalidatesTags: (_r, _e, arg) => ['PurchaseOrder', 'RateChange', 'PurchaseOrderStats', 'Indent', 'IndentStats', 'FmsTasks', { type: 'PurchaseOrder', id: deleteArgs(arg).id }],
     }),
     // Draft → submitted for approval (waits in PO Approval; never approves).
+    // "PI Required?" Yes / No — chooses the steps after release (backend poPiRequired.js).
+    setPoPiRequired: builder.mutation({
+      query: ({ id, piRequired }) => ({ url: `/procurement/purchase-orders/${id}/pi-required`, method: 'PATCH', body: { piRequired } }),
+      invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'PurchaseOrderStats', 'FmsTasks', 'FollowUp', 'ProformaInvoice', { type: 'PurchaseOrder', id }],
+    }),
     submitPurchaseOrder: builder.mutation({
       query: ({ id }) => ({ url: `/procurement/purchase-orders/${id}/submit`, method: 'POST', body: {} }),
       invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'PurchaseOrderStats', 'FmsTasks', { type: 'PurchaseOrder', id }],
     }),
     approvePurchaseOrder: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}/approve`, method: 'POST', body }),
-      invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'RateChange', 'Vendor', 'Pricing', 'PurchaseOrderStats', { type: 'PurchaseOrder', id }],
+      // + the MD Approval dashboard (its PO Approval phase counts this PO).
+      invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'RateChange', 'Vendor', 'Pricing', 'PurchaseOrderStats', { type: 'PurchaseOrder', id }, { type: 'Approval', id: 'LIST' }],
     }),
     releasePurchaseOrder: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}/release`, method: 'POST', body }),
@@ -271,7 +303,9 @@ export const procurementApi = baseApi.injectEndpoints({
     }),
     updateProformaInvoice: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/proforma-invoices/${id}`, method: 'PATCH', body }),
-      invalidatesTags: (_r, _e, { id }) => ['ProformaInvoice', 'ProformaInvoiceStats', { type: 'ProformaInvoice', id }],
+      // Saved with its document the PI goes to Advance Payment and the PO's PI
+      // status follows (backend piAdvanceRule.js) — refresh the PO too.
+      invalidatesTags: (_r, _e, { id }) => ['ProformaInvoice', 'ProformaInvoiceStats', 'PurchaseOrder', { type: 'ProformaInvoice', id }],
     }),
     deleteProformaInvoice: builder.mutation({
       query: deleteRequest('/procurement/proforma-invoices'),
@@ -515,11 +549,11 @@ export const procurementApi = baseApi.injectEndpoints({
     approveVendorInvoice: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/vendor-invoices/${id}/approve`, method: 'POST', body }),
       // Approval also prepares the invoice's draft voucher, so voucher caches refresh too.
-      invalidatesTags: (_r, _e, { id }) => ['VendorInvoice', 'VendorInvoiceStats', { type: 'VendorInvoice', id }, 'Voucher', 'VoucherStats'],
+      invalidatesTags: (_r, _e, { id }) => ['VendorInvoice', 'VendorInvoiceStats', { type: 'VendorInvoice', id }, 'Voucher', 'VoucherStats', { type: 'Approval', id: 'LIST' }],
     }),
     rejectVendorInvoice: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/vendor-invoices/${id}/reject`, method: 'POST', body }),
-      invalidatesTags: (_r, _e, { id }) => ['VendorInvoice', 'VendorInvoiceStats', { type: 'VendorInvoice', id }],
+      invalidatesTags: (_r, _e, { id }) => ['VendorInvoice', 'VendorInvoiceStats', { type: 'VendorInvoice', id }, { type: 'Approval', id: 'LIST' }],
     }),
 
     // ── Vouchers (Step 1.11) ─────────────────────────────────
@@ -687,6 +721,20 @@ export const procurementApi = baseApi.injectEndpoints({
       query: ({ documentType, documentId, ...body }) => ({ url: `/approvals/${documentType}/${documentId}/remove`, method: 'POST', body }),
       invalidatesTags: (_r, _e, { documentType, documentId }) => approvalInvalidates(documentType, documentId),
     }),
+    // The signed PDF as it WOULD look with this signature / stamp — a Blob, nothing saved (MD only).
+    previewSignedDocument: builder.mutation({
+      query: ({ documentType, documentId, ...body }) => ({
+        url: `/approvals/${documentType}/${documentId}/preview`,
+        method: 'POST',
+        body,
+        responseHandler: async (response) => (response.ok ? response.blob() : response.json()),
+      }),
+    }),
+    // Default signature & stamp (metadata) — MD or settings.edit.
+    getSignatureProfile: builder.query({
+      query: () => '/approvals/signature-profile',
+      providesTags: ['SignatureProfile', 'CompanySettings'],
+    }),
 
     // ── Rate Change Approvals (PO rate ≠ vendor rate) ────────
     // Requests are raised by saving a PO; approving updates the vendor rate and
@@ -721,11 +769,11 @@ export const procurementApi = baseApi.injectEndpoints({
     }),
     approveRateChange: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/rate-changes/${id}/approve`, method: 'POST', body }),
-      invalidatesTags: ['RateChange', 'PurchaseOrder', 'PurchaseOrderStats', 'Vendor', 'Pricing'],
+      invalidatesTags: ['RateChange', 'PurchaseOrder', 'PurchaseOrderStats', 'Vendor', 'Pricing', { type: 'Approval', id: 'LIST' }],
     }),
     rejectRateChange: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/rate-changes/${id}/reject`, method: 'POST', body }),
-      invalidatesTags: ['RateChange', 'PurchaseOrder', 'PurchaseOrderStats'],
+      invalidatesTags: ['RateChange', 'PurchaseOrder', 'PurchaseOrderStats', { type: 'Approval', id: 'LIST' }],
     }),
 
     // ── Inventory (shared foundation) ────────────────────────
@@ -738,6 +786,9 @@ export const procurementApi = baseApi.injectEndpoints({
 
 export const {
   useGetIndentsQuery,
+  useSetPoPiRequiredMutation,
+  useCreatePurchaseOrderFromItemsQuietMutation,
+  useGetSavedDraftsQuery,
   useGetMdApprovalsQuery,
   useGetRateChangesQuery,
   useGetRateChangeQuery,
@@ -769,6 +820,7 @@ export const {
   useCreatePurchaseOrderMutation,
   useCreatePurchaseOrderFromItemsMutation,
   usePreviewPurchaseOrderPdfMutation,
+  useApprovalPreviewPurchaseOrderPdfMutation,
   useUpdatePurchaseOrderMutation,
   useUpdatePurchaseOrderTermsMutation,
   useGetPoTermsDefaultsQuery,
@@ -889,4 +941,6 @@ export const {
   useSignDocumentMutation,
   useReplaceSignatureMutation,
   useRemoveSignatureMutation,
+  usePreviewSignedDocumentMutation,
+  useGetSignatureProfileQuery,
 } = procurementApi;

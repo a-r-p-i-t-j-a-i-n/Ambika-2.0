@@ -195,6 +195,9 @@ const itemQuotation = Joi.object({
   // Quote Required = No — the vendor the item is bought from (mandatory for such
   // an item; the service checks it against the item's purchase history).
   vendorId:  objectId.allow('', null),
+  // "Select New Vendor": a vendor that never supplied the item, picked from the
+  // Vendor Master (must be active there).
+  newVendor: Joi.boolean().default(false),
   actualAt:  Joi.date().allow('', null),
   remarks:   Joi.string().trim().max(1000).allow('', null),
 });

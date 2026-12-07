@@ -61,7 +61,7 @@ const ServiceCompletionList = () => {
     try {
       await createQc({ serviceCompletionId: row._id }).unwrap();
       enqueueSnackbar('Service QC created', { variant: 'success' });
-      navigate('/purchase-fms/grn?view=qc');
+      navigate('/purchase-fms/incoming-qc?view=records');
     } catch (err) {
       enqueueSnackbar(err?.data?.message || 'Failed to create QC', { variant: 'error' });
     }

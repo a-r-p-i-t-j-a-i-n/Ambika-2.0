@@ -35,6 +35,9 @@ export const paymentApprovalBlock = (mdStatus, noun = 'voucher') => {
 export const APPROVAL_VIEW_STATUS = {
   PENDING:   'PENDING',
   APPROVED:  'APPROVED',
+  // PO / vendor invoice / rate change decisions (approvalPhases.js). The MD
+  // engine itself never rejects, so its rows are never REJECTED.
+  REJECTED:  'REJECTED',
   COMPLETED: 'COMPLETED',
 };
 
@@ -51,12 +54,13 @@ const endOfDay = (d) => { const x = new Date(d); x.setHours(23, 59, 59, 999); re
  * this set, so they follow the module / vendor / date / search scope while
  * each card still offers its own status.
  */
-export const scopeApprovalRows = (rows, { documentType, vendor, from, to, search } = {}) => {
+export const scopeApprovalRows = (rows, { documentType, phase, vendor, from, to, search } = {}) => {
   const q = String(search || '').trim().toLowerCase();
   const fromAt = from ? startOfDay(from) : null;
   const toAt = to ? endOfDay(to) : null;
   return rows.filter((r) => {
     if (documentType && r.documentType !== documentType) return false;
+    if (phase && r.phase !== phase) return false;
     if (vendor && r.vendorName !== vendor) return false;
     const at = r.requestedAt ? new Date(r.requestedAt) : null;
     if (fromAt && (!at || at < fromAt)) return false;
@@ -70,13 +74,19 @@ export const scopeApprovalRows = (rows, { documentType, vendor, from, to, search
   });
 };
 
+/**
+ * `mdSignPending` — the MD's own sign-offs still open (approval-engine rows:
+ * GRN, Bill Passing Voucher, PI advance). The Purchase FMS header badge shows it.
+ */
 export const summarizeApprovalRows = (rows) => {
-  const out = { total: rows.length, pending: 0, approved: 0, completed: 0, paymentBlocked: 0 };
+  const out = { total: rows.length, pending: 0, approved: 0, rejected: 0, completed: 0, paymentBlocked: 0, mdSignPending: 0 };
   for (const r of rows) {
     if (r.approvalStatus === APPROVAL_VIEW_STATUS.PENDING) {
       out.pending += 1;
       if (r.gatesPayment) out.paymentBlocked += 1;
+      if (r.source === 'ENGINE' || (!r.source && r.documentType)) out.mdSignPending += 1;
     } else if (r.approvalStatus === APPROVAL_VIEW_STATUS.APPROVED) out.approved += 1;
+    else if (r.approvalStatus === APPROVAL_VIEW_STATUS.REJECTED) out.rejected += 1;
     else if (r.approvalStatus === APPROVAL_VIEW_STATUS.COMPLETED) out.completed += 1;
   }
   return out;

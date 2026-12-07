@@ -6,6 +6,7 @@ import {
 import { Save, FileText, PauseCircle } from 'lucide-react';
 import { useSnackbar } from 'notistack';
 import { useQuoteComparativeMutation, useGetIndentItemVendorHistoryQuery } from '../../../store/api/procurementApi';
+import { useGetVendorsQuery } from '../../../store/api/vendorApi';
 import { useUploadOrderDocumentMutation } from '../../../store/api/dispatchControlApi';
 import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
 import { istTodayStr } from '../../../utils/istDate';
@@ -90,6 +91,12 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
     (historyRes?.data?.items || []).forEach((h) => { map[String(h.itemId)] = h.vendors || []; });
     return map;
   }, [historyRes]);
+  // "Select New Vendor": any active vendor of the Vendor Master (the server re-checks it).
+  const { data: vendorsRes, isLoading: vendorsLoading } = useGetVendorsQuery({ limit: 1000, sort: 'name' }, { skip: !open });
+  const allVendors = useMemo(() => (vendorsRes?.data || []).filter((v) => v.isActive !== false), [vendorsRes]);
+  // A "Quote Required = No" vendor outside the item's purchase history is a NEW vendor for it.
+  const isNewVendorFor = (r) => r.statusDone === 'QUOTE_NOT_REQUIRED' && !!r.vendor?._id
+    && !(historyByItem[r.itemId] || []).some((h) => String(h.vendorId) === String(r.vendor._id));
 
   useEffect(() => {
     if (!open) return;
@@ -103,7 +110,8 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
     // wrong row win over a correct itemId match elsewhere in the array). The
     // legacy flat fallback only applies to a true single-item/pre-item-wise
     // indent — it is never spread across multiple items or dumped onto item 0.
-    const saved = existing?.itemQuotations || [];
+    // Held items keep what was entered for them in heldItemQuotations (a draft).
+    const saved = [...(existing?.itemQuotations || []), ...(existing?.heldItemQuotations || [])];
     const indentItems = itemsOf(indent);
     // Items put on hold earlier open unticked (so the doer sees what waits);
     // every other item is ticked by default.
@@ -151,8 +159,8 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
   })();
 
   const patchRow = (idx, patch) => setRows((cur) => cur.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
-  // Tick = the item goes ahead; untick = on hold. Any unticked item puts the
-  // WHOLE indent on hold at Step 1.2 (nothing moves to 1.3 until all are ticked).
+  // Tick = the item goes ahead on Submit (quoted → 1.03, "Quote Required = No" →
+  // PO creation); untick = it stays on hold here at 1.02 until it is resumed.
   const toggleSelect = (idx) => setRows((cur) => cur.map((r, i) => (i === idx && !r.locked ? { ...r, selected: r.selected === false } : r)));
   const toggleAll = (checked) => setRows((cur) => cur.map((r) => (r.locked ? r : { ...r, selected: checked })));
   const heldRows = rows.filter((r) => r.selected === false);
@@ -199,20 +207,15 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
       enqueueSnackbar(`Upload at least one quotation file for "${missing.itemName}"`, { variant: 'warning' });
       return;
     }
-    // Quote Required? = No → the vendor is mandatory (and must be a previous vendor of the item).
+    // Quote Required? = No → the vendor is mandatory: a previous vendor of the item,
+    // or a new one picked with "Select New Vendor" (from the Vendor Master).
     for (const r of checkRows) {
       if (r.statusDone !== 'QUOTE_NOT_REQUIRED' || !r.itemId || r.vendorLocked) continue;
-      const list = historyByItem[r.itemId];
-      if (list && list.length === 0) {
-        enqueueSnackbar(`No previous vendors found for "${r.itemName}" — set Quote Required to Yes and add quotations`, { variant: 'warning' });
-        return;
-      }
       if (!r.vendor?._id) {
-        enqueueSnackbar(`Select the vendor for "${r.itemName}" (Quote Required = No)`, { variant: 'warning' });
-        return;
-      }
-      if (list && !list.some((h) => String(h.vendorId) === String(r.vendor._id))) {
-        enqueueSnackbar(`${r.vendor.name} has not supplied "${r.itemName}" before — select one of its previous vendors`, { variant: 'warning' });
+        const none = (historyByItem[r.itemId] || []).length === 0;
+        enqueueSnackbar(none
+          ? `Select the vendor for "${r.itemName}" — no previous vendors, so use “Select New Vendor”`
+          : `Select the vendor for "${r.itemName}" (Quote Required = No)`, { variant: 'warning' });
         return;
       }
     }
@@ -222,8 +225,8 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
       enqueueSnackbar(`Check the quoted rate / delivery days for "${badRate.itemName}"`, { variant: 'warning' });
       return;
     }
-    // HOLD: save which items are held (plus the quotations of the ticked items)
-    // — the whole indent stays at Step 1.2 until every item is ticked.
+    // HOLD: the ticked items go ahead; the unticked ones stay on hold at 1.02
+    // (what was entered for them is kept) until they are ticked and submitted.
     if (onHold) {
       if (heldRows.some((r) => !r.itemId)) {
         enqueueSnackbar('This older single-product indent cannot be put on hold — tick the item to submit', { variant: 'warning' });
@@ -237,7 +240,7 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
           heldItemIds: heldRows.map((r) => r.itemId),
           itemQuotations: rows.map((r) => ({
             itemId: r.itemId, skuId: r.skuId, skuCode: r.skuCode, itemName: r.itemName, statusDone: r.statusDone,
-            vendorId: r.statusDone === 'QUOTE_NOT_REQUIRED' ? (r.vendor?._id || null) : null,
+            vendorId: r.statusDone === 'QUOTE_NOT_REQUIRED' ? (r.vendor?._id || null) : null, newVendor: isNewVendorFor(r),
             quotationDocuments: r.files.map((f) => ({
               fileName: f.fileName, fileUrl: f.fileUrl, fileType: f.fileType,
               ...(f.uploadedAt ? { uploadedAt: f.uploadedAt } : {}),
@@ -250,9 +253,10 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
           actualAt,
           remarks: remarks.trim(),
         }).unwrap();
+        const goneAhead = checkRows.filter((r) => !r.locked).length;
         enqueueSnackbar(allHeld
           ? `Indent put on hold — ${heldRows.length} item${heldRows.length === 1 ? '' : 's'} held at Receive Quote`
-          : `Submitted ${checkRows.length} item${checkRows.length === 1 ? '' : 's'} · ${heldRows.length} on hold — the indent waits at Receive Quote until every item is ticked`, { variant: 'success' });
+          : `${goneAhead ? `${goneAhead} item${goneAhead === 1 ? '' : 's'} submitted and moved to the next step · ` : ''}${heldRows.length} on hold at Receive Quote — resume ${heldRows.length === 1 ? 'it' : 'them'} any time`, { variant: 'success' });
         onClose?.(true);
       } catch (err) {
         enqueueSnackbar(err?.data?.message || 'Failed to put on hold', { variant: 'error' });
@@ -281,7 +285,7 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
           itemName: r.itemName,
           statusDone: r.statusDone,
           // Quote Required? = No: the item's vendor (checked against its purchase history by the server).
-          vendorId: r.statusDone === 'QUOTE_NOT_REQUIRED' ? (r.vendor?._id || null) : null,
+          vendorId: r.statusDone === 'QUOTE_NOT_REQUIRED' ? (r.vendor?._id || null) : null, newVendor: isNewVendorFor(r),
           // Keep each file's original upload date (new uploads get stamped server-side).
           quotationDocuments: r.files.map((f) => ({
             fileName: f.fileName, fileUrl: f.fileUrl, fileType: f.fileType,
@@ -348,8 +352,15 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
         {onHold && (
           <Alert severity="info" icon={<PauseCircle size={18} />} data-testid="quote-hold-note"
             sx={{ mb: 1.5, bgcolor: '#faf7ff', color: '#4c3a8f', border: '1px solid #ddd3fb', '& .MuiAlert-icon': { color: '#6d4fc2' } }}>
-            {heldRows.length} item{heldRows.length === 1 ? '' : 's'} unticked{allHeld ? '' : ' (On hold)'} — the indent waits on <b>Hold</b> at Receive Quote (1.02).
-            {allHeld ? ' ' : ' Submit saves the ticked items’ quotations; '}Nothing moves to 1.03 until every item is ticked and submitted.
+            {allHeld ? (
+              <>Every item is unticked — the indent waits on <b>Hold</b> at Receive Quote (1.02). Tick the items that are ready to send them on.</>
+            ) : (
+              <>
+                {heldRows.length} item{heldRows.length === 1 ? '' : 's'} unticked — {heldRows.length === 1 ? 'it stays' : 'they stay'} on <b>Hold</b> at Receive Quote (1.02).
+                {' '}Submit sends the ticked items to the next step now (quoted → Approved Quotation 1.03, “Quote Required = No” → PO creation).
+                {' '}Resume the held {heldRows.length === 1 ? 'item' : 'items'} later by ticking and submitting {heldRows.length === 1 ? 'it' : 'them'}.
+              </>
+            )}
           </Alert>
         )}
 
@@ -366,6 +377,8 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
           historyByItem={historyByItem}
           historyLoading={historyLoading}
           historyError={historyError}
+          allVendors={allVendors}
+          allVendorsLoading={vendorsLoading}
           onToggleSelect={toggleSelect}
           onToggleAll={toggleAll}
         />
@@ -405,7 +418,7 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
           startIcon={saving ? <CircularProgress size={16} color="inherit" /> : (allHeld ? <PauseCircle size={16} /> : <Save size={16} />)}
           onClick={handleSubmit} disabled={saving || uploadsInFlight > 0}
           sx={allHeld ? { bgcolor: '#6d4fc2', backgroundImage: 'none', boxShadow: 'none', '&:hover': { bgcolor: '#5b3fae', backgroundImage: 'none' } } : undefined}>
-          {allHeld ? 'Put on Hold' : 'Submit'}
+          {allHeld ? 'Put on Hold' : onHold ? 'Submit Ticked Items' : 'Submit'}
         </Button>
       </DialogActions>
     </Dialog>

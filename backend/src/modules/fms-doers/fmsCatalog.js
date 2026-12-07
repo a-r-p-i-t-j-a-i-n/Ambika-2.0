@@ -23,6 +23,7 @@ import VendorVoucher from '../procurement/voucher/voucher.model.js';
 import { vendorInvoiceService } from '../procurement/vendor-invoice/vendorInvoice.service.js';
 import { QUOTE_COMPARATIVE_PENDING, QUOTATION_APPROVAL_PENDING } from '../procurement/indent/quotationSteps.js';
 import { SUBMITTED_FILTER, NOT_SUBMITTED_FILTER } from '../procurement/purchase-order/poSubmission.js';
+import { FOLLOW_UP_UNBLOCKED } from '../procurement/purchase-order/poPiRequired.js';
 
 const live = { isDeleted: { $ne: true } };
 
@@ -166,17 +167,25 @@ const PURCHASE_STEPS = [
     key: 'MATERIAL_FOLLOWUP', code: '1.5', label: 'Material Follow-up',
     description: 'Released PO — follow up until material is ready for GRN.',
     permissions: [],
+    // A PI-required PO starts its follow-up once its PI has an advance paid —
+    // any amount; the balance can still be paid meanwhile (poPiRequired.js).
     sources: [byFilter('PO', {
       poStatus: 'RELEASED_TO_VENDOR',
       followUpStatus: { $in: ['NOT_STARTED', 'PENDING', 'IN_PROGRESS'] },
+      ...FOLLOW_UP_UNBLOCKED,
     })],
   },
   {
     key: 'PROFORMA_INVOICE', code: '1.6', label: 'PI (Proforma Invoice)',
-    description: 'A received PI awaiting approval. PI is optional, so a released PO with no PI yet is not a task on its own.',
+    // No PI approval: a PI saved with its document goes straight to Advance
+    // Payment (proforma-invoice/piAdvanceRule.js). What still waits here is a
+    // draft without its document (or an older PI saved before that change).
+    description: 'A PI still without its document — and a released PO marked "PI Required: Yes" with no PI yet.',
     permissions: [],
     sources: [
       byFilter('PI', { piStatus: { $in: ['DRAFT', 'RECEIVED'] } }),
+      // PI Required = Yes: right after release the PO waits here for its PI (poPiRequired.js).
+      byFilter('PO', { piRequired: true, poStatus: { $in: ['RELEASED_TO_VENDOR', 'PARTIAL_RECEIVED'] }, piStatus: 'NOT_RECEIVED' }),
     ],
   },
   {

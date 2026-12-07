@@ -21,6 +21,7 @@ import {
   releasePreviewSchema,
   cancelPoSchema,
   piNotRequiredSchema,
+  piRequiredSchema,
   poQuerySchema,
   mongoIdParamSchema,
 } from './purchaseOrder.validation.js';
@@ -66,6 +67,12 @@ router.route('/:id')
   .delete(requirePermission('procurement.deletePurchaseOrder'), validate(mongoIdParamSchema, 'params'), c.remove);
 
 router.post('/:id/pdf', validate(mongoIdParamSchema, 'params'), c.generatePdf);
+// Approver's review PDF (Step 1.4A): the saved PO with the signature + stamp it
+// gets on approval — signed only for someone who may decide it. No DB write.
+router.post('/:id/approval-preview-pdf',
+  attachUserPermissions,
+  validate(mongoIdParamSchema, 'params'),
+  c.approvalPreviewPdf);
 // Terms & Conditions only — nothing else on the PO changes (MD-only once approved).
 router.patch('/:id/terms', validate(mongoIdParamSchema, 'params'), validate(updatePoTermsSchema), c.updateTerms);
 // Draft → submitted for approval (poSubmission.js). Approval stays a separate step.
@@ -85,6 +92,9 @@ router.post('/:id/approve',
 router.post('/:id/release', validate(mongoIdParamSchema, 'params'), validate(releasePoSchema), c.release);
 router.post('/:id/cancel',  validate(mongoIdParamSchema, 'params'), validate(cancelPoSchema), c.cancel);
 router.post('/:id/revise',  validate(mongoIdParamSchema, 'params'), validate(revisePoSchema), c.revise);
+
+// "PI Required?" (Yes/No) — chooses the steps after release (poPiRequired.js).
+router.patch('/:id/pi-required', validate(mongoIdParamSchema, 'params'), validate(piRequiredSchema), c.setPiRequired);
 
 // PI is optional but never silently skipped — gated on procurement approval rights.
 router.post('/:id/pi-not-required',

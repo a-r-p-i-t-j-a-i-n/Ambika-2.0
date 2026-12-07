@@ -16,6 +16,8 @@
  * Pure: no DB access.
  */
 
+import { heldQuoteItemIds } from './quotationSteps.js';
+
 export const APPROVAL_ROW_STATUS = {
   YES: 'YES',
   ON_HOLD: 'ON_HOLD',
@@ -41,12 +43,16 @@ export const splitByQuoteNeed = (eligibleIds = [], itemQuotations = []) => {
   return { notRequired, quoted, mixed: notRequired.length > 0 && quoted.length > 0 };
 };
 
-/** Quoted-path items still owing a Step 1.3 decision: effective-approved at Step 1.1 and not "Quote Not Required" at Step 1.2. */
+/**
+ * Quoted-path items still owing a Step 1.3 decision: effective-approved at Step 1.1, not "Quote Not Required" at
+ * Step 1.2, and not held at Step 1.2 (a held item has not been quoted yet — it joins Step 1.3 when resumed).
+ */
 export const quotedItemIds = (indent, isItemApprovalEffective) => {
   const nr = new Set((indent?.quoteComparativeStep?.itemQuotations || [])
     .filter((q) => q.statusDone === 'QUOTE_NOT_REQUIRED' && q.itemId).map((q) => idOf(q.itemId)));
+  const held = heldQuoteItemIds(indent);
   return (indent?.items || [])
-    .filter((it) => isItemApprovalEffective(indent, it) && !nr.has(idOf(it._id)))
+    .filter((it) => isItemApprovalEffective(indent, it) && !nr.has(idOf(it._id)) && !held.has(idOf(it._id)))
     .map((it) => idOf(it._id));
 };
 

@@ -73,9 +73,15 @@ const carriedItemStatus = (step12, it) => {
 };
 
 // Indent line items (multi-item, with legacy single-product fallback). Items
-// rejected during indent approval (Step 1.1) never reach Step 1.3 either.
+// rejected during indent approval (Step 1.1) never reach Step 1.3 either, nor do
+// items still on hold at Step 1.2 (they join when resumed there).
+const heldAt12 = (indent) => new Set(indent?.quoteComparativeStep?.hold
+  ? (indent.quoteComparativeStep.heldItemIds || []).map(String) : []);
 const itemsOf = (indent) => {
-  if (indent?.items?.length) return indent.items.filter((it) => isItemEligibleForQuote(indent, it));
+  if (indent?.items?.length) {
+    const held = heldAt12(indent);
+    return indent.items.filter((it) => isItemEligibleForQuote(indent, it) && !held.has(String(it._id)));
+  }
   if (indent?.productNameRevised) {
     return [{
       _id: 'legacy', itemName: indent.productNameRevised, skuCode: indent.skuCode,

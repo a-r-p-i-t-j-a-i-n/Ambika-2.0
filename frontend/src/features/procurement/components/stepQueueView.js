@@ -18,9 +18,11 @@ export const waitingOf = (queueResponse) => queueResponse?.data?.unfilteredTotal
 // StepWithQueue's props and the hub's step cards both read these.
 export const STEP_QUEUES = {
   'follow-ups':        { queue: 'FOLLOW_UP' },
+  // PI Required = Yes POs, released, no PI yet — actionable, so it opens on them.
+  'pi-forms':          { queue: 'PI_FORM', preferQueue: true },
   'advance-payments':  { queue: 'ADVANCE_PAYMENT', preferQueue: true },
   grn:                 { queue: 'GRN' },
-  'invoices-payments': { queue: 'VENDOR_INVOICE' },
+  'invoices-payments': { queue: 'VENDOR_INVOICE', preferQueue: true },
   'tally-entries':     { queue: 'TALLY_ENTRY' },
   'final-payments':    { queue: 'FINAL_PAYMENT' },
 };

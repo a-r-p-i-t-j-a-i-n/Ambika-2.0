@@ -6,7 +6,7 @@ import {
 } from '@mui/material';
 import {
   ArrowLeft, Pencil, Send, CheckCircle2, FileText, FileCheck2,
-  ClipboardList, User, Building2, Hash, ShoppingBag,
+  ClipboardList, User, Building2, Hash, ShoppingBag, PauseCircle,
 } from 'lucide-react';
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
@@ -146,7 +146,7 @@ const ITEM_HEADERS = ['Product', 'SKU', 'Qty', 'Unit', 'Revised', 'Approved', 'S
 const VENDOR_SOURCE_CAPTION = { APPROVED_QUOTATION: 'Approved quotation', PO_PREPARATION: 'Selected on Pending for PO' };
 const NUMERIC_ITEM_COLS = new Set(['Qty', 'Revised', 'Approved']);
 
-const ItemsTable = ({ items, indentNumber }) => (
+const ItemsTable = ({ items, indentNumber, heldIds = new Set() }) => (
   <Box sx={{ overflowX: 'auto' }}>
     <Box sx={{ display: 'grid', gridTemplateColumns: ITEM_COLS, gap: 1.5, px: 1, pb: 1, borderBottom: `1px solid ${PFMS.line}` }}>
       {ITEM_HEADERS.map((h) => (
@@ -169,6 +169,11 @@ const ItemsTable = ({ items, indentNumber }) => (
         <Typography variant="body2" sx={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#0f766e' }}>{it.approvedQuantity || '—'}</Typography>
         <Box sx={{ minWidth: 0 }}>
           <StatusChip status={it.approvalStatus || 'PENDING'} />
+          {heldIds.has(String(it._id)) ? (
+            <Box sx={{ mt: 0.5 }} data-testid="item-held-at-quote">
+              <StatusChip status="ON_HOLD" tone="purple" label="On hold · 1.02" />
+            </Box>
+          ) : null}
           {it.approvalStatus === 'REJECTED' && it.rejectionReason ? (
             <Tooltip title={it.rejectionReason}>
               <Typography variant="caption" color="error.main" noWrap sx={{ display: 'block', mt: 0.25 }}>{it.rejectionReason}</Typography>
@@ -312,6 +317,10 @@ const IndentDetail = () => {
   // not be re-edited (it would desync the downstream approval / PO chain).
   const hasPo = ['PARTIAL_PO_CREATED', 'PO_READY'].includes(indent.overallStatus)
     || detailItems.some((it) => it.procurementStatus === 'PO_CREATED' || it.poId);
+  // Items left unticked at Receive Quote (1.02) — on hold there until resumed,
+  // while the rest of the indent moves on.
+  const heldAtQuote = new Set(indent.quoteComparativeStep?.hold && indent.overallStatus !== 'CLOSED'
+    ? (indent.quoteComparativeStep.heldItemIds || []).map(String) : []);
 
   // ── "What's next?" — single, obvious call-to-action for the current stage. ──
   const goToPOs = () => navigate('/purchase-fms/purchase-orders');
@@ -421,7 +430,7 @@ const IndentDetail = () => {
             <Field label={<><Building2 size={12} /> Department</>} value={indent.department || '—'} />
             <Field label="Remarks" value={indent.remarks || '—'} />
           </FieldGrid>
-          <ItemsTable items={detailItems} indentNumber={indent.indentNumber} />
+          <ItemsTable items={detailItems} indentNumber={indent.indentNumber} heldIds={heldAtQuote} />
         </SectionCard>
 
         <SectionCard icon={<CheckCircle2 size={18} />} title="Approval">
@@ -436,7 +445,14 @@ const IndentDetail = () => {
         <SectionCard
           icon={<FileText size={18} />}
           title="Quote Step"
-          action={isApproved && quoteDone && !hasPo ? (
+          action={isApproved && heldAtQuote.size > 0 ? (
+            <Tooltip title="Items left unticked at Receive Quote — tick and submit them to send them on">
+              <Button size="small" variant="contained" color="secondary" startIcon={<PauseCircle size={14} />}
+                onClick={() => setComparativeOpen(true)} data-testid="resume-held-items">
+                Resume {heldAtQuote.size} on hold
+              </Button>
+            </Tooltip>
+          ) : isApproved && quoteDone && !hasPo ? (
             <Tooltip title={quoteSkipped ? 'Change Step 1.2 back to "Quote Received" to require quotation approval again' : 'Edit the received quote / comparative'}>
               <Button size="small" variant="outlined" startIcon={<Pencil size={14} />} onClick={() => setComparativeOpen(true)}>
                 Edit

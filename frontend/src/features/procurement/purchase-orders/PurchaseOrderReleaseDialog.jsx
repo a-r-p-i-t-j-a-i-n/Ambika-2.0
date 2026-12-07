@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Dialog, DialogTitle, DialogContent, DialogActions, Button, TextField, Autocomplete, Chip,
   Box, Stack, Typography, CircularProgress, IconButton, Tooltip, Skeleton,
@@ -96,22 +96,38 @@ const EmailField = ({ label, value, onChange, loading, placeholder, autoFocus })
   );
 };
 
-const ReleaseForm = ({ po, releasePo, releasing, onClose }) => {
+const emailKey = (v) => JSON.stringify([v.to, v.cc, v.bcc, v.subject.trim(), v.body.trim()]);
+
+// draft / onSaveDraft — opened from Bulk Release: starts from the email saved
+// for this PO earlier, and closing the window (Save & Close, ×, Esc) hands the
+// changes back so Release Selected sends them.
+const ReleaseForm = ({ po, releasePo, releasing, onClose, draft, onSaveDraft, closeRef }) => {
   const { enqueueSnackbar } = useSnackbar();
   const senderName = useSelector((s) => s.auth?.user?.name || '');
-  const [to, setTo] = useState(() => splitEmails(po.vendorEmail));
-  const [cc, setCc] = useState([]);
-  const [bcc, setBcc] = useState([]);
-  const [showCc, setShowCc] = useState(false);
-  const [showBcc, setShowBcc] = useState(false);
-  const [subject, setSubject] = useState(`Purchase Order ${po.poNumber || ''} — Ambika Global`);
-  const [body, setBody] = useState(() => defaultBody(po, senderName));
+  const bulk = typeof onSaveDraft === 'function';
+  // Where the window starts: the saved email, else the PO's own vendor email
+  // until the server's recipients arrive.
+  const [start] = useState(() => ({
+    to: draft?.to || splitEmails(po.vendorEmail),
+    cc: draft?.cc || [],
+    bcc: draft?.bcc || [],
+    subject: draft?.subject || `Purchase Order ${po.poNumber || ''} — Ambika Global`,
+    body: draft?.message || defaultBody(po, senderName),
+  }));
+  const [to, setTo] = useState(start.to);
+  const [cc, setCc] = useState(start.cc);
+  const [bcc, setBcc] = useState(start.bcc);
+  const [subject, setSubject] = useState(start.subject);
+  const [body, setBody] = useState(start.body);
   const [remarks, setRemarks] = useState('');
   const [attachmentName, setAttachmentName] = useState(() => po.poPdfFileName || pdfNameOf(po));
-  const [loadingRecipients, setLoadingRecipients] = useState(true);
+  const [loadingRecipients, setLoadingRecipients] = useState(!draft);
   const [pdfPo, setPdfPo] = useState(null);
+  // The email as it stood when the window opened — closing saves only real changes.
+  const openedAs = useRef(emailKey(start));
 
   // Recipients + subject exactly as the server resolves them (read-only call).
+  // An email saved from an earlier Preview is kept as it is.
   const [fetchPreview] = useGetPoReleasePreviewMutation();
   useEffect(() => {
     let live = true;
@@ -119,16 +135,36 @@ const ReleaseForm = ({ po, releasePo, releasing, onClose }) => {
       .then((res) => {
         const row = res?.data?.items?.[0];
         if (!live || !row) return;
-        if (row.to?.length) setTo(row.to);
-        if (row.cc?.length) { setCc(row.cc); setShowCc(true); }
-        if (row.bcc?.length) { setBcc(row.bcc); setShowBcc(true); }
-        if (row.subject) setSubject(row.subject);
         if (row.attachmentName) setAttachmentName(row.attachmentName);
+        if (draft) return;
+        const loaded = {
+          ...start,
+          to: row.to?.length ? row.to : start.to,
+          cc: row.cc || [],
+          bcc: row.bcc || [],
+          subject: row.subject || start.subject,
+        };
+        setTo(loaded.to); setCc(loaded.cc); setBcc(loaded.bcc); setSubject(loaded.subject);
+        openedAs.current = emailKey(loaded);
       })
       .catch(() => { /* keep the PO's own vendor email */ })
       .finally(() => { if (live) setLoadingRecipients(false); });
     return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [po._id, fetchPreview]);
+
+  const handleClose = () => {
+    if (bulk && !loadingRecipients && emailKey({ to, cc, bcc, subject, body }) !== openedAs.current) {
+      onSaveDraft(po._id, { to, cc, bcc, subject: subject.trim(), message: body.trim() });
+    }
+    onClose(false);
+  };
+  // The Dialog's own close (backdrop / Esc) goes through here too.
+  useEffect(() => {
+    if (!closeRef) return undefined;
+    closeRef.current = handleClose;
+    return () => { closeRef.current = null; };
+  });
 
   // The attachment: the PO PDF (the same file Release makes for the supplier).
   const [generatePdf, { isLoading: pdfLoading }] = useGeneratePurchaseOrderPdfMutation();
@@ -171,7 +207,8 @@ const ReleaseForm = ({ po, releasePo, releasing, onClose }) => {
           </Typography>
           <Typography sx={{ fontSize: '0.74rem', color: 'text.secondary' }}>Step 1.4 · Releasing makes the official PO PDF and opens Material Follow-up</Typography>
         </Box>
-        <IconButton size="small" onClick={() => onClose(false)} disabled={releasing}><X size={18} /></IconButton>
+        <IconButton size="small" onClick={handleClose} disabled={releasing}
+          title={bulk ? 'Close — your changes stay for Bulk Release' : undefined}><X size={18} /></IconButton>
       </DialogTitle>
 
       <DialogContent sx={{ px: 2.5, py: 2, bgcolor: '#f8fafc' }}>
@@ -196,26 +233,24 @@ const ReleaseForm = ({ po, releasePo, releasing, onClose }) => {
           <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 1.75, py: 1.1, bgcolor: alpha(BLUE, 0.04), borderBottom: `1px solid ${LINE}` }}>
             <Mail size={16} color={BLUE} />
             <Typography sx={{ fontWeight: 800, fontSize: '0.86rem', flex: 1 }}>Email to supplier</Typography>
-            <Tooltip title="Emailing is switched off — releasing does not send this email.">
-              <Chip size="small" icon={<MailX size={13} />} label="Not sent — email is off"
-                sx={{ height: 22, fontSize: '0.68rem', fontWeight: 700, bgcolor: '#fff7e6', color: '#b45309', '& .MuiChip-icon': { color: '#b45309' } }} />
-            </Tooltip>
+            {bulk ? (
+              <Tooltip title="Close this window to keep these emails — Release Selected in Bulk Release sends this email.">
+                <Chip size="small" icon={<Send size={12} />} label="Sent with Bulk Release"
+                  sx={{ height: 22, fontSize: '0.68rem', fontWeight: 700, bgcolor: alpha(BLUE, 0.08), color: BLUE, '& .MuiChip-icon': { color: BLUE } }} />
+              </Tooltip>
+            ) : (
+              <Tooltip title="Emailing is switched off — releasing does not send this email.">
+                <Chip size="small" icon={<MailX size={13} />} label="Not sent — email is off"
+                  sx={{ height: 22, fontSize: '0.68rem', fontWeight: 700, bgcolor: '#fff7e6', color: '#b45309', '& .MuiChip-icon': { color: '#b45309' } }} />
+              </Tooltip>
+            )}
           </Stack>
 
           <Box sx={{ px: 1.75 }}>
-            <Stack direction="row" alignItems="flex-start">
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <EmailField label="To" value={to} onChange={setTo} loading={loadingRecipients} placeholder="supplier@email.com" />
-              </Box>
-              {!(showCc && showBcc) && (
-                <Stack direction="row" spacing={0.25} sx={{ pt: 0.9, pl: 1, borderBottom: `1px solid ${LINE}`, alignSelf: 'stretch' }}>
-                  {!showCc && <Button size="small" onClick={() => setShowCc(true)} sx={{ minWidth: 0, px: 0.75, fontWeight: 700, textTransform: 'none' }}>Cc</Button>}
-                  {!showBcc && <Button size="small" onClick={() => setShowBcc(true)} sx={{ minWidth: 0, px: 0.75, fontWeight: 700, textTransform: 'none' }}>Bcc</Button>}
-                </Stack>
-              )}
-            </Stack>
-            {showCc && <EmailField label="Cc" value={cc} onChange={setCc} loading={loadingRecipients} placeholder="Add CC addresses" autoFocus={!cc.length} />}
-            {showBcc && <EmailField label="Bcc" value={bcc} onChange={setBcc} loading={loadingRecipients} placeholder="Add BCC addresses" autoFocus={!bcc.length} />}
+            {/* To, Cc and Bcc always on show, one under the other. */}
+            <EmailField label="To" value={to} onChange={setTo} loading={loadingRecipients} placeholder="supplier@email.com" />
+            <EmailField label="Cc" value={cc} onChange={setCc} loading={loadingRecipients} placeholder="Add CC addresses" />
+            <EmailField label="Bcc" value={bcc} onChange={setBcc} loading={loadingRecipients} placeholder="Add BCC addresses" />
             <Stack direction="row" alignItems="center" spacing={1.5} sx={{ py: 0.5, borderBottom: `1px solid ${LINE}` }}>
               <Typography sx={{ width: 52, flexShrink: 0, fontSize: '0.8rem', fontWeight: 700, color: 'text.secondary' }}>Subject</Typography>
               <TextField variant="standard" fullWidth value={subject} onChange={(e) => setSubject(e.target.value)}
@@ -252,14 +287,24 @@ const ReleaseForm = ({ po, releasePo, releasing, onClose }) => {
       <DialogActions sx={{ px: 2.5, py: 1.5, gap: 1, borderTop: `1px solid ${LINE}` }}>
         <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mr: 'auto', color: 'text.secondary', minWidth: 0 }}>
           <Info size={14} style={{ flexShrink: 0 }} />
-          <Typography sx={{ fontSize: '0.74rem' }}>The PO is released and its PDF made — no email goes to the supplier.</Typography>
+          <Typography sx={{ fontSize: '0.74rem' }}>
+            {bulk
+              ? 'Save & Close keeps these emails — Release Selected sends them.'
+              : 'The PO is released and its PDF made — no email goes to the supplier.'}
+          </Typography>
         </Stack>
-        <Button onClick={() => onClose(false)} disabled={releasing} sx={{ fontWeight: 700 }}>Cancel</Button>
-        <Button variant="contained" color="success" disableElevation
-          startIcon={releasing ? <CircularProgress size={16} color="inherit" /> : <Send size={16} />}
-          onClick={handleRelease} disabled={releasing} sx={{ fontWeight: 800, px: 2.5 }}>
-          Release PO
+        <Button onClick={handleClose} disabled={releasing} sx={{ fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }} data-testid="po-release-close">
+          {bulk ? 'Save & Close' : 'Cancel'}
         </Button>
+        <Tooltip title={bulk ? 'Releases only this PO now, without an email' : ''}>
+          <span style={{ flexShrink: 0 }}>
+            <Button variant="contained" color="success" disableElevation
+              startIcon={releasing ? <CircularProgress size={16} color="inherit" /> : <Send size={16} />}
+              onClick={handleRelease} disabled={releasing} sx={{ fontWeight: 800, px: 2.5, whiteSpace: 'nowrap' }}>
+              Release PO
+            </Button>
+          </span>
+        </Tooltip>
       </DialogActions>
 
       <PurchaseOrderPdfPreview open={Boolean(pdfPo)} po={pdfPo} onClose={() => setPdfPo(null)} />
@@ -268,12 +313,18 @@ const ReleaseForm = ({ po, releasePo, releasing, onClose }) => {
 };
 
 // The form lives inside the Dialog, so it starts fresh each time the dialog opens.
-const PurchaseOrderReleaseDialog = ({ open, onClose, po }) => {
+// draft / onSaveDraft: Bulk Release only — see ReleaseForm.
+const PurchaseOrderReleaseDialog = ({ open, onClose, po, draft, onSaveDraft }) => {
   const [releasePo, { isLoading }] = useReleasePurchaseOrderMutation();
+  const closeRef = useRef(null);
   return (
-    <Dialog open={open} onClose={() => !isLoading && onClose?.(false)} maxWidth="md" fullWidth scroll="paper"
+    <Dialog open={open} maxWidth="md" fullWidth scroll="paper"
+      onClose={() => { if (!isLoading) (closeRef.current ? closeRef.current() : onClose?.(false)); }}
       PaperProps={{ sx: { borderRadius: 3, maxWidth: 760 } }}>
-      {po ? <ReleaseForm po={po} releasePo={releasePo} releasing={isLoading} onClose={(done) => onClose?.(done)} /> : null}
+      {po ? (
+        <ReleaseForm key={po._id} po={po} releasePo={releasePo} releasing={isLoading} onClose={(done) => onClose?.(done)}
+          draft={draft} onSaveDraft={onSaveDraft} closeRef={closeRef} />
+      ) : null}
     </Dialog>
   );
 };

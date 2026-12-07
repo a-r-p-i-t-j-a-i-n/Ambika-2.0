@@ -7,7 +7,7 @@ import {
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import {
-  Send, Search, CheckCircle2, XCircle, MailWarning, AlertTriangle, Paperclip, FileText, Download, Eye,
+  Send, Search, CheckCircle2, XCircle, MailWarning, AlertTriangle, FileText, Download, Eye, Mail,
 } from 'lucide-react';
 import { useSnackbar } from 'notistack';
 import {
@@ -20,6 +20,8 @@ import { resolveFileUrl } from '../../../utils/fileUrl';
 import { poDisplayNumber } from './poMeta';
 import PurchaseOrderPdfPreview from './PurchaseOrderPdfPreview';
 import PoItemsQuickViewDialog from './PoItemsQuickViewDialog';
+import PurchaseOrderReleaseDialog from './PurchaseOrderReleaseDialog';
+import PiRequiredSelect from './PiRequiredSelect';
 import { PFMS, pfmsTableHeadSx } from '../pfmsTheme';
 
 // Per-row PDF preview cell: last column, pinned to the table's right edge. The
@@ -33,12 +35,27 @@ const previewCellSx = {
   '.Mui-selected.MuiTableRow-hover:hover > &': { boxShadow: rowTint(0.12) },
 };
 
-const parseEmailList = (raw) => raw.split(',').map((e) => e.trim()).filter(Boolean);
+// Each PO's email as set in its row's Preview (To / CC / BCC / subject /
+// message), kept for this browser tab — closing Bulk Release by mistake
+// doesn't lose them. Released POs drop out.
+const DRAFTS_KEY = 'pfms.bulkReleaseEmails';
+const loadDrafts = () => {
+  try { return new Map(Object.entries(JSON.parse(sessionStorage.getItem(DRAFTS_KEY) || '{}'))); } catch { return new Map(); }
+};
+const storeDrafts = (map) => {
+  try { sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(map))); } catch { /* storage full / off — kept in memory */ }
+};
 
-// Mirrors the backend's default body (purchaseOrder.service.js buildPoEmailHtml)
-// so the live preview matches exactly what gets sent when no custom message is typed.
-const defaultMessage = (vendorName, poNumber) =>
-  `Dear ${vendorName || 'Vendor'},\n\nPlease find attached Purchase Order ${poNumber || ''} for your reference and processing.`;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const badEmails = (d) => [...(d.to || []), ...(d.cc || []), ...(d.bcc || [])].filter((e) => !EMAIL_RE.test(e));
+// A row's To / CC / BCC and status: the server's (Vendor Master), or what was set in Preview.
+const withDraft = (row, draft) => {
+  if (!draft) return row;
+  const emailStatus = row?.emailStatus === 'ALREADY_RELEASED' ? row.emailStatus
+    : !draft.to?.length ? 'MISSING_RECIPIENT'
+      : badEmails(draft).length ? 'INVALID_EMAIL' : 'READY';
+  return { ...(row || {}), to: draft.to || [], cc: draft.cc || [], bcc: draft.bcc || [], emailStatus, edited: true };
+};
 
 const STATUS_META = {
   READY:              { label: 'Ready',             color: 'success', icon: CheckCircle2 },
@@ -54,10 +71,10 @@ const EmailStatusBadge = ({ status, loading }) => {
   return <Chip size="small" color={meta.color} variant="outlined" icon={<Icon size={13} />} label={meta.label} sx={{ fontWeight: 700 }} />;
 };
 
-// A "To/CC/BCC" table cell — click opens a Popover listing the resolved
-// addresses. When "To" is empty, the popover instead shows the Vendor Master
-// diagnostic (what's configured vs. missing) with an Edit Vendor shortcut.
-const RecipientCell = ({ label, emails, previewRow, vendorId, loading }) => {
+// A "To/CC/BCC" table cell — click opens a Popover listing the addresses.
+// When "To" is empty, the popover instead shows the Vendor Master diagnostic
+// (what's configured vs. missing). onEdit opens the row's Preview to change them.
+const RecipientCell = ({ label, emails, previewRow, vendorId, loading, onEdit }) => {
   const navigate = useNavigate();
   const [anchorEl, setAnchorEl] = useState(null);
   if (loading) return <Typography variant="body2" color="text.disabled">…</Typography>;
@@ -84,17 +101,23 @@ const RecipientCell = ({ label, emails, previewRow, vendorId, loading }) => {
         <Box sx={{ p: 2, minWidth: 240, maxWidth: 320 }}>
           {count > 0 ? (
             <>
-              <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', color: 'text.secondary' }}>{label}</Typography>
-              {emails.map((e, i) => <Typography key={i} variant="body2" sx={{ py: 0.25, wordBreak: 'break-all' }}>{e}</Typography>)}
+              <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', color: 'text.secondary' }}>
+                {label}{previewRow?.edited ? ' · set in Preview' : ''}
+              </Typography>
+              {emails.map((e, i) => (
+                <Typography key={i} variant="body2" sx={{ py: 0.25, wordBreak: 'break-all', color: EMAIL_RE.test(e) ? 'inherit' : 'error.main' }}>{e}</Typography>
+              ))}
             </>
           ) : isTo ? (
             <>
-              <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', color: 'text.secondary' }}>Vendor Master</Typography>
+              <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', color: 'text.secondary' }}>
+                {previewRow?.edited ? 'Set in Preview' : 'Vendor Master'}
+              </Typography>
               <Typography variant="body2" sx={{ mt: 1 }}>To Emails — {previewRow?.to?.length ? previewRow.to.join(', ') : '—'}</Typography>
               <Typography variant="body2">CC Emails — {previewRow?.cc?.length ? previewRow.cc.join(', ') : '—'}</Typography>
               <Typography variant="body2">BCC Emails — {previewRow?.bcc?.length ? previewRow.bcc.join(', ') : '—'}</Typography>
               <Typography variant="caption" color="error.main" sx={{ display: 'block', mt: 1.5 }}>
-                At least one To Email is required.
+                At least one To Email is required — add it in Preview, or in the Vendor Master.
               </Typography>
               <Button size="small" variant="outlined" sx={{ mt: 1.5 }}
                 onClick={() => navigate(`/procurement/vendors/${vendorId}`)} disabled={!vendorId}>
@@ -102,8 +125,15 @@ const RecipientCell = ({ label, emails, previewRow, vendorId, loading }) => {
               </Button>
             </>
           ) : (
-            <Typography variant="body2" color="text.secondary">No {label} recipients configured.</Typography>
+            <Typography variant="body2" color="text.secondary">No {label} recipients.</Typography>
           )}
+          {onEdit ? (
+            <Button size="small" variant={count || !isTo ? 'outlined' : 'contained'} startIcon={<Mail size={14} />}
+              sx={{ mt: 1.5, ml: count || !isTo ? 0 : 1 }}
+              onClick={() => { setAnchorEl(null); onEdit(); }}>
+              {count ? `Change ${label} in Preview` : `Add ${label} in Preview`}
+            </Button>
+          ) : null}
         </Box>
       </Popover>
     </>
@@ -118,7 +148,8 @@ const RecipientCell = ({ label, emails, previewRow, vendorId, loading }) => {
  * Vendor Master) and a confirmation step before anything is actually sent —
  * the actual release call (`bulkRelease`) and its payload are unchanged.
  */
-const BulkReleasePoDialog = ({ open, onClose }) => {
+// presetIds: POs ticked on the PO list — the dialog opens with just those, selected.
+const BulkReleasePoDialog = ({ open, onClose, presetIds = null }) => {
   const { enqueueSnackbar } = useSnackbar();
 
   const { data, isLoading, isFetching } = useGetPurchaseOrdersQuery(
@@ -130,18 +161,21 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
 
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState(() => new Set());
-  const [emailMessage, setEmailMessage] = useState('');
-  const [ccInput, setCcInput] = useState('');
-  const [bccInput, setBccInput] = useState('');
+  // poId → the email set in that row's Preview (see DRAFTS_KEY).
+  const [drafts, setDrafts] = useState(() => new Map());
   const [phase, setPhase] = useState('select'); // 'select' | 'result'
   const [result, setResult] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [previewPoId, setPreviewPoId] = useState('');
   const [itemsPo, setItemsPo] = useState(null); // row eye → item-details popup
+  // Row "Preview email" → the single-PO release window (To / CC / body / attached PDF).
+  const [emailPo, setEmailPo] = useState(null);
+  // Opened with POs ticked on the list: show only those (a link shows every eligible PO).
+  const [onlyPreset, setOnlyPreset] = useState(false);
+  const presetKey = (presetIds || []).join(',');
 
   const [bulkRelease, { isLoading: releasing }] = useBulkReleasePurchaseOrdersMutation();
   const [fetchPreview, { isLoading: previewLoading }] = useGetPoReleasePreviewMutation();
-  const [previewFrom, setPreviewFrom] = useState('');
   const [previewMap, setPreviewMap] = useState(() => new Map());
 
   // PO PDF preview/download — reuses the same on-demand generator as the PO
@@ -158,10 +192,10 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
   useEffect(() => {
     if (!open) return;
     setSearch('');
-    setSelected(new Set());
-    setEmailMessage('');
-    setCcInput('');
-    setBccInput('');
+    setSelected(new Set(presetIds || []));
+    setOnlyPreset(Boolean(presetIds?.length));
+    setEmailPo(null);
+    setDrafts(loadDrafts());
     setPhase('select');
     setResult(null);
     setConfirmOpen(false);
@@ -171,29 +205,40 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
     setPdfCache(new Map());
     setPdfPreviewPo(null);
     setPdfGenerated(false);
-  }, [open]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, presetKey]);
 
-  // Resolve To/CC/BCC/subject for every eligible PO — refreshed (debounced) on
-  // batch CC/BCC changes, since those are merged into the vendor-resolved lists.
+  // Resolve To/CC/BCC/subject for every eligible PO from the Vendor Master.
   useEffect(() => {
     if (!open || !eligibleIds.length) return;
     const t = setTimeout(async () => {
       try {
-        const res = await fetchPreview({
-          poIds: eligibleIds,
-          emailMessage: emailMessage.trim(),
-          ccEmails: parseEmailList(ccInput),
-          bccEmails: parseEmailList(bccInput),
-        }).unwrap();
+        const res = await fetchPreview({ poIds: eligibleIds }).unwrap();
         const payload = res?.data || {};
-        setPreviewFrom(payload.from || '');
         setPreviewMap(new Map((payload.items || []).map((it) => [String(it.poId), it])));
-      } catch { /* leave table showing loading state; user can retry via cc/bcc edit */ }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
+      } catch { /* leave the table showing its loading state */ }
     }, 400);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, eligibleIds.join(','), ccInput, bccInput]);
+  }, [open, eligibleIds.join(',')]);
+
+  // A row's Preview window was closed with changes → keep them for Release Selected.
+  const saveDraft = (poId, draft) => {
+    setDrafts((cur) => {
+      const next = new Map(cur).set(String(poId), draft);
+      storeDrafts(next);
+      return next;
+    });
+    const po = eligible.find((p) => String(p._id) === String(poId));
+    enqueueSnackbar(`${po ? poDisplayNumber(po) : 'PO'} — email saved for Bulk Release`, { variant: 'success' });
+  };
+  const dropDrafts = (ids) => setDrafts((cur) => {
+    const next = new Map(cur);
+    ids.forEach((id) => next.delete(String(id)));
+    storeDrafts(next);
+    return next;
+  });
+  const rowOf = (id) => withDraft(previewMap.get(String(id)), drafts.get(String(id)));
 
   // Default the Email Preview panel to the first selected PO whenever the
   // current previewed PO drops out of the selection.
@@ -203,11 +248,14 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
   }, [selected, previewPoId]);
 
   const filtered = useMemo(() => {
+    const preset = new Set(presetIds || []);
+    const base = onlyPreset && preset.size ? eligible.filter((po) => preset.has(po._id)) : eligible;
     const q = search.trim().toLowerCase();
-    if (!q) return eligible;
-    return eligible.filter((po) => [poDisplayNumber(po), po.vendorName]
+    if (!q) return base;
+    return base.filter((po) => [poDisplayNumber(po), po.vendorName]
       .some((v) => String(v || '').toLowerCase().includes(q)));
-  }, [eligible, search]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eligible, search, onlyPreset, presetKey]);
 
   const allSelected = filtered.length > 0 && filtered.every((po) => selected.has(po._id));
   const someSelected = filtered.some((po) => selected.has(po._id)) && !allSelected;
@@ -224,7 +272,7 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
     return next;
   });
 
-  const selectedPreviewRows = [...selected].map((id) => previewMap.get(String(id))).filter(Boolean);
+  const selectedPreviewRows = [...selected].map(rowOf).filter(Boolean);
   const summary = {
     to: selectedPreviewRows.reduce((s, r) => s + r.to.length, 0),
     cc: selectedPreviewRows.reduce((s, r) => s + r.cc.length, 0),
@@ -234,13 +282,26 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
   };
 
   const doRelease = async () => {
+    // Only POs still waiting for release (one may have been released from its preview meanwhile).
+    const poIds = [...selected].filter((id) => eligibleIds.includes(id));
+    const emails = poIds.filter((id) => drafts.has(String(id))).map((id) => {
+      const d = drafts.get(String(id));
+      return { poId: id, to: d.to || [], cc: d.cc || [], bcc: d.bcc || [], subject: d.subject || '', message: d.message || '' };
+    });
+    // The server refuses the whole batch over one bad address — name the PO to fix first.
+    const bad = emails.filter((e) => badEmails(e).length);
+    if (bad.length) {
+      const names = bad.map((e) => {
+        const po = eligible.find((p) => p._id === e.poId);
+        return `${po ? poDisplayNumber(po) : 'PO'} (${badEmails(e).join(', ')})`;
+      });
+      enqueueSnackbar(`Fix the email address in Preview first: ${names.join('; ')}`, { variant: 'error' });
+      setConfirmOpen(false);
+      return;
+    }
     try {
-      const res = await bulkRelease({
-        poIds: [...selected],
-        emailMessage: emailMessage.trim(),
-        ccEmails: parseEmailList(ccInput),
-        bccEmails: parseEmailList(bccInput),
-      }).unwrap();
+      const res = await bulkRelease({ poIds, emails }).unwrap();
+      dropDrafts((res?.data?.success || []).map((r) => r.poId));
       setResult(res?.data || null);
       setPhase('result');
       setConfirmOpen(false);
@@ -330,8 +391,6 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
   // each first preview — keep the table (and its scroll position) in place for
   // that background refresh instead of swapping it for a spinner.
   const loading = isLoading || (isFetching && !pdfGenerated);
-  const previewedRow = previewMap.get(String(previewPoId));
-  const previewedPo = eligible.find((po) => po._id === previewPoId);
 
   return (
     <>
@@ -348,7 +407,7 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
               <Button size="small" variant="outlined"
                 startIcon={pdfBusy === 'preview' ? <CircularProgress size={14} /> : <FileText size={15} />}
                 onClick={handlePreviewPdf} disabled={!selected.size || Boolean(pdfBusy) || releasing}
-                title={selected.size > 1 ? 'Previews the PO chosen in Email Preview' : undefined}>
+                title={selected.size > 1 ? "Previews the first selected PO — use a row's Preview for any other" : undefined}>
                 Preview PDF
               </Button>
               <Button size="small" variant="outlined"
@@ -428,6 +487,11 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
               <TextField size="small" placeholder="Search by PO / vendor…" value={search}
                 onChange={(e) => setSearch(e.target.value)} sx={{ width: { xs: '100%', sm: 300 } }}
                 InputProps={{ startAdornment: <InputAdornment position="start"><Search size={16} color="#94a3b8" /></InputAdornment> }} />
+              {presetIds?.length ? (
+                <Button size="small" onClick={() => setOnlyPreset((v) => !v)} data-testid="bulk-release-show-all">
+                  {onlyPreset ? 'Show every PO waiting for release' : 'Show only the POs I ticked'}
+                </Button>
+              ) : null}
               <Box sx={{ flexGrow: 1 }} />
               <Chip color="primary" variant="outlined" label={`${selected.size} selected`} sx={{ fontWeight: 700 }} />
             </Box>
@@ -450,20 +514,22 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
                       <TableCell sx={pfmsTableHeadSx}>CC</TableCell>
                       <TableCell sx={pfmsTableHeadSx}>BCC</TableCell>
                       <TableCell sx={pfmsTableHeadSx}>Email Status</TableCell>
+                      <TableCell sx={pfmsTableHeadSx}>PI Required</TableCell>
                       <TableCell sx={{ ...previewCellSx, ...pfmsTableHeadSx, zIndex: 3 }} align="right">Preview</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
                     {filtered.length === 0 && (
-                      <TableRow><TableCell colSpan={8}>
+                      <TableRow><TableCell colSpan={9}>
                         <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 4 }}>
                           No POs are eligible for release (must be Approved and not yet released).
                         </Typography>
                       </TableCell></TableRow>
                     )}
                     {filtered.map((po) => {
-                      const row = previewMap.get(String(po._id));
+                      const row = rowOf(po._id);
                       const rowLoading = previewLoading && !row;
+                      const editEmail = () => setEmailPo(po);
                       return (
                         <TableRow key={po._id} hover selected={selected.has(po._id)} onClick={() => toggleOne(po._id)} sx={{ cursor: 'pointer' }}>
                           <TableCell padding="checkbox" onClick={(e) => e.stopPropagation()}>
@@ -473,13 +539,30 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
                             <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ whiteSpace: 'nowrap' }}>{poDisplayNumber(po)}</Typography>
                           </TableCell>
                           <TableCell>{po.vendorName || '—'}</TableCell>
-                          <TableCell><RecipientCell label="To" emails={row?.to} previewRow={row} vendorId={po.vendorId} loading={rowLoading} /></TableCell>
-                          <TableCell><RecipientCell label="CC" emails={row?.cc} previewRow={row} vendorId={po.vendorId} loading={rowLoading} /></TableCell>
-                          <TableCell><RecipientCell label="BCC" emails={row?.bcc} previewRow={row} vendorId={po.vendorId} loading={rowLoading} /></TableCell>
+                          <TableCell><RecipientCell label="To" emails={row?.to} previewRow={row} vendorId={po.vendorId} loading={rowLoading} onEdit={editEmail} /></TableCell>
+                          <TableCell><RecipientCell label="CC" emails={row?.cc} previewRow={row} vendorId={po.vendorId} loading={rowLoading} onEdit={editEmail} /></TableCell>
+                          <TableCell><RecipientCell label="BCC" emails={row?.bcc} previewRow={row} vendorId={po.vendorId} loading={rowLoading} onEdit={editEmail} /></TableCell>
                           <TableCell><EmailStatusBadge status={row?.emailStatus} loading={rowLoading} /></TableCell>
+                          <TableCell onClick={(e) => e.stopPropagation()}><PiRequiredSelect po={po} width={84} /></TableCell>
                           {/* This row's item details, no selection needed — last in the row and
                               pinned right so it stays on screen when the table scrolls sideways. */}
-                          <TableCell align="right" sx={previewCellSx}>
+                          <TableCell align="right" sx={{ ...previewCellSx, whiteSpace: 'nowrap' }}>
+                            <Tooltip placement="left"
+                              title={row?.edited
+                                ? 'Email changed in Preview — Release Selected sends it as saved. Click to check or change it.'
+                                : 'Preview the email — To, CC, BCC, message and the attached PO PDF. Changes are kept when you close it.'}>
+                              <span onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex', marginRight: 6 }}>
+                                <Button size="small" variant={row?.edited ? 'contained' : 'outlined'} disableElevation
+                                  color={row?.edited ? 'success' : 'primary'}
+                                  startIcon={row?.edited ? <CheckCircle2 size={14} /> : <Mail size={14} />}
+                                  aria-label={`Preview the release email for ${poDisplayNumber(po)}`}
+                                  data-testid="bulk-release-row-email" disabled={releasing}
+                                  onClick={editEmail}
+                                  sx={{ py: 0.25, minHeight: 30, minWidth: 92, fontSize: '0.72rem', fontWeight: 700 }}>
+                                  {row?.edited ? 'Edited' : 'Preview'}
+                                </Button>
+                              </span>
+                            </Tooltip>
                             {/* The span takes the click when the button is disabled, so it must
                                 not bubble to the row (which toggles the checkbox). Tooltip to the
                                 left: closing the popup returns focus to this icon, and a tooltip
@@ -505,78 +588,6 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
                     })}
                   </TableBody>
                 </Table>
-              )}
-            </Box>
-
-            {/* Batch email options */}
-            <Box sx={{ p: 2, borderTop: '1px solid', borderColor: 'divider', display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
-              <TextField size="small" label="Email message (optional)" value={emailMessage}
-                onChange={(e) => setEmailMessage(e.target.value)} sx={{ flexGrow: 1, minWidth: 220 }} />
-              <TextField size="small" label="CC (comma-separated)" value={ccInput}
-                onChange={(e) => setCcInput(e.target.value)} sx={{ minWidth: 200 }}
-                helperText="Added to each vendor's CC from Vendor Master" />
-              <TextField size="small" label="BCC (comma-separated)" value={bccInput}
-                onChange={(e) => setBccInput(e.target.value)} sx={{ minWidth: 200 }}
-                helperText="Added to each vendor's BCC from Vendor Master" />
-            </Box>
-
-            {/* Email Preview */}
-            <Box sx={{ p: 2, borderTop: '1px solid', borderColor: 'divider' }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
-                <Typography sx={{ fontWeight: 700 }}>Email Preview</Typography>
-                {selected.size > 1 && (
-                  <TextField select size="small" label="Previewing" value={previewPoId || ''}
-                    onChange={(e) => setPreviewPoId(e.target.value)} sx={{ minWidth: 220 }}>
-                    {[...selected].map((id) => {
-                      const po = eligible.find((p) => p._id === id);
-                      return <MenuItem key={id} value={id}>{po ? poDisplayNumber(po) : id}</MenuItem>;
-                    })}
-                  </TextField>
-                )}
-              </Box>
-              {!previewedPo ? (
-                <Typography variant="body2" color="text.secondary">Select at least one PO to preview its email.</Typography>
-              ) : (
-                <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: '10px', p: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                  <Box sx={{ display: 'flex', gap: 1 }}>
-                    <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 70, color: 'text.secondary' }}>From</Typography>
-                    <Typography variant="body2">{previewFrom || '—'}</Typography>
-                  </Box>
-                  <Box sx={{ display: 'flex', gap: 1 }}>
-                    <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 70, color: 'text.secondary' }}>To</Typography>
-                    <Typography variant="body2" color={previewedRow?.to?.length ? 'text.primary' : 'warning.main'}>
-                      {previewedRow?.to?.length ? previewedRow.to.join(', ') : '⚠ No Recipient Configured'}
-                    </Typography>
-                  </Box>
-                  {previewedRow?.cc?.length > 0 && (
-                    <Box sx={{ display: 'flex', gap: 1 }}>
-                      <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 70, color: 'text.secondary' }}>CC</Typography>
-                      <Typography variant="body2">{previewedRow.cc.join(', ')}</Typography>
-                    </Box>
-                  )}
-                  {previewedRow?.bcc?.length > 0 && (
-                    <Box sx={{ display: 'flex', gap: 1 }}>
-                      <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 70, color: 'text.secondary' }}>BCC</Typography>
-                      <Typography variant="body2">{previewedRow.bcc.join(', ')}</Typography>
-                    </Box>
-                  )}
-                  <Box sx={{ display: 'flex', gap: 1 }}>
-                    <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 70, color: 'text.secondary' }}>Subject</Typography>
-                    <Typography variant="body2">{previewedRow?.subject || `Purchase Order ${poDisplayNumber(previewedPo)}`}</Typography>
-                  </Box>
-                  <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-                    <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 70, color: 'text.secondary' }}>Attachment</Typography>
-                    <Typography variant="body2" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
-                      <Paperclip size={13} /> {previewedRow?.attachmentName || `${poDisplayNumber(previewedPo)}.pdf`}
-                    </Typography>
-                  </Box>
-                  <Box sx={{ display: 'flex', gap: 1 }}>
-                    <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 70, color: 'text.secondary' }}>Message</Typography>
-                    <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>
-                      {emailMessage.trim() || defaultMessage(previewedPo.vendorName, poDisplayNumber(previewedPo))}
-                    </Typography>
-                  </Box>
-                </Box>
               )}
             </Box>
 
@@ -618,6 +629,8 @@ const BulkReleasePoDialog = ({ open, onClose }) => {
 
       <PurchaseOrderPdfPreview open={Boolean(pdfPreviewPo)} po={pdfPreviewPo} onClose={() => setPdfPreviewPo(null)} />
       <PoItemsQuickViewDialog po={itemsPo} onClose={() => setItemsPo(null)} />
+      <PurchaseOrderReleaseDialog open={Boolean(emailPo)} po={emailPo} onClose={() => setEmailPo(null)}
+        draft={emailPo ? drafts.get(String(emailPo._id)) : undefined} onSaveDraft={saveDraft} />
 
       {/* Confirmation before anything is actually sent */}
       <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)} maxWidth="xs" fullWidth>

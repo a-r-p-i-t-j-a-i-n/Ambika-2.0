@@ -10,7 +10,8 @@ import { pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx } from '../pfmsTheme';
  * `action` = { label, icon, Dialog, props(row) } — the step's existing create
  * dialog, opened from a row the server marked actionable, with that row's
  * record preset (e.g. FollowUpFormDrawer presetPo). Without `action` (or for a
- * row with no action) the row only opens its record.
+ * row with no action) the row only opens its record. `label` / `icon` may
+ * also be functions of the row (e.g. "MD Approve" on a PI waiting for the MD).
  */
 const StepQueuePanel = ({ queue, title, subtitle, total, action, gridProps }) => {
   const [activeRow, setActiveRow] = useState(null);
@@ -24,7 +25,11 @@ const StepQueuePanel = ({ queue, title, subtitle, total, action, gridProps }) =>
       <StepQueueGrid
         queue={queue}
         {...gridProps}
-        actionFor={(row) => (action && row.action ? { label: action.label, icon: action.icon, onClick: setActiveRow } : null)}
+        actionFor={(row) => (action && row.action ? {
+          label: typeof action.label === 'function' ? action.label(row) : action.label,
+          icon: typeof action.icon === 'function' ? action.icon(row) : action.icon,
+          onClick: setActiveRow,
+        } : null)}
       />
       {Dialog && (
         <Suspense fallback={null}>

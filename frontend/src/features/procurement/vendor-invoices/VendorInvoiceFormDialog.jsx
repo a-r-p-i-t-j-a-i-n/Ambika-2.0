@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Dialog, Box, Typography, TextField, Button, IconButton, Divider,
-  Grid, Autocomplete, CircularProgress, Paper, Chip, FormControlLabel, Switch,
+  Dialog, Box, Typography, TextField, Button, IconButton,
+  Autocomplete, CircularProgress, Paper, Chip, FormControlLabel, Switch,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { X, Save, ReceiptText, Building2, FileText, Upload, ExternalLink, ListChecks } from 'lucide-react';
@@ -10,6 +10,7 @@ import {
   useGetInvoiceableGrnsQuery,
   useCreateVendorInvoiceMutation,
   useUpdateVendorInvoiceMutation,
+  useApproveVendorInvoiceMutation,
   useGetInvoiceAdvancePositionQuery,
 } from '../../../store/api/procurementApi';
 import { useUploadOrderDocumentMutation } from '../../../store/api/dispatchControlApi';
@@ -33,7 +34,9 @@ const qcStatusLabel = (s) => (s ? String(s).charAt(0).toUpperCase() + String(s).
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const num = (n) => Number(n) || 0;
 const ACCEPT = '.pdf,image/*';
-const SECTION = { p: 2, ...pfmsCardSx };
+const SECTION = { px: 1.75, py: 1.25, ...pfmsCardSx };
+// A date field's padding trimmed so the whole dd/mm/yyyy shows in a narrow column.
+const DATE_SX = { '& .MuiOutlinedInput-root': { pr: 1 }, '& .MuiInputBase-input': { pl: 1.25, pr: 0 }, '& .MuiInputAdornment-root': { ml: 0 }, '& .MuiInputAdornment-root .MuiIconButton-root': { p: 0.5 } };
 const EDIT_SX = {
   '& .MuiOutlinedInput-root': { bgcolor: '#fff', borderRadius: '8px' },
   '& .MuiOutlinedInput-notchedOutline': { borderColor: '#bcd0f5' },
@@ -79,6 +82,56 @@ const HEAD = [
   ['Remarks', 'Needed only when Inv Qty is more than Pending'],
 ];
 
+// An amount with its caption (the items' totals; the footer's net payable sum).
+const Amt = ({ label, value, strong = false }) => (
+  <Box sx={{ textAlign: 'right' }}>
+    <Typography sx={{ fontSize: '0.66rem', fontWeight: 800, letterSpacing: 0.3, lineHeight: 1.3, color: strong ? 'primary.main' : PFMS.sub, whiteSpace: 'nowrap' }}>{label}</Typography>
+    <Typography sx={{ fontWeight: 800, lineHeight: 1.25, fontSize: strong ? '1.05rem' : '0.88rem', color: strong ? 'primary.dark' : PFMS.ink, whiteSpace: 'nowrap' }}>{fmtINR(value)}</Typography>
+  </Box>
+);
+
+// A section's one-line title, with anything else on that line (`extra`).
+const SectionTitle = ({ icon, color = 'primary.main', children, extra }) => (
+  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.25, minHeight: 24, flexWrap: 'wrap' }}>
+    <Typography component="div" sx={{ fontWeight: 800, fontSize: '0.9rem', color, display: 'flex', alignItems: 'center', gap: 0.75, whiteSpace: 'nowrap' }}>{icon}{children}</Typography>
+    {extra}
+  </Box>
+);
+
+/**
+ * A document field the same height as the text fields beside it, its label on
+ * the border like theirs. Empty: a dashed Upload button — red, with the reason
+ * under it, when `error` (a required copy missing on submit). Uploaded: the
+ * file, with View and Remove.
+ */
+const DocField = ({ label, required = false, value, error = false, errorText, uploading, onPick, onClear, testId }) => (
+  <Box data-testid={testId} sx={{ position: 'relative', minWidth: 0 }}>
+    <Typography component="span"
+      sx={{ position: 'absolute', top: -8, left: 9, px: 0.5, zIndex: 1, bgcolor: PFMS.surface, fontSize: '0.75rem', lineHeight: '16px', whiteSpace: 'nowrap',
+        color: error ? 'error.main' : value?.fileUrl ? '#15803d' : PFMS.sub, fontWeight: 600 }}>
+      {label}{required ? ' *' : ''}
+    </Typography>
+    {value?.fileUrl ? (
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, height: 40, pl: 1.25, pr: 0.5, border: '1px solid #86efac', bgcolor: '#f0fdf4', borderRadius: '8px', minWidth: 0 }}>
+        <FileText size={15} color="#15803d" style={{ flexShrink: 0 }} />
+        <Typography variant="body2" noWrap title={value.fileName} sx={{ flexGrow: 1, minWidth: 0, fontWeight: 600, color: '#166534' }}>{value.fileName || 'Uploaded'}</Typography>
+        <IconButton size="small" component="a" href={fileHref(value.fileUrl)} target="_blank" rel="noopener" title="View" aria-label={`View ${label}`}><ExternalLink size={15} /></IconButton>
+        <IconButton size="small" onClick={onClear} title="Remove" aria-label={`Remove ${label}`}><X size={15} /></IconButton>
+      </Box>
+    ) : (
+      <Button fullWidth variant="outlined" color={error ? 'error' : 'primary'} onClick={onPick} disabled={uploading}
+        startIcon={uploading ? <CircularProgress size={14} /> : <Upload size={15} />}
+        sx={{ height: 40, justifyContent: 'flex-start', pl: 1.5, borderRadius: '8px', borderStyle: 'dashed', borderWidth: error ? 2 : 1, fontWeight: 700, textTransform: 'none',
+          bgcolor: error ? alpha('#dc2626', 0.05) : '#fff', '&:hover': { borderStyle: 'dashed', borderWidth: error ? 2 : 1 } }}>
+        Upload PDF / Image
+      </Button>
+    )}
+    {error && errorText && (
+      <Typography role="alert" sx={{ fontSize: '0.72rem', fontWeight: 700, color: 'error.main', mt: 0.4, lineHeight: 1.3 }}>{errorText}</Typography>
+    )}
+  </Box>
+);
+
 const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = null }) => {
   const { enqueueSnackbar } = useSnackbar();
   const fileRef = useRef(null);
@@ -94,11 +147,13 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
   });
   const [doc, setDoc] = useState(null);
   const [dnDoc, setDnDoc] = useState(null);
+  const [tried, setTried] = useState(false); // Create / Save pressed — missing required fields show red
 
   const [createInv, { isLoading: creating }] = useCreateVendorInvoiceMutation();
   const [updateInv, { isLoading: updating }] = useUpdateVendorInvoiceMutation();
+  const [approveInv, { isLoading: approving }] = useApproveVendorInvoiceMutation();
   const [uploadDoc, { isLoading: uploading }] = useUploadOrderDocumentMutation();
-  const saving = creating || updating;
+  const saving = creating || updating || approving;
 
   const { data: qcRes, isLoading: qcLoading } = useGetInvoiceableGrnsQuery({}, { skip: !open || isEdit });
   const qcOptions = useMemo(() => qcRes?.data || [], [qcRes]); // invoiceable GRNs (each carries its linked QC)
@@ -121,6 +176,7 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
 
   useEffect(() => {
     if (!open) return;
+    setTried(false);
     if (invoice) {
       setForm({
         invoiceNumber: invoice.invoiceNumber || '', invoiceDate: invoice.invoiceDate ? invoice.invoiceDate.slice(0, 10) : todayStr(),
@@ -196,8 +252,11 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
   };
 
   const handleSubmit = async () => {
+    setTried(true);
     if (!isEdit && selectedQcs.length === 0) { enqueueSnackbar('Select at least one GRN', { variant: 'warning' }); return; }
     if (!form.invoiceNumber.trim()) { enqueueSnackbar('Enter the vendor invoice number', { variant: 'warning' }); return; }
+    // The vendor's invoice copy is mandatory — no invoice is saved without it.
+    if (!doc?.fileUrl) { enqueueSnackbar('Please upload the vendor invoice document — it is mandatory', { variant: 'error' }); return; }
     if (!items.some((it) => num(it.invoiceQty) > 0)) { enqueueSnackbar('Enter an invoice quantity on at least one item', { variant: 'warning' }); return; }
     const overNoRemark = items.find((it) => round2(it.invoiceQty) > round2(it.pendingInvoiceQty) && !it.remarks?.trim());
     if (overNoRemark) {
@@ -225,39 +284,31 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
       debitNoteDocument: dnDoc ? { fileName: dnDoc.fileName, fileUrl: dnDoc.fileUrl, fileType: dnDoc.fileType } : undefined,
       remarks: form.remarks.trim(),
     };
+    let saved;
     try {
-      if (isEdit) {
-        await updateInv({ id: invoice._id, ...payload }).unwrap();
-        enqueueSnackbar('Invoice updated', { variant: 'success' });
-      } else {
-        const res = await createInv({ ...payload, qcIds: selectedQcs.map((q) => q._id) }).unwrap();
-        enqueueSnackbar(`Invoice ${res?.data?.invoiceNumber || ''} saved`, { variant: 'success' });
+      saved = isEdit
+        ? (await updateInv({ id: invoice._id, ...payload }).unwrap())?.data
+        : (await createInv({ ...payload, qcIds: selectedQcs.map((q) => q._id) }).unwrap())?.data;
+    } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to save invoice', { variant: 'error' }); return; }
+    const no = saved?.invoiceNumber || invoice?.invoiceNumber || '';
+    // No approval at 1.10: an invoice with its copy goes straight on — its voucher
+    // is prepared now and waits in 1.11 Passing Voucher to be signed & approved.
+    const id = saved?._id || invoice?._id;
+    const status = saved?.invoiceStatus || invoice?.invoiceStatus;
+    if (id && ['DRAFT', 'RECEIVED'].includes(status)) {
+      try {
+        const res = (await approveInv({ id }).unwrap())?.data || {};
+        enqueueSnackbar(res.preparedVoucher?.voucherNumber
+          ? `Invoice ${no} saved — voucher ${res.preparedVoucher.voucherNumber} prepared; Sign & Approve it in 1.11`
+          : `Invoice ${no} saved — its voucher is waiting in 1.11 (Create Voucher there)`, { variant: 'success' });
+      } catch (err) {
+        enqueueSnackbar(`Invoice ${no} saved — ${err?.data?.message || 'its voucher could not be prepared'}; prepare it in 1.11`, { variant: 'warning' });
       }
-      onClose?.(true);
-    } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to save invoice', { variant: 'error' }); }
+    } else {
+      enqueueSnackbar(isEdit ? `Invoice ${no} updated` : `Invoice ${no} saved`, { variant: 'success' });
+    }
+    onClose?.(true);
   };
-
-  const DocBox = ({ value, onPick, onClear, label }) => (
-    <Box>
-      <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', display: 'block', mb: 0.75 }}>{label}</Typography>
-      {value?.fileUrl ? (
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 1, border: '1px solid', borderColor: 'divider', borderRadius: '10px', bgcolor: '#fff' }}>
-          <FileText size={16} />
-          <Typography variant="body2" sx={{ flexGrow: 1, minWidth: 0 }} noWrap>{value.fileName}</Typography>
-          <Button size="small" startIcon={<ExternalLink size={13} />} href={fileHref(value.fileUrl)} target="_blank" rel="noopener">View</Button>
-          <Chip size="small" label="Remove" onDelete={onClear} deleteIcon={<X size={13} />} onClick={onClear} />
-        </Box>
-      ) : (
-        <Button variant="outlined" size="small" startIcon={uploading ? <CircularProgress size={14} /> : <Upload size={14} />} onClick={onPick} disabled={uploading}>Upload PDF / Image</Button>
-      )}
-    </Box>
-  );
-  const Amt = ({ label, value }) => (
-    <Box sx={{ textAlign: 'right' }}>
-      <Typography variant="caption" color="text.secondary" fontWeight={700}>{label}</Typography>
-      <Typography fontWeight={700}>{fmtINR(value)}</Typography>
-    </Box>
-  );
 
   // Shown once, at the top: the vendor, its PO, how many GRNs and the PI advance.
   const vendorName = anchor?.vendorName || invoice?.vendorName || '';
@@ -270,22 +321,29 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
       ? `PI advance available ${fmtINR(advancePosition.advanceAvailable)} of ${fmtINR(advancePosition.advancePaid)}`
       : `Advance ${fmtINR(advancePaid)}`,
   ].filter(Boolean) : [];
-  // The QC each GRN is linked to — named once, next to the GRN pick.
+  // The QC each GRN is linked to — named once, on the Invoice line's title.
   const qcNumbers = [...new Set(items.map((it) => it.qcNumber).filter(Boolean))];
+  const qcNote = isEdit
+    ? (qcNumbers.length ? `QC ${qcNumbers.join(', ')}` : '')
+    : !anchor ? 'Pick one or more GRNs of one vendor & PO — their QC is linked automatically'
+      : `QC ${qcNumbers.join(', ') || '—'} linked automatically · same vendor & PO only`;
+  // Required, shown in red once Create / Save was pressed without them.
+  const grnMissing = tried && !isEdit && selectedQcs.length === 0;
+  const invNoMissing = tried && !form.invoiceNumber.trim();
+  const docMissing = tried && !doc?.fileUrl;
 
   return (
     <Dialog open={open} onClose={() => onClose?.(false)} maxWidth="lg" fullWidth
-      PaperProps={{ sx: { height: { xs: '100%', md: '92vh' }, display: 'flex', flexDirection: 'column', borderRadius: { xs: 0, md: '8px' }, overflow: 'hidden' } }}>
-      {/* Header — white with a thin brand line on top: what this is, and the
-          vendor it is for (with its PO, GRN count and PI advance). */}
-      <Box sx={{ flexShrink: 0, px: 3, py: 1.5, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap',
+      PaperProps={{ sx: { height: { xs: '100%', md: 'auto' }, maxHeight: { md: '94vh' }, display: 'flex', flexDirection: 'column', borderRadius: { xs: 0, md: '8px' }, overflow: 'hidden' } }}>
+      {/* Header — what this is, and the vendor it is for (PO, GRN count, PI advance). */}
+      <Box sx={{ flexShrink: 0, px: 2, py: 1, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap',
         bgcolor: PFMS.surface, borderTop: `4px solid ${PFMS.brand}`, borderBottom: `1px solid ${PFMS.line}` }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
-          <Box sx={{ width: 36, height: 36, borderRadius: '8px', display: 'grid', placeItems: 'center', flexShrink: 0, bgcolor: alpha(PFMS.brand, 0.08), color: PFMS.brand }}>
-            <ReceiptText size={20} />
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0 }}>
+          <Box sx={{ width: 34, height: 34, borderRadius: '8px', display: 'grid', placeItems: 'center', flexShrink: 0, bgcolor: alpha(PFMS.brand, 0.08), color: PFMS.brand }}>
+            <ReceiptText size={19} />
           </Box>
           <Box sx={{ minWidth: 0 }}>
-            <Typography sx={{ fontWeight: 800, fontSize: '1.05rem', color: PFMS.ink, lineHeight: 1.25 }}>{isEdit ? `Edit ${invoice.invoiceNumber}` : 'New Vendor Invoice'}</Typography>
+            <Typography sx={{ fontWeight: 800, fontSize: '1.02rem', color: PFMS.ink, lineHeight: 1.25 }}>{isEdit ? `Edit ${invoice.invoiceNumber}` : 'New Vendor Invoice'}</Typography>
             <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>Step 1.10 · Invoice against one or more GRNs</Typography>
           </Box>
         </Box>
@@ -302,82 +360,87 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
             )}
           </Box>
         </Box>
-        <IconButton onClick={() => onClose?.(false)} sx={{ color: PFMS.sub, ml: 'auto' }}><X size={20} /></IconButton>
+        <IconButton onClick={() => onClose?.(false)} aria-label="Close" sx={{ color: PFMS.sub, ml: 'auto' }}><X size={20} /></IconButton>
       </Box>
 
       <input ref={fileRef} type="file" accept={ACCEPT} hidden onChange={(e) => upload(setDoc)(e)} />
       <input ref={dnFileRef} type="file" accept={ACCEPT} hidden onChange={(e) => upload(setDnDoc)(e)} />
 
-      <Box sx={{ flexGrow: 1, overflowY: 'auto', px: 3, py: 1.5, display: 'flex', flexDirection: 'column', gap: 1.5, bgcolor: PFMS.surfaceAlt }}>
-        <Paper elevation={0} sx={SECTION}>
-          <Typography sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, fontWeight: 700, color: 'primary.main' }}><FileText size={18} /> Invoice Header</Typography>
-          <Grid container spacing={2}>
-            <Grid item xs={12} sm={5}>
-              {isEdit ? (
-                <Box>
-                  <Typography variant="caption" color="text.secondary" fontWeight={700}>Source GRNs / QCs</Typography>
-                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>
-                    {(invoice.grnNumbers?.length ? invoice.grnNumbers : [invoice.grnNumber]).filter(Boolean).map((g, i) => <Chip key={i} size="small" label={g} />)}
-                  </Box>
-                  {qcNumbers.length > 0 && (
-                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>QC {qcNumbers.join(', ')}</Typography>
-                  )}
-                </Box>
-              ) : (
-                <Autocomplete
-                  multiple options={qcOptions} loading={qcLoading} value={selectedQcs}
-                  getOptionLabel={(o) => `${o.grnNumber || '—'} — PO ${o.poNumber || '—'} — ${o.vendorName || '—'} — QC ${qcStatusLabel(o.qcStatus)} — Pend ${o.pendingInvoiceQty ?? o.totalPendingInvoiceQty ?? '—'} ${(o.items || []).map((it) => it.skuCode).join(' ')}`}
-                  isOptionEqualToValue={(o, v) => o._id === v._id}
-                  getOptionDisabled={(o) => !!anchor?.vendorId && (String(o.vendorId) !== String(anchor.vendorId) || String(o.poId) !== String(anchor.poId))}
-                  onChange={(_e, v) => setSelectedQcs(v)}
-                  renderOption={(props, o) => {
-                    const skus = [...new Set((o.items || []).map((it) => it.skuCode || it.itemName).filter(Boolean))];
-                    return (
-                      <li {...props} key={o._id}>
-                        <Box sx={{ minWidth: 0 }}>
-                          <Typography variant="body2" fontWeight={700}>
-                            {o.grnNumber || '—'} <Typography component="span" variant="caption" color="text.secondary">· {fmtDate(o.grnDate)} · PO {o.poNumber || '—'} · QC {o.qcNumber || '—'} ({qcStatusLabel(o.qcStatus)})</Typography>
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary" component="div" noWrap>
-                            {o.vendorName || '—'} · Pending {o.pendingInvoiceQty ?? o.totalPendingInvoiceQty ?? '—'} of {o.totalAccepted ?? '—'} accepted · {skus.slice(0, 4).join(', ')}{skus.length > 4 ? ` +${skus.length - 4}` : ''}
-                          </Typography>
-                        </Box>
-                      </li>
-                    );
-                  }}
-                  renderTags={(value, getTagProps) => value.map((o, i) => (
-                    <Chip {...getTagProps({ index: i })} key={o._id} size="small" label={o.grnNumber || o.qcNumber || '—'} sx={{ fontWeight: 700 }} />
-                  ))}
-                  noOptionsText="No GRN pending invoice"
-                  renderInput={(params) => <TextField {...params} label="GRN No *" placeholder="GRN No — PO No — Vendor — QC Status — Pending Qty"
-                    helperText={!anchor ? 'One or more GRNs of one vendor & PO · QC linked automatically'
-                      : qcNumbers.length ? `QC ${qcNumbers.join(', ')} linked automatically · same vendor & PO only`
-                        : 'Same vendor & PO only · QC linked automatically'}
-                    InputProps={{ ...params.InputProps, endAdornment: (<>{qcLoading ? <CircularProgress size={14} /> : null}{params.InputProps.endAdornment}</>) }} />} />
-              )}
-            </Grid>
-            <Grid item xs={12} sm={4}><TextField label="Vendor Invoice No *" fullWidth value={form.invoiceNumber} onChange={(e) => set('invoiceNumber', e.target.value)} /></Grid>
-            <Grid item xs={6} sm={3}><DateInputDDMMYYYY label="Invoice Date" fullWidth value={form.invoiceDate} onChange={(val) => set('invoiceDate', val)} /></Grid>
-          </Grid>
+      <Box sx={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', px: 2, py: 1.25, display: 'flex', flexDirection: 'column', gap: 1.25, bgcolor: PFMS.surfaceAlt }}>
+        {/* 1 · The invoice on one line: its GRN(s), the vendor's invoice no + date, and the invoice copy (mandatory). */}
+        <Paper elevation={0} sx={SECTION} data-testid="vi-invoice-line">
+          <SectionTitle icon={<FileText size={16} />}
+            extra={qcNote ? <Typography variant="caption" sx={{ color: PFMS.sub, ml: 'auto' }}>{qcNote}</Typography> : null}>
+            Invoice
+          </SectionTitle>
+          <Box sx={{ display: 'grid', gap: 1.5, alignItems: 'start',
+            gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: 'minmax(0,2fr) minmax(0,1.15fr) minmax(160px,0.85fr) minmax(0,1.45fr)' } }}>
+            {isEdit ? (
+              <Box sx={{ minHeight: 40, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.5, px: 1.25, border: `1px solid ${PFMS.line}`, borderRadius: '8px', bgcolor: PFMS.surfaceAlt }}>
+                <Typography variant="caption" sx={{ fontWeight: 800, color: PFMS.sub, mr: 0.5 }}>GRN</Typography>
+                {(invoice.grnNumbers?.length ? invoice.grnNumbers : [invoice.grnNumber]).filter(Boolean).map((g, i) => <Chip key={i} size="small" label={g} sx={{ fontWeight: 700 }} />)}
+              </Box>
+            ) : (
+              <Autocomplete
+                multiple size="small" options={qcOptions} loading={qcLoading} value={selectedQcs}
+                getOptionLabel={(o) => `${o.grnNumber || '—'} — PO ${o.poNumber || '—'} — ${o.vendorName || '—'} — QC ${qcStatusLabel(o.qcStatus)} — Pend ${o.pendingInvoiceQty ?? o.totalPendingInvoiceQty ?? '—'} ${(o.items || []).map((it) => it.skuCode).join(' ')}`}
+                isOptionEqualToValue={(o, v) => o._id === v._id}
+                getOptionDisabled={(o) => !!anchor?.vendorId && (String(o.vendorId) !== String(anchor.vendorId) || String(o.poId) !== String(anchor.poId))}
+                onChange={(_e, v) => setSelectedQcs(v)}
+                renderOption={(props, o) => {
+                  const skus = [...new Set((o.items || []).map((it) => it.skuCode || it.itemName).filter(Boolean))];
+                  return (
+                    <li {...props} key={o._id}>
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography variant="body2" fontWeight={700}>
+                          {o.grnNumber || '—'} <Typography component="span" variant="caption" color="text.secondary">· {fmtDate(o.grnDate)} · PO {o.poNumber || '—'} · QC {o.qcNumber || '—'} ({qcStatusLabel(o.qcStatus)})</Typography>
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" component="div" noWrap>
+                          {o.vendorName || '—'} · Pending {o.pendingInvoiceQty ?? o.totalPendingInvoiceQty ?? '—'} of {o.totalAccepted ?? '—'} accepted · {skus.slice(0, 4).join(', ')}{skus.length > 4 ? ` +${skus.length - 4}` : ''}
+                        </Typography>
+                      </Box>
+                    </li>
+                  );
+                }}
+                renderTags={(value, getTagProps) => value.map((o, i) => (
+                  <Chip {...getTagProps({ index: i })} key={o._id} size="small" label={o.grnNumber || o.qcNumber || '—'} sx={{ fontWeight: 700 }} />
+                ))}
+                noOptionsText="No GRN pending invoice"
+                renderInput={(params) => <TextField {...params} label="GRN No" required error={grnMissing} placeholder={selectedQcs.length ? '' : 'GRN No — PO No — Vendor'}
+                  helperText={grnMissing ? 'Select the GRN this invoice is for' : undefined}
+                  InputProps={{ ...params.InputProps, endAdornment: (<>{qcLoading ? <CircularProgress size={14} /> : null}{params.InputProps.endAdornment}</>) }} />} />
+            )}
+            <TextField size="small" label="Vendor Invoice No" required fullWidth value={form.invoiceNumber} error={invNoMissing}
+              helperText={invNoMissing ? 'Enter the vendor invoice number' : undefined}
+              onChange={(e) => set('invoiceNumber', e.target.value)} inputProps={{ 'data-testid': 'vi-invoice-no' }} />
+            <DateInputDDMMYYYY size="small" label="Invoice Date" fullWidth value={form.invoiceDate} onChange={(val) => set('invoiceDate', val)} sx={DATE_SX} />
+            <DocField label="Vendor Invoice Copy" required value={doc} error={docMissing} errorText="Please upload the vendor invoice document"
+              uploading={uploading} onPick={() => fileRef.current?.click()} onClear={() => setDoc(null)} testId="vi-invoice-doc" />
+          </Box>
         </Paper>
 
-        {/* Combined items, in GRN order. A thin GRN label separates them only
-            when the invoice covers more than one GRN (one GRN is already
-            named in the GRN No box above). */}
+        {/* 2 · The items, in GRN order, with their totals on the title line. A
+            thin GRN label separates them only when the invoice covers more than one GRN. */}
         {items.length > 0 && (
           <Paper elevation={0} sx={SECTION}>
-            <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-              <Typography component="div" sx={{ fontWeight: 700, color: 'primary.main', display: 'flex', alignItems: 'center', gap: 1 }}>
-                <ListChecks size={18} /> Invoice Items <Chip size="small" label={items.length} color="primary" sx={{ fontWeight: 800, height: 20 }} />
-              </Typography>
-              <Typography variant="caption" sx={{ color: PFMS.sub, ml: 'auto' }}>
-                Enter Inv Qty, Rate and GST % as on the vendor&apos;s invoice
-              </Typography>
-            </Box>
+            <SectionTitle icon={<ListChecks size={16} />}
+              extra={(
+                <>
+                  <Chip size="small" label={items.length} color="primary" sx={{ fontWeight: 800, height: 20 }} />
+                  <Typography variant="caption" sx={{ color: PFMS.sub }}>Enter Inv Qty, Rate and GST % as on the vendor&apos;s invoice</Typography>
+                  <Box data-testid="vi-items-totals" sx={{ ml: 'auto', display: 'flex', alignItems: 'flex-end', gap: 2.5 }}>
+                    <Amt label="TAXABLE" value={itemTotals.taxable} />
+                    <Amt label="GST" value={itemTotals.gst} />
+                    <Amt label="INVOICE AMOUNT" value={itemTotals.total} strong />
+                  </Box>
+                </>
+              )}>
+              Invoice Items
+            </SectionTitle>
             <Box sx={{ overflowX: 'auto', borderRadius: '8px', border: `1px solid ${PFMS.line}` }}>
               <Box sx={{ minWidth: TABLE_MIN_WIDTH }}>
                 <Box data-testid="vi-items-head"
-                  sx={{ display: 'grid', gridTemplateColumns: COLS, gap: 0.75, alignItems: 'center', px: 1.25, py: 1, bgcolor: '#eef2f7', borderBottom: `1px solid ${PFMS.line}` }}>
+                  sx={{ display: 'grid', gridTemplateColumns: COLS, gap: 0.75, alignItems: 'center', px: 1.25, py: 0.75, bgcolor: '#eef2f7', borderBottom: `1px solid ${PFMS.line}` }}>
                   {HEAD.map(([h, hint], i) => (
                     <Typography key={h} title={hint}
                       sx={{ fontWeight: 800, fontSize: '0.74rem', color: PFMS.ink, lineHeight: 1.2, whiteSpace: 'nowrap', cursor: 'help',
@@ -391,7 +454,7 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
                 {groups.map((g, gi) => (
                   <React.Fragment key={gi}>
                     {groups.length > 1 && (
-                      <Box data-testid="vi-grn-label" sx={{ px: 1.25, py: 0.5, bgcolor: PFMS.surfaceAlt, borderTop: gi ? `1px solid ${PFMS.line}` : 'none' }}>
+                      <Box data-testid="vi-grn-label" sx={{ px: 1.25, py: 0.35, bgcolor: PFMS.surfaceAlt, borderTop: gi ? `1px solid ${PFMS.line}` : 'none' }}>
                         <Typography variant="caption" sx={{ fontWeight: 700, color: PFMS.sub }}>GRN {g.grnNumber}</Typography>
                       </Box>
                     )}
@@ -399,14 +462,14 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
                       const c = calcRow(it);
                       const over = round2(it.invoiceQty) > round2(it.pendingInvoiceQty);
                       return (
-                        <Box key={idx} sx={{ display: 'grid', gridTemplateColumns: COLS, gap: 0.75, alignItems: 'center', px: 1.25, py: 0.75, borderTop: ri ? `1px solid ${PFMS.lineSoft}` : 'none', '&:hover': { bgcolor: alpha(PFMS.brand, 0.03) } }}>
+                        <Box key={idx} sx={{ display: 'grid', gridTemplateColumns: COLS, gap: 0.75, alignItems: 'center', px: 1.25, py: 0.5, borderTop: ri ? `1px solid ${PFMS.lineSoft}` : 'none', '&:hover': { bgcolor: alpha(PFMS.brand, 0.03) } }}>
                           <Box sx={{ minWidth: 0 }}>
                             {/* Up to two lines, so a long name is read, not cut at a few words. */}
                             <Typography variant="body2" fontWeight={600} title={it.itemName}
                               sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere', lineHeight: 1.3 }}>
                               {it.itemName}
                             </Typography>
-                            <Typography variant="caption" component="div" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                            <Typography variant="caption" component="div" color="text.secondary" sx={{ overflowWrap: 'anywhere', lineHeight: 1.3 }}>
                               {it.skuCode ? <Box component="span" sx={{ color: 'primary.main', fontWeight: 700 }}>{it.skuCode}</Box> : null}
                               {[it.unit, it.batchNo && `Batch ${it.batchNo}`].filter(Boolean).map((t, i) => `${it.skuCode || i ? ' · ' : ''}${t}`).join('')}
                             </Typography>
@@ -434,55 +497,42 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
                 ))}
               </Box>
             </Box>
-            <Box sx={{ mt: 1.5, px: 1.5, py: 1, borderRadius: '8px', bgcolor: PFMS.surfaceAlt, display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-              <Amt label="TAXABLE" value={itemTotals.taxable} />
-              <Amt label="GST" value={itemTotals.gst} />
-              <Box sx={{ textAlign: 'right' }}><Typography variant="caption" color="primary.main" fontWeight={700}>INVOICE AMOUNT</Typography><Typography variant="h6" fontWeight={800} color="primary.dark">{fmtINR(itemTotals.total)}</Typography></Box>
-            </Box>
           </Paper>
         )}
 
-        {/* Financials */}
+        {/* 3 · Deductions, remarks and the debit note — one line (the debit note's own fields open under it). */}
         <Paper elevation={0} sx={SECTION}>
-          <Typography sx={{ fontWeight: 700, color: '#0f766e', mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}><ReceiptText size={18} /> Financials</Typography>
-          <Grid container spacing={2} alignItems="flex-end">
-            <Grid item xs={6} sm={3}><TextField label="TDS Amount" type="number" fullWidth value={form.tdsAmount} onChange={(e) => set('tdsAmount', e.target.value)} inputProps={{ min: 0, step: 0.01 }} /></Grid>
-            <Grid item xs={6} sm={3}><TextField label="Other Charges" type="number" fullWidth value={form.otherCharges} onChange={(e) => set('otherCharges', e.target.value)} inputProps={{ step: 0.01 }} /></Grid>
-            <Grid item xs={12} sm={6}><DocBox value={doc} onPick={() => fileRef.current?.click()} onClear={() => setDoc(null)} label="INVOICE DOCUMENT (required to approve)" /></Grid>
-          </Grid>
-        </Paper>
-
-        {/* Debit note */}
-        <Paper elevation={0} sx={SECTION}>
-          <FormControlLabel control={<Switch checked={form.debitNoteRequired} onChange={(e) => set('debitNoteRequired', e.target.checked)} />} label={<Typography fontWeight={700} color="#b45309">Debit Note Required</Typography>} />
+          <SectionTitle icon={<ReceiptText size={16} />} color="#0f766e">Deductions &amp; Remarks</SectionTitle>
+          <Box sx={{ display: 'grid', gap: 1.5, alignItems: 'center',
+            gridTemplateColumns: { xs: '1fr 1fr', md: 'minmax(0,0.75fr) minmax(0,0.75fr) minmax(0,2.4fr) auto' } }}>
+            <TextField size="small" label="TDS Amount" type="number" fullWidth value={form.tdsAmount} onChange={(e) => set('tdsAmount', e.target.value)} inputProps={{ min: 0, step: 0.01 }} />
+            <TextField size="small" label="Other Charges" type="number" fullWidth value={form.otherCharges} onChange={(e) => set('otherCharges', e.target.value)} inputProps={{ step: 0.01 }} />
+            <TextField size="small" label="Remarks" fullWidth value={form.remarks} onChange={(e) => set('remarks', e.target.value)} placeholder="Any notes about this invoice…"
+              sx={{ gridColumn: { xs: '1 / -1', md: 'auto' } }} />
+            <FormControlLabel sx={{ m: 0, whiteSpace: 'nowrap' }}
+              control={<Switch size="small" sx={{ '& .MuiSwitch-switchBase:not(.Mui-checked) + .MuiSwitch-track': { bgcolor: '#94a3b8', opacity: 1 } }} checked={form.debitNoteRequired} onChange={(e) => set('debitNoteRequired', e.target.checked)} />}
+              label={<Typography sx={{ fontWeight: 700, fontSize: '0.86rem', color: '#b45309', ml: 0.5 }}>Debit Note</Typography>} />
+          </Box>
           {form.debitNoteRequired && (
-            <Grid container spacing={2} sx={{ mt: 0.5 }}>
-              <Grid item xs={6} sm={3}><TextField label="Debit Note No" fullWidth value={form.debitNoteNumber} onChange={(e) => set('debitNoteNumber', e.target.value)} /></Grid>
-              <Grid item xs={6} sm={3}><TextField label="Debit Note Amount" type="number" fullWidth value={form.debitNoteAmount} onChange={(e) => set('debitNoteAmount', e.target.value)} inputProps={{ min: 0, step: 0.01 }} /></Grid>
-              <Grid item xs={12} sm={6}><TextField label="Reason" fullWidth value={form.debitNoteReason} onChange={(e) => set('debitNoteReason', e.target.value)} /></Grid>
-              <Grid item xs={12}><DocBox value={dnDoc} onPick={() => dnFileRef.current?.click()} onClear={() => setDnDoc(null)} label="DEBIT NOTE DOCUMENT" /></Grid>
-            </Grid>
+            <Box sx={{ mt: 1.75, display: 'grid', gap: 1.5, alignItems: 'start',
+              gridTemplateColumns: { xs: '1fr 1fr', md: 'minmax(0,0.75fr) minmax(0,0.75fr) minmax(0,1.6fr) minmax(0,1.3fr)' } }}>
+              <TextField size="small" label="Debit Note No" fullWidth value={form.debitNoteNumber} onChange={(e) => set('debitNoteNumber', e.target.value)} />
+              <TextField size="small" label="Debit Note Amount" type="number" fullWidth value={form.debitNoteAmount} onChange={(e) => set('debitNoteAmount', e.target.value)} inputProps={{ min: 0, step: 0.01 }} />
+              <TextField size="small" label="Reason" fullWidth value={form.debitNoteReason} onChange={(e) => set('debitNoteReason', e.target.value)} />
+              <DocField label="Debit Note Copy" value={dnDoc} uploading={uploading} onPick={() => dnFileRef.current?.click()} onClear={() => setDnDoc(null)} testId="vi-debit-note-doc" />
+            </Box>
           )}
         </Paper>
-
-        {/* Net payable */}
-        <Paper elevation={0} sx={{ ...SECTION, py: 1.5 }}>
-          <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 4, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <Amt label="INVOICE" value={invoiceAmount} />
-            <Amt label="− DEBIT NOTE" value={form.debitNoteRequired ? form.debitNoteAmount : 0} />
-            <Amt label="− ADVANCE ADJUSTED" value={advancePaid} />
-            <Box sx={{ textAlign: 'right' }}><Typography variant="caption" color="primary.main" fontWeight={700}>NET PAYABLE</Typography><Typography variant="h6" fontWeight={800} color="primary.dark">{fmtINR(netPayable)}</Typography></Box>
-          </Box>
-        </Paper>
-
-        <TextField label="Remarks" fullWidth multiline minRows={2} value={form.remarks} onChange={(e) => set('remarks', e.target.value)} placeholder="Add any notes about this invoice…" />
       </Box>
 
-      <Divider />
-      <Box sx={{ px: 3, py: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1.5, bgcolor: '#fff' }}>
-        <Typography variant="caption" color="text.secondary" sx={{ mr: 'auto' }} data-testid="vi-form-summary">
-          {items.length} item(s) · Invoice {fmtINR(invoiceAmount)} · Net payable <b>{fmtINR(netPayable)}</b>
-        </Typography>
+      {/* Footer — the net payable sum, then the actions. */}
+      <Box sx={{ flexShrink: 0, px: 2, py: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1.5, bgcolor: '#fff', borderTop: `1px solid ${PFMS.line}` }}>
+        <Box data-testid="vi-form-summary" sx={{ mr: 'auto', display: 'flex', alignItems: 'flex-end', gap: 2.25, flexWrap: 'wrap' }}>
+          <Amt label="INVOICE" value={invoiceAmount} />
+          <Amt label="− DEBIT NOTE" value={debitNote} />
+          <Amt label="− ADVANCE ADJUSTED" value={advancePaid} />
+          <Amt label="= NET PAYABLE" value={netPayable} strong />
+        </Box>
         <Button variant="outlined" onClick={() => onClose?.(false)} disabled={saving || uploading}>Cancel</Button>
         <Button variant="contained" startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <Save size={16} />} onClick={handleSubmit} disabled={saving || uploading}>
           {isEdit ? 'Save Changes' : 'Create Invoice'}

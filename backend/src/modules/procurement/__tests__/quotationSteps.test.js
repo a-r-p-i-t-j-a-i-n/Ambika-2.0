@@ -15,7 +15,7 @@ import sift from 'sift';
 
 import {
   QUOTATION_FMS_STEPS, QUOTATION_STEP_STATES, QUOTE_COMPARATIVE_PENDING, QUOTATION_APPROVAL_PENDING,
-  quotationStepFilter, isDownstreamOfQuotation,
+  quotationStepFilter, isDownstreamOfQuotation, heldQuoteItemIds,
 } from '../indent/quotationSteps.js';
 import { STEP_TIMING, resolveStepTiming } from '../stepTiming.rules.js';
 
@@ -70,7 +70,48 @@ const rowsAt = (step, state) => {
 
 test('Step 1.2 pending = approved indents waiting for a quote — the doer-task source', () => {
   assert.deepEqual(rowsAt('QUOTE_COMPARATIVE', 'PENDING'), ['quotePending']);
-  assert.deepEqual(QUOTE_COMPARATIVE_PENDING, { overallStatus: 'QUOTE_PENDING' });
+  // The doer task: waiting for a quote, or holding items still to resume.
+  const task = sift(QUOTE_COMPARATIVE_PENDING);
+  const taskRows = Object.entries(INDENTS).filter(([, d]) => task(d)).map(([k]) => k).sort();
+  assert.deepEqual(taskRows, ['quoteHeld', 'quotePending']);
+});
+
+// Item-wise hold: the ticked items moved on (Step 1.3 / PO), the unticked ones wait at Step 1.2.
+const HELD = {
+  heldAt13: {
+    approvalStatus: 'APPROVED', overallStatus: 'QUOTE_RECEIVED',
+    quoteComparativeStep: { statusDone: 'YES', hold: true, heldItemIds: [ID(3)] }, quotationApprovalStep: { statusDone: null, skipped: false },
+  },
+  heldPoed: {
+    approvalStatus: 'APPROVED', overallStatus: 'PARTIAL_PO_CREATED',
+    quoteComparativeStep: { statusDone: 'QUOTE_NOT_REQUIRED', hold: true, heldItemIds: [ID(3)] }, quotationApprovalStep: { skipped: true },
+  },
+  heldClosed: {
+    approvalStatus: 'APPROVED', overallStatus: 'CLOSED',
+    quoteComparativeStep: { statusDone: 'YES', hold: true, heldItemIds: [ID(3)] }, quotationApprovalStep: { statusDone: 'YES' },
+  },
+};
+const heldAt = (step, state) => {
+  const match = sift(quotationStepFilter(step, state));
+  return Object.entries(HELD).filter(([, d]) => match(d)).map(([k]) => k).sort();
+};
+
+test('item-wise hold: an indent whose other items moved on stays on Step 1.2 Hold (and its doer task)', () => {
+  assert.deepEqual(heldAt('QUOTE_COMPARATIVE', 'HOLD'), ['heldAt13', 'heldPoed']);
+  assert.deepEqual(heldAt('QUOTE_COMPARATIVE', 'PENDING'), []);
+  assert.deepEqual(heldAt('QUOTE_COMPARATIVE', 'NOT_REQUIRED'), []);
+  // a closed indent is no longer held
+  assert.deepEqual(heldAt('QUOTE_COMPARATIVE', 'DONE'), ['heldClosed']);
+  const task = sift(QUOTE_COMPARATIVE_PENDING);
+  assert.ok(task(HELD.heldAt13) && task(HELD.heldPoed) && !task(HELD.heldClosed));
+  // …while its ticked quoted items wait at Step 1.3 as usual
+  assert.deepEqual(heldAt('QUOTATION_APPROVAL', 'PENDING'), ['heldAt13']);
+});
+
+test('heldQuoteItemIds: the held items while on hold, none otherwise', () => {
+  assert.deepEqual([...heldQuoteItemIds(HELD.heldAt13)], [ID(3)]);
+  assert.equal(heldQuoteItemIds({ quoteComparativeStep: { hold: false, heldItemIds: [ID(3)] } }).size, 0);
+  assert.equal(heldQuoteItemIds({}).size, 0);
 });
 
 test('Step 1.2 hold: the held indent is on Hold, not Pending, and is still the doer task', () => {

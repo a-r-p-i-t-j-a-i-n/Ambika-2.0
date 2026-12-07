@@ -1,16 +1,17 @@
 /**
- * Company PDF assets — the fixed authorised signature and company stamp printed
- * in the "Authorized Signatory" block of every Purchase Order PDF.
+ * Company PDF assets — the DEFAULT authorised signature and company stamp.
  *
- * These are company-wide images uploaded once by a settings.edit admin. They are
- * deliberately separate from the per-document MD signature that the Digital
- * Approval engine (modules/approvals) captures for vouchers / GRNs / PIs — POs
- * are not routed through that engine.
+ * Printed in the "Authorized Signatory" block of an APPROVED Purchase Order, and
+ * the default the MD signs with in the Digital Approval engine (GRN, Bill
+ * Passing Voucher, PI advance sheet) — the MD can still draw / upload another
+ * signature for one document. Uploaded by a settings.edit holder or the MD.
  *
- * Storage: the bytes sit on the CompanySettings singleton (`select: false`),
- * not under the public `/uploads` static route or the unauthenticated S3 proxy,
- * so neither image is reachable by URL. Only the PO PDF builder and the
- * settings.edit preview endpoint ever read them.
+ * Storage: the CURRENT default sits on the CompanySettings singleton
+ * (`select: false`), not under the public `/uploads` static route or the
+ * unauthenticated S3 proxy, so neither image is reachable by URL. Every image
+ * that becomes the default is also kept as an immutable version
+ * (approvals/signatureAsset.model.js) that signed documents reference, so a
+ * later replacement never changes what an earlier document was signed with.
  */
 import path from 'path';
 import crypto from 'crypto';
@@ -24,6 +25,8 @@ import { logger } from '../../utils/logger.js';
 import { recycleBinService } from '../recycle-bin/recycleBin.service.js';
 import { binPlan, registerRestoreHook } from '../recycle-bin/recycleBin.restore.js';
 import { PO_TERMS_SETTING_FIELDS, defaultPoTerms } from '../procurement/purchase-order/poTerms.js';
+import { signatureAssetsService, versionKindOf } from '../approvals/signatureAssets.service.js';
+import { builtinStamp } from '../../services/aglPdfTheme.js';
 
 // URL kind → CompanySettings field.
 export const PDF_ASSET_FIELDS = { signature: 'authorisedSignature', stamp: 'companyStamp' };
@@ -172,6 +175,7 @@ const cleanFileName = (name) => path.basename(String(name || 'image'))
 const metaOf = (a) => (a?.sha256 ? {
   mimeType: a.mimeType, fileName: a.fileName, sizeBytes: a.sizeBytes, width: a.width, height: a.height,
   sha256: a.sha256, uploadedBy: a.uploadedBy, uploadedByName: a.uploadedByName, uploadedAt: a.uploadedAt,
+  versionId: a.versionId || null,
 } : null);
 
 const audit = async (settingsId, kind, oldAsset, newAsset, req) => {
@@ -205,6 +209,8 @@ export const companyPdfAssetsService = {
       uploadedByName: req.user?.name || '',
       uploadedAt: new Date(),
     };
+    // Permanent copy first: documents signed with this default reference it.
+    asset.versionId = (await signatureAssetsService.ensureVersion(versionKindOf(kind), asset)).versionId;
     await CompanySettings.updateOne({ _id: s._id }, { $set: { [field]: asset, updatedBy: req.user?._id } });
     await audit(s._id, kind, previous, asset, req);
     logger.info(`[settings] ${LABELS[kind]} ${previous?.sha256 ? 'replaced' : 'uploaded'} by ${req.user?.name || req.user?._id}`);
@@ -268,15 +274,45 @@ const toBuffer = (v) => {
   return b?.length ? b : null;
 };
 
+// ── Built-in AGL stamp ──
+// The company's "AUTHORIZED FOR PAYMENT" stamp ships with the app
+// (src/assets/pdf/agl-stamp.png) and is the default stamp until one is
+// uploaded in Company Settings — so an approved PO / MD-signed document is
+// never left without a stamp. It is versioned like an upload (same immutable
+// SignatureAssetVersion rows), so documents record and re-print it exactly.
+let builtinStampChecked = null; // { data, sha256, width, height } | false
+const builtinStampImage = () => {
+  if (builtinStampChecked === null) {
+    const data = builtinStamp();
+    builtinStampChecked = data && isRenderablePdfImage(data)
+      ? { data, sha256: crypto.createHash('sha256').update(data).digest('hex'), width: data.readUInt32BE(16), height: data.readUInt32BE(20) }
+      : false;
+    if (!builtinStampChecked) logger.error('[settings] the built-in AGL stamp image is missing or unreadable — PDFs print no stamp until one is uploaded');
+  }
+  return builtinStampChecked || null;
+};
+const builtinStampAsset = async () => {
+  const img = builtinStampImage();
+  if (!img) return null;
+  let versionId = null;
+  try {
+    ({ versionId } = await signatureAssetsService.ensureVersion(versionKindOf('stamp'), {
+      data: img.data, sha256: img.sha256, mimeType: 'image/png', fileName: 'agl-stamp-builtin.png',
+      sizeBytes: img.data.length, width: img.width, height: img.height, uploadedByName: 'Built-in AGL stamp',
+    }));
+  } catch (err) { logger.error(`[settings] could not version the built-in stamp: ${err.message}`); }
+  return { ...img, versionId };
+};
+
 /**
  * Company header + signatory images for PO PDFs. Never throws: any failure
  * falls back to env defaults in the builder and a PDF without images.
+ * With no stamp uploaded, the stamp is the built-in AGL stamp (stampBuiltin).
  */
 export const loadPdfCompany = async () => {
   try {
     const s = await CompanySettings.findOne()
       .select('+authorisedSignature.data +companyStamp.data').lean();
-    if (!s) return {};
     // Re-checked on every load (cheap for ≤ 1 MB): an image PDFKit can't embed
     // is dropped with a log line instead of failing — or crashing — PO PDFs.
     const usable = (asset, label) => {
@@ -286,15 +322,46 @@ export const loadPdfCompany = async () => {
       logger.error(`[settings] stored ${label} is not a usable image — PO PDFs are printed without it`);
       return null;
     };
+    const signatureImage = s ? usable(s.authorisedSignature, 'authorised signature') : null;
+    const uploadedStamp = s ? usable(s.companyStamp, 'company stamp') : null;
+    const builtin = uploadedStamp ? null : await builtinStampAsset();
+    const stampImage = uploadedStamp || builtin?.data || null;
     return {
-      name: s.companyName, address: s.companyAddress, gstin: s.companyGstin, phone: s.companyPhone, email: s.companyEmail,
-      signatureImage: usable(s.authorisedSignature, 'authorised signature'),
-      stampImage: usable(s.companyStamp, 'company stamp'),
-      poTerms: poTermsOf(s),
+      ...(s ? { name: s.companyName, address: s.companyAddress, gstin: s.companyGstin, phone: s.companyPhone, email: s.companyEmail } : {}),
+      signatureImage,
+      stampImage,
+      stampBuiltin: !!builtin,
+      // Which permanent version each default image is — what a document signed
+      // right now records (approval engine, PO approval).
+      signatureVersionId: signatureImage ? await versionIdOf(s._id, 'signature', s.authorisedSignature, signatureImage) : null,
+      stampVersionId: uploadedStamp ? await versionIdOf(s._id, 'stamp', s.companyStamp, uploadedStamp) : builtin?.versionId || null,
+      signatureSha256: signatureImage ? s.authorisedSignature.sha256 || null : null,
+      stampSha256: uploadedStamp ? s.companyStamp.sha256 || null : builtin?.sha256 || null,
+      ...(s ? { poTerms: poTermsOf(s) } : {}),
     };
   } catch (err) {
     logger.error(`[settings] could not load company details for a PDF: ${err.message}`);
     return {};
+  }
+};
+
+/**
+ * The version row of a default image. An image uploaded before versioning
+ * existed gets its version created here, once, and the id written back — only
+ * while that same image (sha256) is still the default.
+ */
+const versionIdOf = async (settingsId, kind, asset, data) => {
+  if (asset?.versionId) return asset.versionId;
+  try {
+    const { versionId } = await signatureAssetsService.ensureVersion(versionKindOf(kind), { ...asset, data });
+    await CompanySettings.updateOne(
+      { _id: settingsId, [`${PDF_ASSET_FIELDS[kind]}.sha256`]: asset.sha256 },
+      { $set: { [`${PDF_ASSET_FIELDS[kind]}.versionId`]: versionId } },
+    );
+    return versionId;
+  } catch (err) {
+    logger.error(`[settings] could not version the ${LABELS[kind]}: ${err.message}`);
+    return null;
   }
 };
 

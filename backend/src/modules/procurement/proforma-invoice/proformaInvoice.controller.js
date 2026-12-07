@@ -42,7 +42,7 @@ export const proformaInvoiceController = {
 
   approve: asyncHandler(async (req, res) => {
     const pi = await proformaInvoiceService.approve(req.params.id, req.body, req.user);
-    res.json(ApiResponse.ok('Proforma invoice approved — ready for advance payment', pi));
+    res.json(ApiResponse.ok('Proforma invoice sent to Advance Payment (Step 1.07)', pi));
   }),
 
   reject: asyncHandler(async (req, res) => {
