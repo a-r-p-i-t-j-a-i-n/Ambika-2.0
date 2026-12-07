@@ -1,20 +1,24 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Box, Typography, Paper, TextField, InputAdornment, Button, MenuItem, Chip,
 } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
-import {
+import { PauseCircle,
   Search, Hourglass, FileText, FileCheck2, CircleSlash, ClipboardList, ExternalLink, ShoppingBag, Pencil, Eye,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useGetIndentsQuery, useGetIndentStatsQuery, useDeleteIndentMutation } from '../../../store/api/procurementApi';
 import { usePermissions } from '../../../hooks/usePermission';
 import { serialColumn } from '../components/serialNumber';
-import { stepTimingColumns } from '../components/stepTimingColumns';
+import { stepTimingColumns, isStepOverdue } from '../components/stepTimingColumns';
+import { pfmsPremiumGridSx, pfmsRowClassName } from '../components/pfmsPremiumGrid';
+import PfmsRowLegend from '../components/PfmsRowLegend';
 import StatusChip, { TONES } from '../components/StatusChip';
 import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
 import AdaptiveFilterBar from '../components/AdaptiveFilterBar';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { useDebouncedSearch } from '../components/useDebouncedSearch';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
 import useRowNavigation, { rowNavigationGridSx } from '../common/useRowNavigation';
@@ -55,15 +59,20 @@ const STEPS = {
     title: 'Receive Quote & Make Comparative',
     subtitle: 'Collect vendor quotations for approved indents, or mark the quotation as not required',
     stateOf: (r) => {
-      if (r.overallStatus === 'QUOTE_PENDING') return 'PENDING';
+      // Held: items unticked in Receive Quote — the whole indent waits here.
+      if (r.overallStatus === 'QUOTE_PENDING') return r.quoteComparativeStep?.hold ? 'HOLD' : 'PENDING';
       return isQuoteNotRequired(r) ? 'NOT_REQUIRED' : 'DONE';
     },
+    tileKeys: ['ALL', 'PENDING', 'HOLD', 'DONE', 'NOT_REQUIRED'],
+    rowTone: { PENDING: 'amber', HOLD: 'violet', DONE: 'green', NOT_REQUIRED: 'slate' },
+    legend: [{ tone: 'amber', label: 'Quote pending' }, { tone: 'violet', label: 'On hold' }, { tone: 'green', label: 'Quote received' }, { tone: 'slate', label: 'Not required' }],
     chip: {
       PENDING: { status: 'QUOTE_PENDING' },
+      HOLD: { status: 'ON_HOLD', label: 'On Hold', tone: 'purple' },
       DONE: { status: 'QUOTE_RECEIVED' },
       NOT_REQUIRED: { status: 'QUOTE_NOT_REQUIRED', label: 'Quote Not Required' },
     },
-    tiles: { PENDING: 'Quote Pending', DONE: 'Quote Received', NOT_REQUIRED: 'Quote Not Required', ALL: 'All Approved Indents' },
+    tiles: { PENDING: 'Quote Pending', HOLD: 'On Hold', DONE: 'Quote Received', NOT_REQUIRED: 'Quote Not Required', ALL: 'All Approved Indents' },
     statusHeader: 'Quote Status',
   },
   QUOTATION_APPROVAL: {
@@ -76,6 +85,9 @@ const STEPS = {
       if (['QUOTE_RECEIVED', 'QUOTE_NOT_REQUIRED'].includes(r.overallStatus) || r.quotationApprovalStep?.partial) return 'PENDING';
       return 'DONE';
     },
+    tileKeys: ['ALL', 'PENDING', 'DONE', 'NOT_REQUIRED'],
+    rowTone: { PENDING: 'amber', DONE: 'green', NOT_REQUIRED: 'slate' },
+    legend: [{ tone: 'amber', label: 'Approval pending' }, { tone: 'green', label: 'Quotation approved' }, { tone: 'slate', label: 'Skipped' }],
     chip: {
       PENDING: { status: 'PENDING', label: 'Approval Pending' },
       DONE: { status: 'YES', label: 'Quotation Approved' },
@@ -88,6 +100,7 @@ const STEPS = {
 
 const TILE_STYLE = {
   PENDING: { icon: <Hourglass size={18} />, color: '#b45309' },
+  HOLD: { icon: <PauseCircle size={18} />, color: '#7c3aed' },
   DONE: { icon: <FileCheck2 size={18} />, color: '#16a34a' },
   NOT_REQUIRED: { icon: <CircleSlash size={18} />, color: '#64748b' },
   ALL: { icon: <ClipboardList size={18} />, color: '#2563eb' },
@@ -149,6 +162,9 @@ const QuotationStepList = ({ step }) => {
 
   const resetPage = () => setPaginationModel((m) => ({ ...m, page: 0 }));
   const onFilterChange = (setter) => (value) => { setter(value); resetPage(); };
+  // Overdue card: every indent at this step past its planned time (whole list).
+  const overdueParams = useMemo(() => ({ fmsStep: step }), [step]);
+  const od = useStepOverdue({ url: '/procurement/indents', tag: 'Indent', params: overdueParams });
 
   const [activeIndent, setActiveIndent] = useState(null);
   const [dialog, setDialog] = useState(null); // 'quote' | 'approval' | 'po'
@@ -204,6 +220,9 @@ const QuotationStepList = ({ step }) => {
       if (state === 'PENDING') {
         return { label: 'Receive Quote', icon: <FileText size={14} />, variant: 'contained', fn: () => open('quote', r) };
       }
+      if (state === 'HOLD') {
+        return { label: 'Resume Quote', icon: <PauseCircle size={14} />, variant: 'outlined', color: 'secondary', fn: () => open('quote', r) };
+      }
       const hasPo = DOWNSTREAM.includes(r.overallStatus)
         || (r.items || []).some((it) => it.procurementStatus === 'PO_CREATED' || it.poId);
       if (r.approvalStatus === 'APPROVED' && !hasPo) {
@@ -255,7 +274,15 @@ const QuotationStepList = ({ step }) => {
       renderCell: (p) => <Typography variant="body2" sx={{ color: PFMS.sub }} noWrap>{p.value || '—'}</Typography> },
     { field: 'stepStatus', headerName: cfg.statusHeader, width: 200, sortable: false,
       valueGetter: (_v, row) => cfg.stateOf(row),
-      renderCell: (p) => <StatusChip {...cfg.chip[p.value]} /> },
+      renderCell: (p) => {
+        const held = p.value === 'HOLD' ? (p.row.quoteComparativeStep?.heldItemIds || []).length : 0;
+        return (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, py: 0.5 }}>
+            <StatusChip {...cfg.chip[p.value]} />
+            {held > 0 && <Typography sx={{ fontSize: '0.68rem', fontWeight: 600, color: '#6d4fc2' }}>{held} item{held === 1 ? '' : 's'} held</Typography>}
+          </Box>
+        );
+      } },
     { field: 'quotations', headerName: step === 'QUOTE_COMPARATIVE' ? 'Quotations Uploaded' : 'Quotations (Step 1.02)', width: 160, sortable: false,
       renderCell: (p) => <FilesCell docs={quotationDocsOf(p.row)} /> },
     ...(step === 'QUOTATION_APPROVAL' ? [
@@ -294,18 +321,19 @@ const QuotationStepList = ({ step }) => {
       </Box>
 
       {/* State tiles — also the filter. */}
-      <Box sx={pfmsKpiRowSx(4)}>
-        {['ALL', 'PENDING', 'DONE', 'NOT_REQUIRED'].map((key) => (
+      <Box sx={pfmsKpiRowSx(cfg.tileKeys.length)}>
+        {cfg.tileKeys.map((key) => (
           <PfmsKpiCard
             key={key}
             icon={TILE_STYLE[key].icon}
             label={cfg.tiles[key]}
             value={counts[key]}
             color={TILE_STYLE[key].color}
-            active={stepState === key}
-            onClick={() => { setStepState(stepState === key ? 'ALL' : key); resetPage(); }}
+            active={stepState === key && !od.active}
+            onClick={() => { od.clear(); setStepState(stepState === key ? 'ALL' : key); resetPage(); }}
           />
         ))}
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       <Paper sx={{ ...pfmsCardSx, p: 1.25 }}>
@@ -357,29 +385,32 @@ const QuotationStepList = ({ step }) => {
         />
       </Paper>
 
+      {od.active
+        ? <OverdueBanner od={od} noun="indents" onClear={() => { od.clear(); resetPage(); }} />
+        : <PfmsRowLegend sx={{ px: 0.5 }} tones={cfg.legend} />}
+
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 360, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <DataGrid
-          rows={rows}
+          rows={od.active ? od.pageRows(paginationModel) : rows}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
+          loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
           paginationMode="server"
-          rowCount={total}
+          rowCount={od.active ? od.total : total}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           pageSizeOptions={[10, 25, 50, 100]}
           {...rowNav.gridProps}
+          // After rowNav (which sets its own row class): keep both.
+          getRowClassName={(p) => [rowNav.gridProps.getRowClassName?.(p), pfmsRowClassName(cfg.rowTone[cfg.stateOf(p.row)], isStepOverdue(p.row))].filter(Boolean).join(' ')}
           {...rowActionsGridProps}
           disableRowSelectionOnClick
           getRowHeight={() => 'auto'}
           columnHeaderHeight={42}
-          localeText={{ noRowsLabel: isError ? 'Could not load this list — try again' : stepState === 'PENDING' ? `Nothing pending at Step ${cfg.code}`
+          localeText={{ noRowsLabel: od.active ? 'No overdue indents' : isError ?'Could not load this list — try again' : stepState === 'PENDING' ? `Nothing pending at Step ${cfg.code}`
             : stepState === 'ALL' ? `No indents have reached Step ${cfg.code} yet` : `No indents in “${cfg.tiles[stepState]}”` }}
-          sx={[{
-            border: 0,
-            flexGrow: 1,
-            '& .MuiDataGrid-cell': { display: 'flex', alignItems: 'center', py: 0.5 },
-          }, rowNavigationGridSx, rowActionsGridSx]}
+          // Premium look: soft header, quiet zebra, light status edge, overdue tint.
+          sx={[pfmsPremiumGridSx, { flexGrow: 1 }, rowNavigationGridSx, rowActionsGridSx]}
         />
       </Paper>
 

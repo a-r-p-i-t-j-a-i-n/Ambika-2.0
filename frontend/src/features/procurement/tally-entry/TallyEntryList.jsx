@@ -24,6 +24,8 @@ import { TallyStatusChip, TALLY_STATUSES, CHECKLIST_TOTAL, checklistProgress } f
 import TallyEntryFormDialog from './TallyEntryFormDialog';
 import TallyEntryCompleteDialog from './TallyEntryCompleteDialog';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { useKpiFilter, listEmptyLabel } from '../components/useKpiFilter';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
 
@@ -57,7 +59,9 @@ const TallyEntryList = () => {
       cancelled: { status: 'CANCELLED' },
     },
   });
-  const kpiCard = (k) => ({ active: kpi.isActive(k), onClick: () => kpi.select(k) });
+  // Overdue card: every Tally entry whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/tally-entries', tag: 'TallyEntry' });
+  const kpiCard = (k) => ({ active: kpi.isActive(k) && !od.active, onClick: () => { od.clear(); kpi.select(k); } });
   const anyFilterActive = Boolean(search || statusFilter || secondaryCount);
   const clearAll = () => { resetSearch(); setStatusFilter(''); clearSecondary(); };
 
@@ -147,6 +151,7 @@ const TallyEntryList = () => {
         <PfmsKpiCard icon={<Hourglass size={20} />}      label="Pending"   value={stats.pending}   color="#b45309" {...kpiCard('pending')} />
         <PfmsKpiCard icon={<CheckCheck size={20} />}     label="Completed" value={stats.completed} color="#16a34a" {...kpiCard('completed')} />
         <PfmsKpiCard icon={<XCircle size={20} />}        label="Cancelled" value={stats.cancelled} color="#dc2626" {...kpiCard('cancelled')} />
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       {/* Filters — Search + Status stay visible; Vendor and the date range
@@ -213,10 +218,12 @@ const TallyEntryList = () => {
         />
       </Paper>
 
+      <OverdueBanner od={od} noun="Tally entries" onClear={() => { od.clear(); resetPage(); }} />
+
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
-        <DataGrid rows={data?.data || []} columns={columns} getRowId={(r) => r._id} loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No Tally entries yet' }) }}
-          paginationMode="server" rowCount={data?.meta?.total || 0} paginationModel={paginationModel} onPaginationModelChange={setPaginationModel}
+        <DataGrid rows={od.active ? od.pageRows(paginationModel) : data?.data || []} columns={columns} getRowId={(r) => r._id} loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue Tally entries' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No Tally entries yet' }) }}
+          paginationMode="server" rowCount={od.active ? od.total : data?.meta?.total || 0} paginationModel={paginationModel} onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps} {...rowActionsGridProps} pageSizeOptions={[10, 25, 50, 100]} disableRowSelectionOnClick
           rowHeight={50} columnHeaderHeight={44} sx={[{ border: 0 }, rowNavigationGridSx, rowActionsGridSx]} />
       </Paper>

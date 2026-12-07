@@ -44,6 +44,13 @@ const timingOf = (row) => {
   };
 };
 
+/** Same rule as the red "Overdue" in the Planned cell: step not done, planned time passed. */
+export const isStepOverdue = (row, now = Date.now()) => {
+  const t = row?.stepTiming;
+  const planned = toDate(t?.plannedAt);
+  return !!t && !t.done && !!planned && planned.getTime() < now;
+};
+
 const cellSx = { display: 'flex', flexDirection: 'column', justifyContent: 'center', height: '100%', minWidth: 0, lineHeight: 1.25 };
 const mainSx = { fontSize: '0.78rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
 const capSx = { fontSize: '0.68rem', color: PFMS.sub, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };

@@ -3,7 +3,7 @@ import {
   Dialog, DialogTitle, DialogContent, DialogActions, Button, TextField,
   Grid, Typography, CircularProgress, Alert, Box,
 } from '@mui/material';
-import { Save, FileText } from 'lucide-react';
+import { Save, FileText, PauseCircle } from 'lucide-react';
 import { useSnackbar } from 'notistack';
 import { useQuoteComparativeMutation, useGetIndentItemVendorHistoryQuery } from '../../../store/api/procurementApi';
 import { useUploadOrderDocumentMutation } from '../../../store/api/dispatchControlApi';
@@ -105,6 +105,9 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
     // indent — it is never spread across multiple items or dumped onto item 0.
     const saved = existing?.itemQuotations || [];
     const indentItems = itemsOf(indent);
+    // Items put on hold earlier open unticked (so the doer sees what waits);
+    // every other item is ticked by default.
+    const heldIds = new Set(existing?.hold ? (existing.heldItemIds || []).map(String) : []);
     const legacyDocs = legacyFallbackDocs(saved, indentItems, existing?.quotationDocuments, existing?.quotationUploaded);
 
     setRows(indentItems.map((it, i) => {
@@ -128,6 +131,11 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
         files,
         actualAt: dateOnly(s?.actualAt),
         remarks: s?.remarks || '',
+        selected: !(it._id && heldIds.has(String(it._id))),
+        // Resuming a held indent: the items submitted last time are done —
+        // shown faded as "Checked", not editable, no checkbox. Only the held
+        // items can be ticked now.
+        locked: heldIds.size > 0 && !(it._id && heldIds.has(String(it._id))),
       };
     }));
   }, [open, indent]);
@@ -143,6 +151,13 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
   })();
 
   const patchRow = (idx, patch) => setRows((cur) => cur.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  // Tick = the item goes ahead; untick = on hold. Any unticked item puts the
+  // WHOLE indent on hold at Step 1.2 (nothing moves to 1.3 until all are ticked).
+  const toggleSelect = (idx) => setRows((cur) => cur.map((r, i) => (i === idx && !r.locked ? { ...r, selected: r.selected === false } : r)));
+  const toggleAll = (checked) => setRows((cur) => cur.map((r) => (r.locked ? r : { ...r, selected: checked })));
+  const heldRows = rows.filter((r) => r.selected === false);
+  const onHold = heldRows.length > 0;
+  const allHeld = onHold && heldRows.length === rows.length;
 
   const handleUploadRow = async (idx, picked) => {
     setUploadingIdx(idx);
@@ -174,14 +189,18 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
     : r)));
 
   const handleSubmit = async () => {
+    // The ticked items are checked exactly like a normal submit (each "Yes"
+    // needs a file, each "No" a previous vendor). Every item unticked = just
+    // putting the indent on hold, nothing to check.
+    const checkRows = rows.filter((r) => r.selected !== false);
     // Each item marked "Yes" needs at least one file; "Quote Not Required" is optional.
-    const missing = rows.find((r) => r.statusDone === 'YES' && r.files.length === 0);
+    const missing = checkRows.find((r) => r.statusDone === 'YES' && r.files.length === 0);
     if (missing) {
       enqueueSnackbar(`Upload at least one quotation file for "${missing.itemName}"`, { variant: 'warning' });
       return;
     }
     // Quote Required? = No → the vendor is mandatory (and must be a previous vendor of the item).
-    for (const r of rows) {
+    for (const r of checkRows) {
       if (r.statusDone !== 'QUOTE_NOT_REQUIRED' || !r.itemId || r.vendorLocked) continue;
       const list = historyByItem[r.itemId];
       if (list && list.length === 0) {
@@ -197,10 +216,47 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
         return;
       }
     }
-    const badRate = rows.find((r) => r.files.some((f) => (f.quotedRate !== '' && toNum(f.quotedRate) === null) || toNum(f.quotedRate) < 0
+    const badRate = checkRows.find((r) => r.files.some((f) => (f.quotedRate !== '' && toNum(f.quotedRate) === null) || toNum(f.quotedRate) < 0
       || (f.deliveryDays !== '' && (toNum(f.deliveryDays) === null || toNum(f.deliveryDays) < 0 || !Number.isInteger(toNum(f.deliveryDays))))));
     if (badRate) {
       enqueueSnackbar(`Check the quoted rate / delivery days for "${badRate.itemName}"`, { variant: 'warning' });
+      return;
+    }
+    // HOLD: save which items are held (plus the quotations of the ticked items)
+    // — the whole indent stays at Step 1.2 until every item is ticked.
+    if (onHold) {
+      if (heldRows.some((r) => !r.itemId)) {
+        enqueueSnackbar('This older single-product indent cannot be put on hold — tick the item to submit', { variant: 'warning' });
+        return;
+      }
+      const latestDate = (dates) => dates.filter(Boolean).sort().pop() || '';
+      try {
+        await quoteComparative({
+          id: indent._id,
+          statusDone: 'YES',
+          heldItemIds: heldRows.map((r) => r.itemId),
+          itemQuotations: rows.map((r) => ({
+            itemId: r.itemId, skuId: r.skuId, skuCode: r.skuCode, itemName: r.itemName, statusDone: r.statusDone,
+            vendorId: r.statusDone === 'QUOTE_NOT_REQUIRED' ? (r.vendor?._id || null) : null,
+            quotationDocuments: r.files.map((f) => ({
+              fileName: f.fileName, fileUrl: f.fileUrl, fileType: f.fileType,
+              ...(f.uploadedAt ? { uploadedAt: f.uploadedAt } : {}),
+              vendorId: f.vendor?._id || null, quotedRate: toNum(f.quotedRate), deliveryDays: toNum(f.deliveryDays),
+              actualAt: f.actualAt || actualAt,
+            })),
+            actualAt: latestDate(r.files.map((f) => f.actualAt)) || actualAt,
+            remarks: r.remarks?.trim() || '',
+          })),
+          actualAt,
+          remarks: remarks.trim(),
+        }).unwrap();
+        enqueueSnackbar(allHeld
+          ? `Indent put on hold — ${heldRows.length} item${heldRows.length === 1 ? '' : 's'} held at Receive Quote`
+          : `Submitted ${checkRows.length} item${checkRows.length === 1 ? '' : 's'} · ${heldRows.length} on hold — the indent waits at Receive Quote until every item is ticked`, { variant: 'success' });
+        onClose?.(true);
+      } catch (err) {
+        enqueueSnackbar(err?.data?.message || 'Failed to put on hold', { variant: 'error' });
+      }
       return;
     }
     // Aggregate step status: only QUOTE_NOT_REQUIRED if every item is not required.
@@ -285,8 +341,17 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
             <StatusChip status="NOT_STARTED" tone="neutral" showIcon={false} label={`Total Items: ${rows.length}`} />
             <StatusChip status="DONE" tone="green" label={`Quoted: ${quotedCount}`} />
             <StatusChip status="PENDING" tone="amber" label={`Pending: ${pendingCount}`} />
+            {onHold && <StatusChip status="ON_HOLD" tone="purple" label={`On hold: ${heldRows.length}`} />}
           </Box>
         </Box>
+
+        {onHold && (
+          <Alert severity="info" icon={<PauseCircle size={18} />} data-testid="quote-hold-note"
+            sx={{ mb: 1.5, bgcolor: '#faf7ff', color: '#4c3a8f', border: '1px solid #ddd3fb', '& .MuiAlert-icon': { color: '#6d4fc2' } }}>
+            {heldRows.length} item{heldRows.length === 1 ? '' : 's'} unticked{allHeld ? '' : ' (On hold)'} — the indent waits on <b>Hold</b> at Receive Quote (1.02).
+            {allHeld ? ' ' : ' Submit saves the ticked items’ quotations; '}Nothing moves to 1.03 until every item is ticked and submitted.
+          </Alert>
+        )}
 
         <VendorQuotationTable
           rows={rows}
@@ -301,6 +366,8 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
           historyByItem={historyByItem}
           historyLoading={historyLoading}
           historyError={historyError}
+          onToggleSelect={toggleSelect}
+          onToggleAll={toggleAll}
         />
         <Typography variant="caption" sx={{ display: 'block', mt: 1, color: PFMS.sub }}>
           Multiple files allowed per item · PDF, PNG, JPG, XLSX · max 10 MB each · the vendor is selected later, in the PO workflow.
@@ -334,9 +401,11 @@ const QuoteComparativeDialog = ({ open, onClose, indent }) => {
       </DialogContent>
       <DialogActions sx={{ p: 2, gap: 1 }}>
         <Button onClick={() => onClose?.(false)} disabled={saving || uploadsInFlight > 0}>Cancel</Button>
-        <Button variant="contained" startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <Save size={16} />}
-          onClick={handleSubmit} disabled={saving || uploadsInFlight > 0}>
-          Submit
+        <Button variant="contained" data-testid="quote-submit"
+          startIcon={saving ? <CircularProgress size={16} color="inherit" /> : (allHeld ? <PauseCircle size={16} /> : <Save size={16} />)}
+          onClick={handleSubmit} disabled={saving || uploadsInFlight > 0}
+          sx={allHeld ? { bgcolor: '#6d4fc2', backgroundImage: 'none', boxShadow: 'none', '&:hover': { bgcolor: '#5b3fae', backgroundImage: 'none' } } : undefined}>
+          {allHeld ? 'Put on Hold' : 'Submit'}
         </Button>
       </DialogActions>
     </Dialog>

@@ -28,6 +28,8 @@ import VendorInvoiceFormDialog from './VendorInvoiceFormDialog';
 import VendorInvoiceApprovalDialog from './VendorInvoiceApprovalDialog';
 import { resolveFileUrl } from '../../../utils/fileUrl';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { listEmptyLabel } from '../components/useKpiFilter';
 import { PFMS, pfmsPageSx, pfmsTitleSx,pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
 
@@ -119,18 +121,20 @@ const VendorInvoiceList = () => {
   //   Approved         = APPROVED + PAYMENT_PENDING + PAYMENT_COMPLETED
   //                      = the Status filter, as one comma list
   const chipOf = (id) => WORKFLOW_CHIPS.find((c) => c.id === id);
+  // Overdue card: every invoice whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/vendor-invoices', tag: 'VendorInvoice' });
   const chipCard = (id) => ({
-    active: workflowChip === id,
-    onClick: () => selectWorkflowChip(chipOf(workflowChip === id ? 'ALL' : id)),
+    active: workflowChip === id && !od.active,
+    onClick: () => { od.clear(); selectWorkflowChip(chipOf(workflowChip === id ? 'ALL' : id)); },
   });
   const statusCard = (status) => {
     const active = workflowChip === 'ALL' && statusFilter === status;
-    return { active, onClick: () => { onFilterChange(setStatusFilter)(active ? '' : status); setWorkflowChip('ALL'); } };
+    return { active: active && !od.active, onClick: () => { od.clear(); onFilterChange(setStatusFilter)(active ? '' : status); setWorkflowChip('ALL'); } };
   };
   const APPROVED_STATUSES = 'APPROVED,PAYMENT_PENDING,PAYMENT_COMPLETED';
   const paidCard = {
-    active: statusFilter === 'PAYMENT_COMPLETED' && ['ALL', 'PAID_SHORT_CLOSED'].includes(workflowChip),
-    onClick: () => selectWorkflowChip(chipOf(statusFilter === 'PAYMENT_COMPLETED' ? 'ALL' : 'PAID_SHORT_CLOSED')),
+    active: statusFilter === 'PAYMENT_COMPLETED' && ['ALL', 'PAID_SHORT_CLOSED'].includes(workflowChip) && !od.active,
+    onClick: () => { od.clear(); selectWorkflowChip(chipOf(statusFilter === 'PAYMENT_COMPLETED' ? 'ALL' : 'PAID_SHORT_CLOSED')); },
   };
 
   const [formOpen, setFormOpen] = useState(false);
@@ -227,11 +231,12 @@ const VendorInvoiceList = () => {
 
       <Box sx={pfmsKpiRowSx(5)}>
         <PfmsKpiCard icon={<ReceiptText size={20} />} label="Total"            value={stats.total}            color="#2563eb"
-          active={workflowChip === 'ALL' && !statusFilter} onClick={() => selectWorkflowChip(WORKFLOW_CHIPS[0])} />
+          active={workflowChip === 'ALL' && !statusFilter && !od.active} onClick={() => { od.clear(); selectWorkflowChip(WORKFLOW_CHIPS[0]); }} />
         <PfmsKpiCard icon={<Hourglass size={20} />}   label="Pending Approval" value={stats.pendingApproval}  color="#b45309" {...chipCard('AWAITING_INVOICE')} />
         <PfmsKpiCard icon={<BadgeCheck size={20} />}  label="Approved"         value={stats.approved}         color="#0f766e" {...statusCard(APPROVED_STATUSES)} />
         <PfmsKpiCard icon={<Wallet size={20} />}      label="Payment Pending"  value={stats.paymentPending}   color="#0e7490" {...statusCard('PAYMENT_PENDING')} />
         <PfmsKpiCard icon={<CheckCheck size={20} />}  label="Payment Done"     value={stats.paymentCompleted} color="#16a34a" {...paidCard} />
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       {/* Search + the Workflow Chips below are the primary filtering surface
@@ -318,10 +323,12 @@ const VendorInvoiceList = () => {
         ))}
       </Paper>
 
+      <OverdueBanner od={od} noun="invoices" onClear={() => { od.clear(); resetPage(); }} />
+
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
-        <DataGrid rows={rows} columns={columns} getRowId={(r) => r._id} loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No vendor invoices yet' }) }}
-          paginationMode="server" rowCount={data?.meta?.total || 0} paginationModel={paginationModel} onPaginationModelChange={setPaginationModel}
+        <DataGrid rows={od.active ? od.pageRows(paginationModel) : rows} columns={columns} getRowId={(r) => r._id} loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue invoices' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No vendor invoices yet' }) }}
+          paginationMode="server" rowCount={od.active ? od.total : data?.meta?.total || 0} paginationModel={paginationModel} onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps} {...rowActionsGridProps} pageSizeOptions={[10, 25, 50, 100]} disableRowSelectionOnClick
           rowHeight={50} columnHeaderHeight={44} sx={[{ border: 0 }, rowNavigationGridSx, rowActionsGridSx]} />
       </Paper>

@@ -26,6 +26,8 @@ import ProformaInvoiceFormDrawer from './ProformaInvoiceFormDrawer';
 import ProformaInvoiceApprovalDialog from './ProformaInvoiceApprovalDialog';
 import ProformaInvoicePdfPreview from './ProformaInvoicePdfPreview';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { useKpiFilter, listEmptyLabel } from '../components/useKpiFilter';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
 
@@ -72,7 +74,9 @@ const ProformaInvoiceList = () => {
       cancelled: { status: 'CANCELLED' },
     },
   });
-  const kpiCard = (k) => ({ active: kpi.isActive(k), onClick: () => kpi.select(k) });
+  // Overdue card: every PI form whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/proforma-invoices', tag: 'ProformaInvoice' });
+  const kpiCard = (k) => ({ active: kpi.isActive(k) && !od.active, onClick: () => { od.clear(); kpi.select(k); } });
   const anyFilterActive = Boolean(search || statusFilter || kpi.key || secondaryCount);
   const clearAll = () => { resetSearch(); setStatusFilter(''); kpi.clear(); clearSecondary(); };
 
@@ -204,6 +208,7 @@ const ProformaInvoiceList = () => {
         <PfmsKpiCard icon={<BadgeCheck size={20} />}  label="Approved"          value={stats.approved}        color="#0f766e" {...kpiCard('approved')} />
         <PfmsKpiCard icon={<Wallet size={20} />}      label="Ready For Payment" value={stats.readyForPayment} color="#16a34a" {...kpiCard('ready')} />
         <PfmsKpiCard icon={<CircleSlash size={20} />} label="Cancelled"         value={stats.cancelled}       color="#be123c" {...kpiCard('cancelled')} />
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       {/* Filters — compact single row: Search + PI Status stay visible (the
@@ -272,16 +277,18 @@ const ProformaInvoiceList = () => {
         />
       </Paper>
 
+      <OverdueBanner od={od} noun="PI forms" onClear={() => { od.clear(); resetPage(); }} />
+
       {/* Grid */}
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
         <DataGrid
-          rows={data?.data || []}
+          rows={od.active ? od.pageRows(paginationModel) : data?.data || []}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No proforma invoices yet' }) }}
+          loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue PI forms' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No proforma invoices yet' }) }}
           paginationMode="server"
-          rowCount={data?.meta?.total || 0}
+          rowCount={od.active ? od.total : data?.meta?.total || 0}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps} {...rowActionsGridProps}
