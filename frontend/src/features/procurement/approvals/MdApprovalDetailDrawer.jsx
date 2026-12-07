@@ -11,8 +11,9 @@ import {
 } from '../../../store/api/procurementApi';
 import SignDocumentDialog from './SignDocumentDialog';
 import PdfViewerModal from '../common/PdfViewerModal';
+import PurchaseOrderApprovalDialog from '../purchase-orders/PurchaseOrderApprovalDialog';
 import { fmtDate, fmtTime } from './approvalMeta';
-import { isMdUser, fmtINR } from './mdApprovalMeta';
+import { isMdUser, fmtINR, isEngineRow, MD_PHASE_BY_KEY } from './mdApprovalMeta';
 import MdViewStatusChip from './MdViewStatusChip';
 import { expenseTypeOf, expenseTypeMeta } from '../vouchers/voucherMeta';
 import { PFMS, pfmsTableHeadSx } from '../pfmsTheme';
@@ -32,6 +33,9 @@ const Section = ({ title, children }) => (
 );
 
 const HISTORY_LABEL = { SIGNED: 'Approved & signed', SIGNATURE_REPLACED: 'Signature replaced', SIGNATURE_REMOVED: 'Signature removed' };
+// Audit: which signature / stamp the signed PDF carries.
+const SIGNATURE_LABEL = { DEFAULT: 'Default signature', DRAWN: 'Drawn signature', UPLOADED: 'Uploaded signature' };
+const STAMP_LABEL = { IMAGE: 'Company stamp', GENERATED: 'Generated stamp', NONE: 'No stamp' };
 
 /** GRN content: references + received lines. */
 const GrnContent = ({ id }) => {
@@ -200,7 +204,90 @@ const PiContent = ({ id, onOpenPdf }) => {
  * Approve reuses the existing SignDocumentDialog → POST /approvals/:type/:id/sign,
  * which the server restricts to MD users.
  */
+// What the drawer says about an approval that lives in its own record (not the MD sign-off engine).
+const RECORD_NOTE = {
+  PO: 'Purchase Order approval — decided by the PO approvers or the MD (a new-vendor PO by the MD or the purchase approver). Approve or reject it here or from Purchase Orders.',
+  RATE_CHANGE: 'Rate / unit change request — the PO cannot be approved until it is decided. Decide it on the Purchase Approval page.',
+  VENDOR_INVOICE: 'Vendor invoice approval — decided by the invoice approvers on the Vendor Invoices page. Shown here for visibility.',
+};
+const OPEN_LABEL = { PO: 'Open purchase order', RATE_CHANGE: 'Open Purchase Approval', VENDOR_INVOICE: 'Open vendor invoice' };
+
+/** PO / rate change / vendor invoice row: the record's own decision, no MD signature. */
+const RecordApprovalDrawerBody = ({ row, onClose }) => {
+  const navigate = useNavigate();
+  const [poOpen, setPoOpen] = useState(false);
+  const phase = MD_PHASE_BY_KEY[row.phase];
+  const pending = row.approvalStatus === 'PENDING';
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }} data-testid="md-approval-drawer" data-source={row.source}>
+      <Box sx={{ px: 2.5, py: 2, display: 'flex', alignItems: 'flex-start', gap: 1.5, borderBottom: `1px solid ${PFMS.line}` }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography sx={{ fontSize: '0.72rem', fontWeight: 700, color: PFMS.sub }}>{row.documentLabel} · {phase ? `${phase.code} ${phase.label}` : row.module}</Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 0.25 }}>
+            <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: PFMS.ink }}>{row.documentNumber || '—'}</Typography>
+            <MdViewStatusChip status={row.approvalStatus} />
+          </Box>
+        </Box>
+        <IconButton onClick={onClose} aria-label="Close"><X size={18} /></IconButton>
+      </Box>
+      <Box sx={{ flex: 1, overflowY: 'auto', px: 2.5, pb: 2.5 }}>
+        <Alert severity={pending ? 'warning' : 'info'} icon={<ShieldCheck size={18} />} sx={{ mt: 2 }}>{RECORD_NOTE[row.source]}</Alert>
+        <Section title="Summary">
+          <Grid container spacing={2}>
+            <Grid item xs={12} sm={6}><Field label="Vendor" value={row.vendorName} /></Grid>
+            <Grid item xs={6} sm={3}><Field label="Amount" value={fmtINR(row.amount)} /></Grid>
+            <Grid item xs={6} sm={3}><Field label="Document Date" value={fmtDate(row.documentDate)} /></Grid>
+            <Grid item xs={6}><Field label="Requested By" value={row.requestedByName} /></Grid>
+            <Grid item xs={6}><Field label="Requested On" value={`${fmtDate(row.requestedAt)} ${fmtTime(row.requestedAt)}`} /></Grid>
+            <Grid item xs={12}><Field label="Workflow Status" value={row.workflowLabel} /></Grid>
+            {row.source === 'RATE_CHANGE' && row.requestedRate != null && (
+              <Grid item xs={12}><Field label="Requested Rate" value={`${fmtINR(row.requestedRate)}${row.unit ? ` / ${row.unit}` : ''}`} /></Grid>
+            )}
+          </Grid>
+        </Section>
+        <Section title="Decision">
+          {pending ? (
+            <Typography sx={{ fontSize: '0.8rem', color: PFMS.sub }}>Awaiting a decision since {fmtDate(row.requestedAt)}.</Typography>
+          ) : (
+            <Grid container spacing={2}>
+              <Grid item xs={6}><Field label={row.approvalStatus === 'REJECTED' ? 'Rejected By' : 'Approved By'} value={row.decidedByName} /></Grid>
+              <Grid item xs={6}><Field label="On" value={row.decidedAt ? `${fmtDate(row.decidedAt)} ${fmtTime(row.decidedAt)}` : ''} /></Grid>
+              {row.decisionRemarks && <Grid item xs={12}><Field label="Remarks" value={row.decisionRemarks} /></Grid>}
+            </Grid>
+          )}
+        </Section>
+      </Box>
+      <Divider />
+      <Box sx={{ px: 2.5, py: 1.5, display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+        <Button size="small" variant="text" startIcon={<ExternalLink size={15} />} onClick={() => navigate(row.detailPath)} data-testid="md-open-record">
+          {OPEN_LABEL[row.source] || 'Open full document'}
+        </Button>
+        {row.source === 'PO' && pending && (
+          <Button size="small" variant="contained" color="success" startIcon={<CheckCircle2 size={15} />}
+            data-testid="md-po-decide" onClick={() => setPoOpen(true)}>
+            Approve / Reject
+          </Button>
+        )}
+      </Box>
+      {row.source === 'PO' && (
+        <PurchaseOrderApprovalDialog open={poOpen} po={{ _id: row.documentId }} onClose={() => setPoOpen(false)} />
+      )}
+    </Box>
+  );
+};
+
 const MdApprovalDetailDrawer = ({ row, onClose }) => {
+  if (row && !isEngineRow(row)) {
+    return (
+      <Drawer anchor="right" open onClose={onClose} PaperProps={{ sx: { width: { xs: '100%', sm: 580 }, bgcolor: PFMS.surface } }}>
+        <RecordApprovalDrawerBody row={row} onClose={onClose} />
+      </Drawer>
+    );
+  }
+  return <EngineApprovalDrawer row={row} onClose={onClose} />;
+};
+
+const EngineApprovalDrawer = ({ row, onClose }) => {
   const navigate = useNavigate();
   const isMd = useSelector((s) => isMdUser(s.auth.user));
   const [signOpen, setSignOpen] = useState(false);
@@ -291,6 +378,13 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
                         <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>
                           {fmtDate(h.timestamp)} {fmtTime(h.timestamp)}{h.reason ? ` · ${h.reason}` : ''}
                         </Typography>
+                        {h.action !== 'SIGNATURE_REMOVED' && (h.signatureType || h.stampSource) && (
+                          <Typography sx={{ fontSize: '0.7rem', color: PFMS.sub }} data-testid="md-history-assets">
+                            {[SIGNATURE_LABEL[h.signatureType], STAMP_LABEL[h.stampSource]].filter(Boolean).join(' · ')}
+                            {h.signatureSha256 ? ` · sig #${h.signatureSha256.slice(0, 8)}` : ''}
+                            {h.stampSha256 ? ` · stamp #${h.stampSha256.slice(0, 8)}` : ''}
+                          </Typography>
+                        )}
                       </Box>
                     </Box>
                   ))}

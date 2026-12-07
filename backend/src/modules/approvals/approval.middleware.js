@@ -17,11 +17,16 @@ import { AppError } from '../../utils/apiResponse.js';
  * inside the controller before gating — this middleware itself doesn't need
  * to change, only what it's called with.
  */
+export const holdsApprovalRole = (user, roleKey) => user?.role === roleKey || (Array.isArray(user?.roles) && user.roles.includes(roleKey));
+
 export const requireApprovalRole = (roleKey) => (req, _res, next) => {
-  const user = req.user;
-  const held = user?.role === roleKey || (Array.isArray(user?.roles) && user.roles.includes(roleKey));
-  if (!held) {
+  if (!holdsApprovalRole(req.user, roleKey)) {
     return next(new AppError(`Only a ${roleKey} user can perform this action`, 403));
   }
   next();
 };
+
+/** The role, or else whatever `fallback` (e.g. requirePermission('settings.edit')) allows. */
+export const requireApprovalRoleOr = (roleKey, fallback) => (req, res, next) => (
+  holdsApprovalRole(req.user, roleKey) ? next() : fallback(req, res, next)
+);

@@ -145,6 +145,19 @@ export const purchaseOrderController = {
     res.json(ApiResponse.ok('Purchase order deleted', po));
   }),
 
+  // The approver's review PDF: the saved PO as approving it would print it
+  // (signature + stamp) — signed only for someone who may decide it. No DB write.
+  approvalPreviewPdf: asyncHandler(async (req, res) => {
+    const { buffer, signed } = await purchaseOrderService.approvalPreviewPdf(req.params.id, req.user, { permissions: req.userPermissions });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="po-approval-preview.pdf"');
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Signature-Preview', signed ? 'applied' : 'withheld');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Signature-Preview');
+    res.send(buffer);
+  }),
+
   approve: asyncHandler(async (req, res) => {
     const po = await purchaseOrderService.approve(req.params.id, req.body, req.user, { permissions: req.userPermissions });
     res.json(ApiResponse.ok(`Purchase order ${req.body.decision === 'REJECTED' ? 'rejected' : 'approved'}`, po));

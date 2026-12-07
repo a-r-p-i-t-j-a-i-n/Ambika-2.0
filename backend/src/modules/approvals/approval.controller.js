@@ -1,11 +1,34 @@
 import asyncHandler from '../../middleware/asyncHandler.js';
 import { approvalService } from './approval.service.js';
+import { signatureAssetsService } from './signatureAssets.service.js';
 import { ApiResponse } from '../../utils/apiResponse.js';
 
 export const approvalController = {
   list: asyncHandler(async (req, res) => {
-    const { docs, pagination, summary, vendors } = await approvalService.list(req.query);
-    res.json(ApiResponse.ok('Approvals retrieved', { rows: docs, summary, vendors }, pagination));
+    const { docs, pagination, summary, phases, vendors } = await approvalService.list(req.query);
+    res.json(ApiResponse.ok('Approvals retrieved', { rows: docs, summary, phases, vendors }, pagination));
+  }),
+
+  signatureProfile: asyncHandler(async (req, res) => {
+    res.json(ApiResponse.ok('Signature profile', await approvalService.signatureProfile(req.user)));
+  }),
+
+  // A version a document was signed with (audit). Never cached by the browser.
+  signatureAssetImage: asyncHandler(async (req, res) => {
+    const { data, mimeType } = await signatureAssetsService.getImage(req.params.versionId);
+    res.set({ 'Content-Type': mimeType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.send(data);
+  }),
+
+  previewSigned: asyncHandler(async (req, res) => {
+    const { documentType, documentId } = req.params;
+    const { buffer, fileName } = await approvalService.previewSigned({ documentType, documentId, ...req.body }, req.user);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${fileName}"`,
+      'Cache-Control': 'no-store',
+    });
+    res.send(buffer);
   }),
 
   getByDocument: asyncHandler(async (req, res) => {

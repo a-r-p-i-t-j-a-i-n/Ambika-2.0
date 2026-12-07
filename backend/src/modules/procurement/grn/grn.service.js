@@ -27,6 +27,7 @@ import { logger } from '../../../utils/logger.js';
 import env from '../../../config/env.js';
 import { registerApprovalDocument } from '../../approvals/approval.registry.js';
 import { approvalService } from '../../approvals/approval.service.js';
+import { drawApprovalBlock, APPROVAL_BLOCK_H } from '../../approvals/signatureBlock.pdf.js';
 import { registerRestoreHook, binPlan } from '../../recycle-bin/recycleBin.restore.js';
 import { binDeleted, asUser, refuse } from '../recycleBin.js';
 
@@ -707,27 +708,20 @@ export const buildGrnPdfBuffer = (grn, company = {}, signature = null) => new Pr
     doc.font('Helvetica-Bold').fontSize(8.5).text('Remarks:', M, y + 34);
     doc.font('Helvetica').fontSize(8.5).text(grn.remarks || '—', M, y + 47, { width: W - 180 });
 
-    doc.font('Helvetica-Bold').fontSize(9).fill(navy).text(`For ${company.name || env.COMPANY_NAME}`, M + W - 180, y + 30, { width: 180, align: 'center' });
-    doc.font('Helvetica').fontSize(8).text(`Prepared By: ${grn.preparedBy || grn.receivedBy || '—'}`, M + W - 180, y + 70, { width: 180, align: 'center' });
+    doc.font('Helvetica').fontSize(8).fill(navy).text(`Prepared By: ${grn.preparedBy || grn.receivedBy || '—'}`, M + W - 170, y + 34, { width: 170, align: 'right' });
 
-    // ── MD Approval block (Digital Approval & Signature engine) — always
-    // rendered so the unsigned PDF shows exactly where the signature will
-    // land; a signature image fills the placeholder once signed. ──
-    let ay = y + 100;
-    if (ay + 110 > 780) { doc.addPage(); ay = M; }
-    doc.font('Helvetica-Bold').fontSize(8).fill(blue).text('APPROVED BY (MD)', M, ay);
-    if (signature?.imageBuffer) {
-      doc.image(signature.imageBuffer, M, ay + 14, { width: 140, height: 50, fit: [140, 50] });
-    } else {
-      doc.roundedRect(M, ay + 14, 140, 50, 4).dash(3, { space: 2 }).stroke(line).undash();
-      doc.font('Helvetica').fontSize(7).fill('#94a3b8').text('Signature will appear here', M + 8, ay + 34, { width: 124 });
-    }
-    doc.font('Helvetica-Bold').fontSize(9).fill(navy).text(signature?.signedByName || '—', M, ay + 70);
-    doc.font('Helvetica').fontSize(8).fill('#475a8a').text(signature?.designation || 'Managing Director', M, ay + 83);
-    if (signature?.signedAt) {
-      const t = new Date(signature.signedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-      doc.font('Helvetica').fontSize(7.5).fill('#475a8a').text(`${fmtDate(signature.signedAt)} · ${t}`, M, ay + 95);
-    }
+    // ── MD authorisation (Digital Approval & Signature engine) — always drawn
+    // so the unsigned PDF shows exactly where the stamp and signature will
+    // land; nothing is signed or stamped until the MD approves. ──
+    doc.font('Helvetica').fontSize(8.5);
+    let ay = y + 47 + doc.heightOfString(grn.remarks || '—', { width: W - 180 }) + 18;
+    const blockLimit = 841.89 - 44;
+    if (ay + APPROVAL_BLOCK_H > blockLimit) { doc.addPage(); ay = M; }
+    doc.page.margins.bottom = 0;
+    drawApprovalBlock(doc, {
+      x: M, y: ay, w: W, company, sig: signature || null,
+      band: signature?.stampBand || 'MD APPROVED', pendingText: 'Signature applied on MD approval',
+    });
 
     doc.end();
   } catch (err) { reject(err); }
@@ -759,6 +753,8 @@ registerApprovalDocument('GRN', {
   },
   // The GRN's MD approval is recorded only — Incoming QC never waits for it.
   gatesPayment: false,
+  // Centre band of the generated stamp (a GRN is not a payment authorisation).
+  stampBand: 'MD APPROVED',
   summaryFields: 'grnNumber grnDate vendorName totalValue grnStatus qcStatus',
   summarize: (grn) => {
     const cancelled = grn.grnStatus === GRN_STATUS.CANCELLED;

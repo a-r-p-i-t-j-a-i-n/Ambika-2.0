@@ -103,6 +103,8 @@ const helpers = (page) => {
   return { go, body, waitText, toast, api, btn, shot, rows, waitRows, card, cardValue, noHScroll, until };
 };
 
+const ALL_ROWS = 6;
+
 const run = async () => {
   const browser = await chromium.launch({ headless: true, executablePath: findChromium() });
 
@@ -127,6 +129,8 @@ const run = async () => {
   }
 
   /* ── MD user ───────────────────────────────────────────────────────── */
+  // 4 MD sign-offs (GRN, PI, 2 vouchers) + the fixture's 2 approved, released
+  // POs, which the dashboard now lists under its PO Approval phase.
   const { page } = await login(browser, M.md, 'MD');
   const h = helpers(page);
 
@@ -143,19 +147,19 @@ const run = async () => {
   check('…in the same header row, left of Quick Actions', qa && mda && Math.abs(qa.y - mda.y) < 6 && mda.x < qa.x, JSON.stringify({ qa, mda }));
   await page.getByTestId('pfms-md-approval').click();
   await page.waitForURL(/\/purchase-fms\/md-approvals$/, { timeout: 10000 });
-  await h.waitRows(4);
+  await h.waitRows(ALL_ROWS);
   // A refresh / bookmark of the screen must keep the MD there (the user is
   // restored a render after load — the hub waits for it before deciding).
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.evaluate(() => document.getElementById('initial-boot')?.remove()).catch(() => {});
-  check('MD: a refresh of /purchase-fms/md-approvals stays on the screen', await h.waitRows(4, 20000) && /\/purchase-fms\/md-approvals$/.test(page.url()), page.url());
+  check('MD: a refresh of /purchase-fms/md-approvals stays on the screen', await h.waitRows(ALL_ROWS, 20000) && /\/purchase-fms\/md-approvals$/.test(page.url()), page.url());
   await h.shot('01-dashboard');
 
   section('Dashboard — summary cards and table');
-  check('cards: Total 4 · Pending 3 · Approved 0 · Completed 1',
-    (await h.cardValue('Total Approvals')) === 4 && (await h.cardValue('Pending')) === 3 && (await h.cardValue('Approved')) === 0 && (await h.cardValue('Completed')) === 1,
+  check('cards: Total 6 · Pending 3 · Approved 2 (the POs) · Completed 1',
+    (await h.cardValue('Total Approvals')) === 6 && (await h.cardValue('Pending')) === 3 && (await h.cardValue('Approved')) === 2 && (await h.cardValue('Completed')) === 1,
     `${await h.cardValue('Total Approvals')}/${await h.cardValue('Pending')}/${await h.cardValue('Approved')}/${await h.cardValue('Completed')}`);
-  check('four rows, pending first', (await h.rows().count()) === 4 && /Pending/.test(flat(await h.rows().first().innerText())));
+  check('six rows, pending first', (await h.rows().count()) === ALL_ROWS && /Pending/.test(flat(await h.rows().first().innerText())));
   // Header text is upper-cased by CSS, so compare case-insensitively.
   const headers = flat(await page.locator('.MuiDataGrid-columnHeaders').innerText()).toLowerCase();
   check('columns: S.No., Reference No., Module / Step, Vendor, Amount, Requested By, Date, Approval Status',
@@ -172,25 +176,25 @@ const run = async () => {
   await h.card('Completed').click();
   check('Completed card → 1 row (the paid older voucher)', await h.waitRows(1) && /PV-MDA-000/.test(flat(await h.rows().first().innerText())));
   await h.card('Total Approvals').click();
-  await h.waitRows(4);
+  await h.waitRows(ALL_ROWS);
   await page.locator('#mda-search').fill('Gamma');
   check('search "Gamma" → the one voucher', await h.waitRows(1) && /PV-MDA-001/.test(flat(await h.rows().first().innerText())));
   await page.locator('#mda-search').fill('');
-  await h.waitRows(4);
+  await h.waitRows(ALL_ROWS);
   await page.getByRole('combobox', { name: 'Module' }).click();
   await page.getByRole('option', { name: 'Advance Payments' }).click();
   check('module "Advance Payments" → the PI', await h.waitRows(1) && new RegExp(M.pi.number).test(flat(await h.rows().first().innerText())));
   await page.getByRole('combobox', { name: 'Module' }).click();
   await page.getByRole('option', { name: 'All' }).click();
-  await h.waitRows(4);
+  await h.waitRows(ALL_ROWS);
   await page.getByRole('combobox', { name: 'Vendor' }).fill('Alpha');
   await page.getByRole('option', { name: 'E2E Alpha Traders' }).click();
-  check('vendor "E2E Alpha Traders" → GRN + older voucher', await h.waitRows(2));
+  check('vendor "E2E Alpha Traders" → GRN + older voucher + its PO', await h.waitRows(3));
   await page.getByRole('combobox', { name: 'Vendor' }).click();
   await page.getByRole('combobox', { name: 'Vendor' }).press('Control+a');
   await page.getByRole('combobox', { name: 'Vendor' }).press('Backspace');
   await page.keyboard.press('Escape');
-  await h.waitRows(4);
+  await h.waitRows(ALL_ROWS);
   // From = today: the voucher requested 10 days ago drops out.
   const from = page.getByLabel(/^From/).first();
   await from.click();
@@ -202,10 +206,10 @@ const run = async () => {
     await page.keyboard.press('Home');
     await page.keyboard.type(`${String(d.getDate()).padStart(2, '0')}${String(d.getMonth() + 1).padStart(2, '0')}${d.getFullYear()}`, { delay: 30 });
   }
-  check('date From today → 3 rows (the 10-day-old request drops out)', await h.waitRows(3));
+  check('date From today → 5 rows (the 10-day-old request drops out)', await h.waitRows(5));
   await h.shot('02-filtered');
   await h.go('/purchase-fms/md-approvals');
-  await h.waitRows(4);
+  await h.waitRows(ALL_ROWS);
 
   /* ── Advance payment gate ───────────────────────────────────────────── */
   section('Advance payment gate — before MD approval');
@@ -227,7 +231,7 @@ const run = async () => {
   /* ── Detail panel + approve the PI ──────────────────────────────────── */
   section('Detail panel — PI, PDF, approve');
   await h.go('/purchase-fms/md-approvals');
-  await h.waitRows(4);
+  await h.waitRows(ALL_ROWS);
   await h.rows().filter({ hasText: M.pi.number }).click();
   const drawer = page.getByTestId('md-approval-drawer');
   await drawer.waitFor({ timeout: 10000 });
@@ -260,7 +264,7 @@ const run = async () => {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(400);
   await page.keyboard.press('Escape');
-  check('cards now: Pending 2 · Approved 1', await (async () => { await page.waitForTimeout(1500); return (await h.cardValue('Pending')) === 2 && (await h.cardValue('Approved')) === 1; })());
+  check('cards now: Pending 2 · Approved 3 (PI + 2 POs)', await (async () => { await page.waitForTimeout(1500); return (await h.cardValue('Pending')) === 2 && (await h.cardValue('Approved')) === 3; })());
 
   section('Advance payment — after MD approval');
   await h.go(`/procurement/proforma-invoices/${M.pi.id}`);
@@ -286,7 +290,7 @@ const run = async () => {
 
   section('Approve the voucher from the dashboard, then pay');
   await h.go('/purchase-fms/md-approvals');
-  await h.waitRows(4);
+  await h.waitRows(ALL_ROWS);
   await h.rows().filter({ hasText: M.pv1.number }).click();
   await drawer.waitFor({ timeout: 10000 });
   await page.waitForTimeout(1000);
@@ -331,9 +335,13 @@ const run = async () => {
 
   section('Dashboard after the run');
   await h.go('/purchase-fms/md-approvals');
-  await h.waitRows(4);
-  check('cards: Pending 1 (GRN) · Approved 0 · Completed 3', (await h.cardValue('Pending')) === 1 && (await h.cardValue('Approved')) === 0 && (await h.cardValue('Completed')) === 3,
-    `${await h.cardValue('Pending')}/${await h.cardValue('Approved')}/${await h.cardValue('Completed')}`);
+  await h.waitRows(ALL_ROWS);
+  // The POs move from Approved to Completed once fully received, so those two
+  // cards are compared with the server; the MD sign-offs are fixed: 1 pending, 3 done.
+  const endSummary = (await h.api('GET', '/approvals?limit=1')).body?.data?.summary || {};
+  check('cards: Pending 1 (GRN) · Approved / Completed = server (3 sign-offs completed)', (await h.cardValue('Pending')) === 1
+    && (await h.cardValue('Approved')) === endSummary.approved && (await h.cardValue('Completed')) === endSummary.completed && endSummary.completed >= 3,
+    `${await h.cardValue('Pending')}/${await h.cardValue('Approved')}/${await h.cardValue('Completed')} vs ${JSON.stringify(endSummary)}`);
   check('GRN row: workflow "QC Passed", approval still Pending', /QC Passed/.test(flat(await h.rows().filter({ hasText: M.grn.number }).innerText())) && /Pending/.test(flat(await h.rows().filter({ hasText: M.grn.number }).innerText())));
   check('header badge now 1', /MD Approval\s*1/.test(flat(await page.getByTestId('pfms-md-approval').innerText())));
 
@@ -342,7 +350,7 @@ const run = async () => {
   for (const [w, hgt] of [[1440, 900], [1280, 800], [768, 1024], [390, 844]]) {
     await page.setViewportSize({ width: w, height: hgt });
     await h.go('/purchase-fms/md-approvals');
-    await h.waitRows(4);
+    await h.waitRows(ALL_ROWS);
     const ok = await h.noHScroll();
     const btnVis = await page.getByTestId('pfms-md-approval').isVisible();
     const cardsVis = await h.card('Pending').isVisible();

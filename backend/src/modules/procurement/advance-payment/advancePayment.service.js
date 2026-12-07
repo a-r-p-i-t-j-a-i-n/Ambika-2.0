@@ -11,6 +11,7 @@ import { raisePiMdApproval } from '../proforma-invoice/proformaInvoice.service.j
 import { registerRestoreHook, binPlan } from '../../recycle-bin/recycleBin.restore.js';
 import { binDeleted, advanceRestoreBlock, advanceRestorePatch, asUser, refuse, inr } from '../recycleBin.js';
 import DocumentApproval from '../../approvals/approval.model.js';
+import { pdfSignatureOf } from '../../approvals/approval.service.js';
 import { loadPdfCompany } from '../../pricing/company-pdf-assets.js';
 import { poPaymentBlock, piPaymentBlock, isPoPayable, advanceStateOf, piPaymentStateOf, advancePaymentStatusOf } from './advancePayment.eligibility.js';
 import { buildAdvancePaymentPdfBuffer } from './advancePayment.pdf.js';
@@ -421,7 +422,7 @@ export const advancePaymentService = {
       ).lean() : null,
       AdvancePayment.find({ piId: payment.piId, isDeleted: { $ne: true } }).select(HISTORY_FIELDS).sort('createdAt').lean(),
       DocumentApproval.findOne({ documentType: 'PROFORMA_INVOICE', documentId: payment.piId })
-        .select('status signedByName designation signedAt').lean(),
+        .select('status signedByName designation signedAt signatureAssetId stampSource stampAssetId').lean(),
     ]);
     const at = history.findIndex((h) => idStr(h._id) === idStr(payment._id));
     const previous = at >= 0 ? history.slice(0, at) : [];
@@ -442,6 +443,8 @@ export const advancePaymentService = {
   async buildPdf(id) {
     const detail = await this.getDetail(id);
     const company = await loadPdfCompany();
+    // The MD's sign-off exactly as the PI was signed (recorded signature / stamp versions).
+    detail.mdSig = await pdfSignatureOf(detail.mdApproval);
     const buffer = await buildAdvancePaymentPdfBuffer(detail, company);
     return { buffer, fileName: `${detail.payment.paymentNumber.replace(/[^A-Za-z0-9._-]+/g, '-')}.pdf` };
   },
