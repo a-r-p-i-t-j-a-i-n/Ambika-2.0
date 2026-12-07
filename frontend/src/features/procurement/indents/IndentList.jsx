@@ -305,6 +305,10 @@ const IndentList = () => {
     }
     if (r.approvalStatus === 'APPROVED' && r.quoteStep?.status === 'PENDING') {
       a.push({ key: 'quote', label: 'Receive Quote / Comparative', icon: <FileText size={16} />, fn: () => onReceiveQuote(r) });
+    } else if (r.approvalStatus === 'APPROVED' && r.quoteComparativeStep?.hold && r.overallStatus !== 'CLOSED') {
+      // Items left on hold at 1.02 while the rest moved on — resume them.
+      const n = (r.quoteComparativeStep.heldItemIds || []).length;
+      a.push({ key: 'quote', label: `Resume ${n} held item${n === 1 ? '' : 's'} (1.02)`, icon: <FileText size={16} />, fn: () => onReceiveQuote(r) });
     }
     // Approved Quotation (Step 1.3) — hidden once the step was skipped via
     // "Quote Not Required" (which moves the indent straight to QUOTATION_APPROVED).

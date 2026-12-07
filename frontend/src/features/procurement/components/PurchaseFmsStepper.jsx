@@ -2,7 +2,7 @@ import React from 'react';
 import { Box } from '@mui/material';
 import {
   ClipboardList, FileSearch, FileCheck2, ShoppingBag, PhoneCall, FileText, Wallet, PackageCheck,
-  ReceiptText, FileSpreadsheet, Banknote, Workflow,
+  ReceiptText, FileSpreadsheet, Banknote, Workflow, Receipt,
 } from 'lucide-react';
 import { StepCard, stepTone, STEP_RAIL_SX, useStepRail } from '../../o2d-fms/components/O2dStepCard';
 import { pfmsCardCycleSx } from '../pfmsTheme';
@@ -18,6 +18,7 @@ const STEP_ICONS = {
   'advance-payments': Wallet,
   grn: PackageCheck,
   'invoices-payments': ReceiptText,
+  'payment-vouchers': Receipt,
   'tally-entries': FileSpreadsheet,
   'final-payments': Banknote,
 };

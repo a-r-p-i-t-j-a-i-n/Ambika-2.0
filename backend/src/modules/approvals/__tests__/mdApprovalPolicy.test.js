@@ -53,8 +53,8 @@ const rows = [
 ];
 
 test('summary counts every bucket and the payments still waiting on the MD', () => {
-  assert.deepEqual(summarizeApprovalRows(rows), { total: 4, pending: 2, approved: 1, completed: 1, paymentBlocked: 1 });
-  assert.deepEqual(summarizeApprovalRows([]), { total: 0, pending: 0, approved: 0, completed: 0, paymentBlocked: 0 });
+  assert.deepEqual(summarizeApprovalRows(rows), { total: 4, pending: 2, approved: 1, rejected: 0, completed: 1, paymentBlocked: 1, mdSignPending: 2 });
+  assert.deepEqual(summarizeApprovalRows([]), { total: 0, pending: 0, approved: 0, rejected: 0, completed: 0, paymentBlocked: 0, mdSignPending: 0 });
 });
 
 test('scope filters by module, vendor, requested-date range and search', () => {

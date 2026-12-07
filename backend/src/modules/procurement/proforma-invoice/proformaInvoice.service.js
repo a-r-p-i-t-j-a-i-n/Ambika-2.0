@@ -11,6 +11,9 @@ import { approvalService } from '../../approvals/approval.service.js';
 import { buildPiApprovalPdfBuffer } from './proformaInvoice.pdf.js';
 import { registerRestoreHook, binPlan } from '../../recycle-bin/recycleBin.restore.js';
 import { binDeleted, pick, refuse, inr } from '../recycleBin.js';
+import {
+  goesToAdvance, sendToAdvanceBlock, advanceFields, ADVANCE_NOTE, LEFT_WAITING_FILTER, AUTO_SENDER,
+} from './piAdvanceRule.js';
 
 const PO_PI_FIELDS = ['piStatus', 'piId', 'piNumber', 'piReceivedAt'];
 
@@ -118,6 +121,49 @@ export const raisePiMdApproval = async (pi, user) => {
   }
 };
 
+/**
+ * A PI that just went to Advance Payment (piAdvanceRule.js): the PO mirror
+ * follows, and the advance payment's MD approval is raised (non-fatal — the
+ * payment gate raises it again if this fails).
+ */
+const afterSentToAdvance = async (pi, user) => {
+  await setPoPiStatus(pi.poId, { piStatus: PO_PI_STATUS.READY_FOR_ADVANCE_PAYMENT });
+  if (await raisePiMdApproval(pi, user)) pi.mdApprovalStatus = 'READY_FOR_MD_APPROVAL';
+};
+
+/**
+ * Startup catch-up (server.js): a PI saved with its document before "no PI
+ * approval" still waits at Step 1.6. Each is sent on to Advance Payment
+ * exactly as saving it now would (piAdvanceRule.js) — the same update the
+ * old "Send to Advance" button made. Only LEFT_WAITING_FILTER PIs are
+ * touched; nothing is deleted. Idempotent (a moved PI no longer matches) and
+ * never throws — one PI failing is logged and the rest carry on.
+ */
+export const sendWaitingPisToAdvance = async () => {
+  let moved = 0;
+  let waiting = [];
+  try {
+    waiting = await ProformaInvoice.find(LEFT_WAITING_FILTER).limit(500);
+  } catch (err) {
+    logger.error(`[pi] catch-up: could not list waiting PIs: ${err.message}`);
+    return 0;
+  }
+  for (const pi of waiting) {
+    if (!goesToAdvance(pi)) continue;
+    try {
+      pi.set(advanceFields(AUTO_SENDER));
+      pi.activityTimeline.push({ action: 'READY_FOR_ADVANCE', description: `${ADVANCE_NOTE} — automatically, its document was already on file` });
+      await pi.save();
+      await afterSentToAdvance(pi, null);
+      moved += 1;
+      logger.info(`[pi] ${pi.piNumber} had its document — sent to Advance Payment (no PI approval any more)`);
+    } catch (err) {
+      logger.error(`[pi] catch-up: ${pi.piNumber} not moved: ${err.message}`);
+    }
+  }
+  return moved;
+};
+
 export const proformaInvoiceService = {
   async create(data, user) {
     // Rules 1-2: PI only for a released PO (or one already ready for GRN).
@@ -149,6 +195,9 @@ export const proformaInvoiceService = {
     const uniqueCode = await generatePiUniqueCode();
     const piDocument = normalizeDocument(data.piDocument);
     const hasDocument = Boolean(piDocument.fileUrl);
+    // No PI approval: saved with the vendor's document, it goes straight to
+    // Advance Payment (Step 1.7); without it, it stays a draft until uploaded.
+    const toAdvance = hasDocument;
 
     const pi = await ProformaInvoice.create({
       piNumber,
@@ -170,12 +219,16 @@ export const proformaInvoiceService = {
       paidAmount: 0,
       balanceAmount: totalValue, // Rule 4
       approvalStatus: PI_APPROVAL_STATUS.PENDING,
-      piStatus: hasDocument ? PI_STATUS.RECEIVED : PI_STATUS.DRAFT,
+      piStatus: PI_STATUS.DRAFT,
+      ...(toAdvance ? advanceFields(user) : {}),
       piDocument,
       receivedAt: hasDocument ? new Date() : null,
       remarks: data.remarks || '',
       createdBy: user?._id,
-      activityTimeline: [{ action: 'CREATE', description: `PI created from ${po.poNumber}`, actorId: user?._id }],
+      activityTimeline: [
+        { action: 'CREATE', description: `PI created from ${po.poNumber}`, actorId: user?._id },
+        ...(toAdvance ? [{ action: 'READY_FOR_ADVANCE', description: ADVANCE_NOTE, actorId: user?._id }] : []),
+      ],
     });
 
     // PO mirror.
@@ -185,6 +238,7 @@ export const proformaInvoiceService = {
       piNumber: pi.piNumber,
       piReceivedAt: new Date(),
     });
+    if (toAdvance) await afterSentToAdvance(pi, user);
 
     return pi;
   },
@@ -258,7 +312,15 @@ export const proformaInvoiceService = {
     }
     pi.updatedBy = user?._id;
     pi.activityTimeline.push({ action: 'UPDATE', description: 'PI updated', actorId: user?._id });
-    return pi.save();
+    // The document is now on the PI → it goes to Advance Payment (no approval).
+    const toAdvance = goesToAdvance(pi);
+    if (toAdvance) {
+      pi.set(advanceFields(user));
+      pi.activityTimeline.push({ action: 'READY_FOR_ADVANCE', description: ADVANCE_NOTE, actorId: user?._id });
+    }
+    await pi.save();
+    if (toAdvance) await afterSentToAdvance(pi, user);
+    return pi;
   },
 
   /**
@@ -296,29 +358,21 @@ export const proformaInvoiceService = {
     return saved;
   },
 
-  // Rules 5-6: approve (document mandatory) → ready for advance payment.
+  // "Send to Advance Payment" — there is no PI approval any more (a PI saved
+  // with its document goes on by itself, piAdvanceRule.js). This moves a PI
+  // that was saved before that and is still waiting (document mandatory).
   async approve(id, data, user) {
     const pi = await findOrThrow(id);
-    if (pi.piStatus === PI_STATUS.CANCELLED) throw new AppError('Cannot approve a cancelled PI', 400);
-    if (pi.approvalStatus === PI_APPROVAL_STATUS.APPROVED) throw new AppError('PI is already approved', 400);
-    if (!pi.piDocument?.fileUrl) {
-      throw new AppError('Upload the PI document before approving', 400);
-    }
-    pi.approvalStatus = PI_APPROVAL_STATUS.APPROVED;
-    pi.piStatus = PI_STATUS.READY_FOR_ADVANCE_PAYMENT;
-    pi.approvedBy = user?.name || '';
-    pi.approvedById = user?._id;
-    pi.approvedAt = new Date();
+    // Already with Advance Payment (e.g. saved with its document) — nothing to do.
+    if (pi.approvalStatus === PI_APPROVAL_STATUS.APPROVED && pi.piStatus !== PI_STATUS.CANCELLED) return pi;
+    const block = sendToAdvanceBlock(pi);
+    if (block) throw new AppError(block, 400);
+    pi.set(advanceFields(user));
     pi.approvalRemarks = data.remarks || '';
     pi.updatedBy = user?._id;
-    pi.activityTimeline.push({ action: 'APPROVE', description: 'PI approved — ready for advance payment', actorId: user?._id });
+    pi.activityTimeline.push({ action: 'READY_FOR_ADVANCE', description: ADVANCE_NOTE, actorId: user?._id });
     await pi.save();
-
-    await setPoPiStatus(pi.poId, { piStatus: PO_PI_STATUS.READY_FOR_ADVANCE_PAYMENT });
-
-    // Ready for MD approval of the advance (non-fatal — the payment gate will
-    // raise it again if this fails).
-    if (await raisePiMdApproval(pi, user)) pi.mdApprovalStatus = 'READY_FOR_MD_APPROVAL';
+    await afterSentToAdvance(pi, user);
     return pi;
   },
 
@@ -326,7 +380,7 @@ export const proformaInvoiceService = {
   async reject(id, data, user) {
     const pi = await findOrThrow(id);
     if (pi.piStatus === PI_STATUS.CANCELLED) throw new AppError('Cannot reject a cancelled PI', 400);
-    if (pi.approvalStatus === PI_APPROVAL_STATUS.APPROVED) throw new AppError('PI is already approved', 400);
+    if (pi.approvalStatus === PI_APPROVAL_STATUS.APPROVED) throw new AppError('PI is already with Advance Payment — cancel it instead', 400);
     pi.approvalStatus = PI_APPROVAL_STATUS.REJECTED;
     pi.rejectedBy = user?.name || '';
     pi.rejectedById = user?._id;

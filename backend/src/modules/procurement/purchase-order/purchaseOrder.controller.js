@@ -7,6 +7,7 @@ import { newVendorPoApprovalService } from '../approvers/newVendorPoApproval.js'
 import { loadPoTermsDefaults } from '../../pricing/company-pdf-assets.js';
 import { ApiResponse, AppError } from '../../../utils/apiResponse.js';
 import { logger } from '../../../utils/logger.js';
+import { approveForRelease } from './poSendForRelease.js';
 
 // "Save PO Directly" is the MD's action only — checked against the
 // authenticated user record (req.user), never a client-sent role. Everyone else
@@ -37,11 +38,15 @@ const approveIfDirect = async (req, po) => {
 };
 
 const createdMessage = (po) => {
-  if (po.approvalStatus === 'APPROVED') return `Purchase order ${po.poNumber} created and approved`;
+  if (po.approvalStatus === 'APPROVED') return `Purchase order ${po.poNumber} created — ready for release`;
   return po.submissionStatus === 'NOT_SUBMITTED'
     ? 'Purchase order saved as draft'
-    : 'Purchase order created and submitted for approval';
+    : 'Purchase order sent — it waits for approval first (new vendor, or a rate change to approve)';
 };
+// A sent PO's outcome, for update / submit.
+const sentMessage = (po) => (po.approvalStatus === 'APPROVED'
+  ? `Purchase order ${po.poNumber || ''} sent for release`.replace('  ', ' ')
+  : 'Purchase order sent — it waits for approval first (new vendor, or a rate change to approve)');
 
 export const purchaseOrderController = {
   getAll: asyncHandler(async (req, res) => {
@@ -74,7 +79,8 @@ export const purchaseOrderController = {
   createFromItems: asyncHandler(async (req, res) => {
     assertDirectSaveAllowed(req);
     const draft = await purchaseOrderService.createFromItems(req.body, req.user);
-    const po = await approveIfDirect(req, draft);
+    // Sent (not saved as draft) → approved for release at once, unless held back.
+    const po = await approveForRelease(await approveIfDirect(req, draft), req.user);
     // A submitted PO for a NEW vendor is announced to the MD and the purchase approver.
     await newVendorPoApprovalService.notifyApprovers(po, req.user);
     res.status(201).json(ApiResponse.created(createdMessage(po), po));
@@ -83,7 +89,7 @@ export const purchaseOrderController = {
   create: asyncHandler(async (req, res) => {
     assertDirectSaveAllowed(req);
     const draft = await purchaseOrderService.create(req.body, req.user);
-    const po = await approveIfDirect(req, draft);
+    const po = await approveForRelease(await approveIfDirect(req, draft), req.user);
     await newVendorPoApprovalService.notifyApprovers(po, req.user);
     res.status(201).json(ApiResponse.created(createdMessage(po), po));
   }),
@@ -105,16 +111,19 @@ export const purchaseOrderController = {
   }),
 
   update: asyncHandler(async (req, res) => {
-    const po = await purchaseOrderService.update(req.params.id, req.body, req.user);
+    const updated = await purchaseOrderService.update(req.params.id, req.body, req.user);
+    const po = req.body.submit === true ? await approveForRelease(updated, req.user) : updated;
     await newVendorPoApprovalService.notifyApprovers(po, req.user);
-    res.json(ApiResponse.ok(req.body.submit === true ? 'Purchase order updated and submitted for approval' : 'Purchase order updated', po));
+    res.json(ApiResponse.ok(req.body.submit === true ? sentMessage(po) : 'Purchase order updated', po));
   }),
 
-  // Submit a saved draft for approval — it then waits in PO Approval. Never approves.
+  // Send a saved draft for PO release — approved at once unless a new vendor or a
+  // pending rate change holds it back (poSendForRelease.js).
   submit: asyncHandler(async (req, res) => {
-    const po = await purchaseOrderService.submit(req.params.id, req.user);
+    const sent = await purchaseOrderService.submit(req.params.id, req.user);
+    const po = await approveForRelease(sent, req.user);
     await newVendorPoApprovalService.notifyApprovers(po, req.user);
-    res.json(ApiResponse.ok('Purchase order submitted for approval', po));
+    res.json(ApiResponse.ok(sentMessage(po), po));
   }),
 
   // Terms & Conditions only. An approved (unreleased) PO's terms are the MD's
@@ -134,6 +143,19 @@ export const purchaseOrderController = {
   remove: asyncHandler(async (req, res) => {
     const po = await purchaseOrderService.remove(req.params.id, req.user, { reason: req.body?.reason });
     res.json(ApiResponse.ok('Purchase order deleted', po));
+  }),
+
+  // The approver's review PDF: the saved PO as approving it would print it
+  // (signature + stamp) — signed only for someone who may decide it. No DB write.
+  approvalPreviewPdf: asyncHandler(async (req, res) => {
+    const { buffer, signed } = await purchaseOrderService.approvalPreviewPdf(req.params.id, req.user, { permissions: req.userPermissions });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="po-approval-preview.pdf"');
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Signature-Preview', signed ? 'applied' : 'withheld');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Signature-Preview');
+    res.send(buffer);
   }),
 
   approve: asyncHandler(async (req, res) => {
@@ -156,6 +178,11 @@ export const purchaseOrderController = {
     res.json(ApiResponse.ok('Release preview', data));
   }),
 
+  setPiRequired: asyncHandler(async (req, res) => {
+    const po = await purchaseOrderService.setPiRequired(req.params.id, req.body, req.user);
+    res.json(ApiResponse.ok(`PI Required: ${po.piRequired ? 'Yes' : 'No'}`, po));
+  }),
+
   piNotRequired: asyncHandler(async (req, res) => {
     const po = await purchaseOrderService.markPiNotRequired(req.params.id, req.body, req.user);
     res.json(ApiResponse.ok('PI marked as Not Required', po));
@@ -173,7 +200,9 @@ export const purchaseOrderController = {
     if (req.body.saveMode === 'DIRECT') {
       throw new AppError('A revised PO is always saved as a draft — approve it in PO Approval', 400);
     }
-    const po = await purchaseOrderService.revise(req.params.id, req.body, req.user);
+    const revised = await purchaseOrderService.revise(req.params.id, req.body, req.user);
+    // Sent (not saved as draft) → approved for release, unless held back (poSendForRelease.js).
+    const po = await approveForRelease(revised, req.user);
     await newVendorPoApprovalService.notifyApprovers(po, req.user);
     res.status(201).json(ApiResponse.created('Revised purchase order created', po));
   }),

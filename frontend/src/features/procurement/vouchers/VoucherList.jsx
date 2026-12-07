@@ -22,6 +22,9 @@ import AdaptiveFilterBar from '../components/AdaptiveFilterBar';
 import { useDebouncedSearch } from '../components/useDebouncedSearch';
 import { VoucherStatusChip, VoucherTypeChip, VOUCHER_STATUSES, VOUCHER_TYPES, EXPENSE_CATEGORIES, PAYMENT_MODES, fmtINR, fmtDate, expenseTypeOf, expenseTypeMeta } from './voucherMeta';
 import VoucherFormDialog from './VoucherFormDialog';
+import VoucherSignApproveDialog from './VoucherSignApproveDialog';
+import { useSelector } from 'react-redux';
+import { isMdUser } from '../approvals/mdApprovalMeta';
 import PfmsKpiCard from '../components/PfmsKpiCard';
 import PurchaseFmsStepper from '../components/PurchaseFmsStepper';
 import { PURCHASE_FMS_STEPS } from '../PurchaseFmsHub';
@@ -33,14 +36,15 @@ import RowActionsCell from '../components/RowActionsCell';
 import RowActionsMenu from '../components/RowActionsMenu';
 import { usePermissions } from '../../../hooks/usePermission';
 import useRecordDelete from '../components/useRecordDelete';
-import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx } from '../components/rowActionsColumn';
+import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx, rowActionsWidth } from '../components/rowActionsColumn';
 // This standalone page (also reachable outside the Purchase FMS hub, e.g. for
 // Expense vouchers, which have no invoice) still belongs under the hub's
 // unified "Vendor Invoices & Payments" step — show the same step rail here
 // for workflow context/navigation, same as pages opened through the hub.
-const PFMS_STEP_INDEX = PURCHASE_FMS_STEPS.findIndex((s) => s.slug === 'invoices-payments');
+const PFMS_STEP_INDEX = PURCHASE_FMS_STEPS.findIndex((s) => s.slug === 'payment-vouchers');
 
-const VoucherList = () => {
+// `embedded`: shown as Purchase FMS step 1.11 — the hub draws the step rail.
+const VoucherList = ({ embedded = false }) => {
   const navigate = useNavigate();
   const rowNav = useRowNavigation({ to: (r) => `/procurement/vouchers/${r._id}` });
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
@@ -111,6 +115,10 @@ const VoucherList = () => {
   const openMenu = (e, row) => { e.stopPropagation(); menuRef.current?.open(e.currentTarget, row); };
   const closeMenu = () => menuRef.current?.close();
   const onView = (r) => { navigate(`/procurement/vouchers/${r._id}`); closeMenu(); };
+  // Sign & Approve (step 1.11): a draft voucher, or — for the MD — a posted one not signed yet.
+  const isMd = useSelector((st) => isMdUser(st.auth.user));
+  const [signVoucher, setSignVoucher] = useState(null);
+  const canSign = (r) => r.voucherStatus === 'DRAFT' || (isMd && r.voucherStatus === 'POSTED' && r.approvalStatus === 'READY_FOR_MD_APPROVAL');
   const onEdit = (r) => { setEditVoucher(r); setFormOpen(true); closeMenu(); };
 
   // Delete — any status, with the step's delete permission (MD has all). The
@@ -147,7 +155,10 @@ const VoucherList = () => {
           ? `Direct · ${row.invoiceNumber || '—'}`
           : (row.invoiceNumber || '—')),
       renderCell: (p) => <Typography variant="body2" fontWeight={600} noWrap>{p.value}</Typography> },
+    { field: 'poNumber', headerName: 'PO NO', width: 125, renderCell: (p) => <Typography variant="body2" color="text.secondary" noWrap>{p.value || '—'}</Typography> },
+    { field: 'grnNumbers', headerName: 'GRN NO', width: 135, sortable: false, valueGetter: (v) => (v || []).join(', ') || '—' },
     { field: 'vendorName', headerName: 'VENDOR / PARTY', flex: 1, minWidth: 150, renderCell: (p) => <Typography variant="body2" fontWeight={600} noWrap>{p.value || '—'}</Typography> },
+    { field: 'invoiceAmount', headerName: 'INVOICE AMT', width: 115, align: 'right', headerAlign: 'right', renderCell: (p) => fmtINR(p.value) },
     { field: 'netPayableAmount', headerName: 'NET PAYABLE', width: 120, align: 'right', headerAlign: 'right', renderCell: (p) => fmtINR(p.value) },
     { field: 'paidAmount', headerName: 'PAID', width: 110, align: 'right', headerAlign: 'right', renderCell: (p) => <Typography variant="body2" fontWeight={700} sx={{ color: '#16a34a' }}>{fmtINR(p.value)}</Typography> },
     { field: 'balanceAmount', headerName: 'BALANCE', width: 110, align: 'right', headerAlign: 'right', renderCell: (p) => <Typography variant="body2" sx={{ color: p.value > 0 ? '#b45309' : '#16a34a', fontWeight: 600 }}>{fmtINR(p.value)}</Typography> },
@@ -157,8 +168,15 @@ const VoucherList = () => {
     // also the row click) and the row's other actions. Pinned to the right.
     rowActionsColumn((p) => (
       <RowActionsCell rowId={p.row._id} label={p.row.voucherNumber}
-        onQuickView={() => setQuickRow(p.row)} onMenu={(e) => openMenu(e, p.row)} />
-    )),
+        onQuickView={() => setQuickRow(p.row)} onMenu={(e) => openMenu(e, p.row)}>
+        {canSign(p.row) && (
+          <Button size="small" variant="contained" disableElevation startIcon={<Send size={14} />}
+            data-testid="voucher-sign-approve" aria-label={`${p.row.voucherStatus === 'DRAFT' ? 'Approve' : 'Sign & Approve'} ${p.row.voucherNumber}`}
+            onClick={(e) => { e.stopPropagation(); setSignVoucher(p.row); }}
+            sx={{ px: 1, py: 0.25, minHeight: 30, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}>{p.row.voucherStatus === 'DRAFT' ? 'Approve' : 'Sign & Approve'}</Button>
+        )}
+      </RowActionsCell>
+    ), { width: rowActionsWidth(124) }),
   ];
 
   return (
@@ -172,11 +190,13 @@ const VoucherList = () => {
           sx={{ whiteSpace: 'nowrap', minWidth: 'max-content', flexShrink: 0, height: 36, px: 1.75, borderRadius: 1.5, fontSize: '0.8125rem', fontWeight: 600, textTransform: 'none' }}>New Voucher</Button>
       </Box>
 
-      <PurchaseFmsStepper
-        steps={PURCHASE_FMS_STEPS}
-        activeIndex={PFMS_STEP_INDEX}
-        onStepClick={(slug) => navigate(`/purchase-fms/${slug}`)}
-      />
+      {!embedded && (
+        <PurchaseFmsStepper
+          steps={PURCHASE_FMS_STEPS}
+          activeIndex={PFMS_STEP_INDEX}
+          onStepClick={(slug) => navigate(`/purchase-fms/${slug}`)}
+        />
+      )}
 
       {/* KPI row = the shared Purchase / O2D card strip (same cards). */}
       <Box sx={pfmsKpiRowSx(5)}>
@@ -311,6 +331,7 @@ const VoucherList = () => {
           rowHeight={50} columnHeaderHeight={44} sx={[{ border: 0 }, rowNavigationGridSx, rowActionsGridSx]} />
       </Paper>
 
+      {signVoucher && <VoucherSignApproveDialog key={signVoucher._id} voucher={signVoucher} onClose={() => setSignVoucher(null)} />}
       <RowActionsMenu ref={menuRef} actionsFor={actionsFor} />
       {del.dialog}
 

@@ -42,8 +42,10 @@ const fmtLogDate = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: '2-dig
  *
  * Without a `followUp` ("Add Follow-up") the user picks a released PO first;
  * saving continues that PO's open follow-up, or starts one when it has none.
+ * `presetPo` — a released PO still waiting for its first follow-up (a row of
+ * the Follow-ups list): already picked, so the first call is logged straight away.
  */
-const FollowUpDoneDialog = ({ open, onClose, followUp }) => {
+const FollowUpDoneDialog = ({ open, onClose, followUp, presetPo = null }) => {
   const { enqueueSnackbar } = useSnackbar();
   const [pickedPo, setPickedPo] = useState(null);
   const [actualAt, setActualAt] = useState(todayStr());
@@ -63,7 +65,7 @@ const FollowUpDoneDialog = ({ open, onClose, followUp }) => {
   // Same PO list as the create form (FollowUpFormDrawer): released POs only.
   const { data: posRes, isLoading: posLoading } = useGetPurchaseOrdersQuery(
     { limit: 200, sort: '-releasedAt', poStatus: 'RELEASED_TO_VENDOR' },
-    { skip: !open || Boolean(followUp) },
+    { skip: !open || Boolean(followUp) || Boolean(presetPo) },
   );
   const poId = followUp?.poId || pickedPo?._id;
 
@@ -83,7 +85,7 @@ const FollowUpDoneDialog = ({ open, onClose, followUp }) => {
 
   useEffect(() => {
     if (!open) return;
-    setPickedPo(null);
+    setPickedPo(followUp ? null : presetPo);
     setActualAt(todayStr());
     setFollowUpType(followUp?.followUpType || 'CALL');
     setRemarks(followUp?.remarks || '');
@@ -93,6 +95,7 @@ const FollowUpDoneDialog = ({ open, onClose, followUp }) => {
     setMessage(''); // a fresh message per cycle — history is shown above
     setContactPerson(followUp?.contactPerson || '');
     setOutcomeError(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- presetPo is fixed while the dialog is open
   }, [open, followUp]);
 
   const handleOutcomeChange = (val) => {
@@ -149,7 +152,7 @@ const FollowUpDoneDialog = ({ open, onClose, followUp }) => {
         {target?.followUpNumber && <Typography component="span" sx={{ ml: 1, color: 'text.secondary', fontWeight: 600, fontSize: '0.85rem' }}>{target.followUpNumber}</Typography>}
       </DialogTitle>
       <DialogContent dividers>
-        {!followUp && (
+        {!followUp && !presetPo && (
           <Autocomplete
             sx={{ mb: 2 }}
             options={posRes?.data || []}

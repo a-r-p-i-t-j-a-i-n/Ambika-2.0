@@ -9,6 +9,7 @@ import { getStep } from '../fms-doers/fmsCatalog.js';
 import { FmsTask } from '../fms-doers/fmsDoer.model.js';
 import { logger } from '../../utils/logger.js';
 import PurchaseFollowUp from './follow-up/followUp.model.js';
+import ProformaInvoice from './proforma-invoice/proformaInvoice.model.js';
 import PurchaseTallyEntry from './tally-entry/tallyEntry.model.js';
 import VendorVoucher from './voucher/voucher.model.js';
 import { vendorInvoiceService } from './vendor-invoice/vendorInvoice.service.js';
@@ -27,12 +28,52 @@ const fromCatalog = async (stepKey) => {
 
 const idSet = (ids) => new Set(ids.filter(Boolean).map(String));
 
+/**
+ * Planned date + assigned doer of each item's open doer task at `stepKey`
+ * (due = opened + the step's lead time), as `doc.stepTiming` — the shape
+ * stepTimingColumns reads. Display-only: a lookup failure leaves them blank.
+ */
+const withOpenTaskTiming = async (stepKey, items) => {
+  let tasks = [];
+  try {
+    tasks = items.length ? await FmsTask.find({
+      fmsKey: 'PURCHASE', stepKey, status: 'OPEN',
+      entityType: { $in: [...new Set(items.map((i) => i.entityType))] },
+      entityId: { $in: items.map((i) => i.doc._id) },
+    }).select('entityId plannedAt assignedDoerId assignedDoerIds').populate('assignedDoerId', 'name').populate('assignedDoerIds', 'name').lean() : [];
+  } catch (err) { logger.error(`[step-queue] ${stepKey} doer lookup: ${err.message}`); }
+  const taskOf = new Map(tasks.map((t) => [String(t.entityId), t]));
+  return items.map(({ entityType, doc }) => {
+    const t = taskOf.get(String(doc._id));
+    const names = t?.assignedDoerIds?.length ? t.assignedDoerIds.map((u) => u?.name) : [t?.assignedDoerId?.name];
+    return {
+      entityType,
+      doc: {
+        ...doc,
+        stepTiming: { stepKey, plannedAt: t?.plannedAt || null, actualAt: null, doneByName: null, done: false,
+          assignedDoerName: names.filter(Boolean).join(', ') || null },
+      },
+    };
+  });
+};
+
 const SOURCES = {
   async FOLLOW_UP() {
     const items = await fromCatalog('MATERIAL_FOLLOWUP');
     if (!items.length) return [];
     const started = idSet(await PurchaseFollowUp.find({ ...live, poId: { $in: items.map((i) => i.doc._id) } }).distinct('poId'));
-    return items.filter((i) => !started.has(String(i.doc._id)));
+    // Listed on the Follow-ups table too (FollowUpList) — with the step's planned date and doer.
+    return withOpenTaskTiming('MATERIAL_FOLLOWUP', items.filter((i) => !started.has(String(i.doc._id))));
+  },
+
+  // PI Required = Yes, released, no PI yet: the PO side of the PI step's doer task.
+  async PI_FORM() {
+    const items = (await fromCatalog('PROFORMA_INVOICE')).filter((i) => i.entityType === 'PO');
+    if (!items.length) return [];
+    const withPi = idSet(await ProformaInvoice.find({
+      ...live, poId: { $in: items.map((i) => i.doc._id) }, piStatus: { $ne: 'CANCELLED' },
+    }).distinct('poId'));
+    return items.filter((i) => !withPi.has(String(i.doc._id)));
   },
 
   async ADVANCE_PAYMENT() {
@@ -79,13 +120,14 @@ const SOURCES = {
     const fuDated = needFu.length
       ? idSet(await PurchaseFollowUp.find({ ...live, poId: { $in: needFu }, finalMaterialDate: { $ne: null } }).distinct('poId'))
       : new Set();
-    return items.map(({ entityType, doc }) => ({
+    // Listed on the GRN table too (GrnList) — with the step's planned date and doer.
+    return withOpenTaskTiming('GRN', items.map(({ entityType, doc }) => ({
       entityType,
       doc: {
         ...doc,
         hasFinalMaterialDate: Boolean(doc.readyForGrnAt && (doc.finalMaterialDate || fuDated.has(String(doc._id)))),
       },
-    }));
+    })));
   },
 
   INCOMING_QC: () => fromCatalog('INCOMING_QC'),

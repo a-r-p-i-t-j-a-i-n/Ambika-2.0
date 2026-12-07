@@ -55,7 +55,16 @@ const drawnText = async (fn) => {
 const items = (n, fmt) => Array.from({ length: n }, (_, i) => (fmt === 'JSL'
   ? { grade: 'J4', width: '1250', finish: '2B', quantity: 100 + i, unit: 'Kgs', baseRate: 180, upfrontDiscount: 2, bonanzaDiscount: 1, finalPrice: 177, value: 17700 }
   : { itemName: `Item ${i + 1}`, quantity: 10, unit: 'Kgs', rate: 100, taxableAmount: 1000, gstRate: 18, taxAmount: 180, totalAmount: 1180 }));
-const po = (fmt, n) => ({ poNumber: 'AGL/PO-T/26-27', poFormatType: fmt, poDate: new Date('2026-10-20'), vendorName: 'Vendor', items: items(n, fmt) });
+// Approved: the signatory images print only on an approved PO (see the "not approved" tests below).
+const po = (fmt, n, approvalStatus = 'APPROVED') => ({
+  poNumber: 'AGL/PO-T/26-27', poFormatType: fmt, poDate: new Date('2026-10-20'), vendorName: 'Vendor', items: items(n, fmt),
+  approvalStatus, approval: { decidedBy: 'Gaurav Rawatt', decidedAt: new Date('2026-12-03') },
+});
+
+// Every PDF carries the AGL logo in its header (an RGBA PNG: image + soft mask);
+// these tests count the signatory images on top of it.
+const LOGO_IMAGES = imageCount(await buildOtherPoPdfBuffer(po('OTHER', 1, 'DRAFT'), {}));
+const sigImages = (buf) => imageCount(buf) - LOGO_IMAGES;
 
 const SIG = grayPng(300, 100);
 const STAMP = grayPng(200, 200);
@@ -64,18 +73,18 @@ const BUILDERS = { OTHER: buildOtherPoPdfBuffer, JSL: buildJslPoPdfBuffer };
 for (const [fmt, build] of Object.entries(BUILDERS)) {
   test(`${fmt}: both configured images are embedded`, async () => {
     const buf = await build(po(fmt, 2), { name: 'Co', signatureImage: SIG, stampImage: STAMP });
-    assert.equal(imageCount(buf), 2);
+    assert.equal(sigImages(buf), 2);
   });
 
   test(`${fmt}: a missing image is simply left out, the other still prints`, async () => {
-    assert.equal(imageCount(await build(po(fmt, 2), { name: 'Co', signatureImage: SIG })), 1);
-    assert.equal(imageCount(await build(po(fmt, 2), { name: 'Co', stampImage: STAMP })), 1);
-    assert.equal(imageCount(await build(po(fmt, 2), { name: 'Co' })), 0);
+    assert.equal(sigImages(await build(po(fmt, 2), { name: 'Co', signatureImage: SIG })), 1);
+    assert.equal(sigImages(await build(po(fmt, 2), { name: 'Co', stampImage: STAMP })), 1);
+    assert.equal(sigImages(await build(po(fmt, 2), { name: 'Co' })), 0);
   });
 
   test(`${fmt}: an unreadable stored image does not break PDF generation`, async () => {
     const buf = await build(po(fmt, 2), { name: 'Co', signatureImage: Buffer.from('not an image'), stampImage: STAMP });
-    assert.equal(imageCount(buf), 1);
+    assert.equal(sigImages(buf), 1);
   });
 
   test(`${fmt}: a short PO is one page, with or without images`, async () => {
@@ -89,6 +98,33 @@ for (const [fmt, build] of Object.entries(BUILDERS)) {
       const without = pageCount(await build(po(fmt, n), { name: 'Co' }));
       assert.equal(withImgs, without, `n=${n}`);
     }
+  });
+
+  test(`${fmt}: a PO that is not approved prints no signature or stamp — only the placeholder`, async () => {
+    for (const status of ['DRAFT', 'REJECTED']) {
+      const p = po(fmt, 2, status);
+      assert.equal(sigImages(await build(p, { name: 'Co', signatureImage: SIG, stampImage: STAMP })), 0, status);
+      const text = await drawnText(() => build(p, { name: 'Co', signatureImage: SIG, stampImage: STAMP }));
+      assert.ok(text.includes('Signature & stamp applied on PO approval'), status);
+      assert.ok(!text.includes('DIGITALLY AUTHORIZED'), status);
+      assert.ok(!text.includes('Gaurav Rawatt'), status);
+    }
+  });
+
+  test(`${fmt}: approved with no signature image → "DIGITALLY AUTHORIZED <approver>" box`, async () => {
+    const text = await drawnText(() => build(po(fmt, 2), { name: 'Co' }));
+    assert.ok(text.includes('DIGITALLY AUTHORIZED'));
+    assert.ok(text.includes('Gaurav Rawatt'));
+    assert.ok(text.some((t) => t.includes('03 / 12 / 2026')));
+  });
+
+  test(`${fmt}: the approver's review render carries both images, marked "Approval preview"`, async () => {
+    const p = { ...po(fmt, 2), approvalPreview: true };
+    assert.equal(sigImages(await build(p, { name: 'Co', signatureImage: SIG, stampImage: STAMP })), 2);
+    const text = await drawnText(() => build(p, { name: 'Co' }));
+    assert.ok(text.some((t) => t.includes('Approval preview')));
+    assert.ok(!text.some((t) => t.includes('Approved') && !t.includes('preview')));
+    assert.ok(!text.includes('Signature & stamp applied on PO approval'));
   });
 
   test(`${fmt}: the signatory block still reads "For <company>" / "Authorized Signatory"`, async () => {

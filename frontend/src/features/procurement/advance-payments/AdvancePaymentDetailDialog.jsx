@@ -35,7 +35,6 @@ const AdvancePaymentDetailDialog = ({ row, onClose, pdf }) => {
     { label: 'PO Number', value: p.poNumber },
     { label: 'PO Approval', value: po.approvalStatus ? <StatusChip status={po.approvalStatus} /> : '—' },
     { label: 'PI Number', value: p.piNumber },
-    { label: 'PI Approval', value: pi.approvalStatus ? <StatusChip status={pi.approvalStatus} /> : '—' },
     { label: 'Indent Number', value: p.indentNumber },
     { label: 'Vendor', value: p.vendorName },
     { label: 'Vendor GSTIN', value: pi.vendorGST },

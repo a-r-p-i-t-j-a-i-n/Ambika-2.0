@@ -50,6 +50,27 @@ export const APPROVAL_HISTORY_ACTION = {
 export const APPROVAL_SIGNATURE_TYPE = {
   DRAWN:    'DRAWN',
   UPLOADED: 'UPLOADED',
+  // The company's default authorised signature (Company Settings) — or, when
+  // none is uploaded, the "Digitally authorized <name>" box with no image.
+  DEFAULT:  'DEFAULT',
+};
+
+// Which stamp the signed PDF carries — recorded per signature for audit.
+export const APPROVAL_STAMP_SOURCE = {
+  IMAGE:     'IMAGE',     // the uploaded company stamp (stampAssetId names the exact version)
+  GENERATED: 'GENERATED', // no stamp uploaded: the generated company stamp
+  NONE:      'NONE',      // the MD chose to sign without a stamp
+};
+
+// The exact images a signature used. Every image is an immutable
+// SignatureAssetVersion, so the document can be audited — and re-rendered — with
+// what it was really signed with, whatever the defaults are today.
+const signatureRefFields = {
+  signatureAssetId: { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion', default: null },
+  signatureSha256:  { type: String, trim: true, default: '' },
+  stampSource:      { type: String, enum: [...Object.values(APPROVAL_STAMP_SOURCE), null], default: null },
+  stampAssetId:     { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion', default: null },
+  stampSha256:      { type: String, trim: true, default: '' },
 };
 
 const approvalLevelSchema = new Schema({
@@ -68,6 +89,7 @@ const approvalHistorySchema = new Schema({
   signatureImageUrl: { type: String, trim: true, default: '' },
   signatureType:     { type: String, enum: Object.values(APPROVAL_SIGNATURE_TYPE) },
   signatureVersion:  { type: Number, default: 0 },
+  ...signatureRefFields,
   pdfSnapshotUrl:    { type: String, trim: true, default: '' },
   previousPdfUrl:    { type: String, trim: true, default: '' },
   reason:            { type: String, trim: true, default: '' },
@@ -96,6 +118,7 @@ const documentApprovalSchema = new Schema({
   signatureImageUrl: { type: String, trim: true, default: '' },
   signatureType:     { type: String, enum: Object.values(APPROVAL_SIGNATURE_TYPE) },
   signatureVersion:  { type: Number, default: 0 },
+  ...signatureRefFields,
   signedAt:          { type: Date, default: null },
 
   // Snapshot taken the moment the document became ready — preserved forever.

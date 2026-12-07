@@ -11,8 +11,10 @@
  *
  * States per step:
  *   PENDING       waiting for this step's doer
- *   HOLD          1.2 only: the doer put items on hold — the whole indent waits
- *                 at Step 1.2 (still QUOTE_PENDING, its doer task stays open)
+ *   HOLD          1.2 only: the doer left items unticked (on hold). The TICKED
+ *                 items went on as submitted; the held ones wait here until
+ *                 they are resumed — the indent stays on this queue and its doer
+ *                 task stays open meanwhile, whatever its overall status
  *   DONE          1.2: quotation received (Yes) · 1.3: quotation approved
  *   NOT_REQUIRED  1.2: "Quote Not Required" · 1.3: skipped because of that
  * The states partition every approved indent (1.2) / every indent past Step 1.2
@@ -22,8 +24,25 @@
 export const QUOTATION_FMS_STEPS = ['QUOTE_COMPARATIVE', 'QUOTATION_APPROVAL'];
 export const QUOTATION_STEP_STATES = ['PENDING', 'HOLD', 'DONE', 'NOT_REQUIRED'];
 
-// Doer-task sources (fmsCatalog) — unchanged values, now shared with the lists.
-export const QUOTE_COMPARATIVE_PENDING = { overallStatus: 'QUOTE_PENDING' };
+/**
+ * Items held at Step 1.2 (unticked in Receive Quote, not yet resumed) — ids as
+ * strings. They have not been through Step 1.2: not in Step 1.3, never
+ * PO-eligible (purchaseOrder.service approvedItemIdSet, approvalProgress
+ * quotedItemIds) until the doer ticks and submits them.
+ */
+export const heldQuoteItemIds = (indent) => {
+  const step = indent?.quoteComparativeStep;
+  if (!step?.hold) return new Set();
+  return new Set((step.heldItemIds || []).map((id) => String(id)).filter(Boolean));
+};
+
+// Held items keep the indent at Step 1.2 until resumed — but not once the indent
+// is closed (nothing is bought for it any more).
+const HELD_AT_12 = { 'quoteComparativeStep.hold': true, overallStatus: { $ne: 'CLOSED' } };
+
+// Doer-task sources (fmsCatalog), shared with the lists: waiting for a quotation,
+// or holding items the doer still has to resume.
+export const QUOTE_COMPARATIVE_PENDING = { $or: [{ overallStatus: 'QUOTE_PENDING' }, HELD_AT_12] };
 // A PARTIAL approval (some quoted items still pending / on hold) keeps the indent on this queue
 // even though its approved items already moved on to PO creation.
 export const QUOTATION_APPROVAL_PENDING = {
@@ -46,9 +65,8 @@ const NOT_QUOTE_NOT_REQUIRED = { $nor: QUOTE_NOT_REQUIRED.$or };
 
 const APPROVED = { approvalStatus: 'APPROVED' };
 const PAST_STEP_12 = { overallStatus: { $ne: 'QUOTE_PENDING' } };
-// Step 1.2 on hold (still QUOTE_PENDING) vs waiting normally.
-const ON_HOLD_12 = { 'quoteComparativeStep.hold': true };
-const NOT_ON_HOLD_12 = { 'quoteComparativeStep.hold': { $ne: true } };
+// Step 1.2 holding items (at any overall status) vs not.
+const NOT_ON_HOLD_12 = { $nor: [HELD_AT_12] };
 const NOTHING = { approvalStatus: { $in: [] } }; // matches no document
 
 /**
@@ -58,10 +76,10 @@ const NOTHING = { approvalStatus: { $in: [] } }; // matches no document
 export const quotationStepFilter = (fmsStep, stepState) => {
   if (fmsStep === 'QUOTE_COMPARATIVE') {
     switch (stepState) {
-      case 'PENDING':      return { $and: [APPROVED, QUOTE_COMPARATIVE_PENDING, NOT_ON_HOLD_12] };
-      case 'HOLD':         return { $and: [APPROVED, QUOTE_COMPARATIVE_PENDING, ON_HOLD_12] };
-      case 'NOT_REQUIRED': return { $and: [APPROVED, PAST_STEP_12, QUOTE_NOT_REQUIRED] };
-      case 'DONE':         return { $and: [APPROVED, PAST_STEP_12, NOT_QUOTE_NOT_REQUIRED] };
+      case 'PENDING':      return { $and: [APPROVED, { overallStatus: 'QUOTE_PENDING' }, NOT_ON_HOLD_12] };
+      case 'HOLD':         return { $and: [APPROVED, HELD_AT_12] };
+      case 'NOT_REQUIRED': return { $and: [APPROVED, PAST_STEP_12, NOT_ON_HOLD_12, QUOTE_NOT_REQUIRED] };
+      case 'DONE':         return { $and: [APPROVED, PAST_STEP_12, NOT_ON_HOLD_12, NOT_QUOTE_NOT_REQUIRED] };
       default:             return { $and: [APPROVED] };
     }
   }

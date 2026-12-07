@@ -27,22 +27,28 @@ import {
   Download,
   RefreshCw,
   AlertTriangle,
+  Stamp,
 } from "lucide-react";
+import { useSelector } from "react-redux";
 import { useSnackbar } from "notistack";
 import {
   useApprovePurchaseOrderMutation,
   useGetPurchaseOrderQuery,
-  usePreviewPurchaseOrderPdfMutation,
+  useApprovalPreviewPurchaseOrderPdfMutation,
 } from "../../../store/api/procurementApi";
 import { fmtINR, fmtDate, poDisplayNumber } from "./poMeta";
-import { effectivePoTerms, PO_FORMAT_LABEL } from "./poTerms";
+import { PO_FORMAT_LABEL } from "./poTerms";
+import MdSignatureStampDialog from "../approvals/MdSignatureStampDialog";
+import { isMdUser } from "../approvals/mdApprovalMeta";
+import usePermission from "../../../hooks/usePermission";
 
 /**
  * Review and approve / reject a draft Vendor PO (Step 1.4A).
  * Everything the approver needs on one screen: the PO's vendor, terms, items
  * and totals on the left, its PDF on the right, the decision at the bottom.
- * The PDF is rendered from the saved PO by the preview endpoint — nothing is
- * stored, so a look never changes the PO.
+ * The PDF is the saved PO as approving it will print it — with the default
+ * signature and stamp — so the approver reviews the final document. The server
+ * signs that preview only for someone who may decide the PO; nothing is stored.
  */
 
 const LINE = "#e2e8f0";
@@ -50,60 +56,15 @@ const INK = "#0f172a";
 const SUB = "#64748b";
 const BLUE = "#1d4ed8";
 
-const idOf = (v) => (v && typeof v === "object" ? v._id : v) || undefined;
+// An RTK Query error as one sentence. A request that never reached the server
+// (backend restarting / down) has no message of its own.
+const errorText = (err, fallback) =>
+  err?.data?.message ||
+  (err?.status === "FETCH_ERROR"
+    ? "The server could not be reached — it may be restarting"
+    : err?.message || err?.error || fallback);
 const qty = (n) =>
   Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
-
-// The saved PO in the preview endpoint's shape (only the fields it accepts).
-const pdfBody = (po) => {
-  const jsl = po.poFormatType === "JSL";
-  const line = (it) => ({
-    itemName: it.itemName || "",
-    skuCode: it.skuCode || "",
-    skuId: idOf(it.skuId),
-    indentId: idOf(it.indentId),
-    indentNumber: it.indentNumber || "",
-    indentItemId: idOf(it.indentItemId),
-    indentItemDisplayNumber: it.indentItemDisplayNumber || "",
-    quantity: Number(it.quantity),
-    ...(jsl
-      ? {
-          grade: it.grade || "",
-          width: it.width || "",
-          finish: it.finish || "",
-          unit: it.unit || "Kgs",
-          baseRate: Number(it.baseRate) || 0,
-          upfrontDiscount: Number(it.upfrontDiscount) || 0,
-          bonanzaDiscount: Number(it.bonanzaDiscount) || 0,
-        }
-      : {
-          hsn: it.hsn || "",
-          unit: it.unit || "Pcs",
-          rate: Number(it.rate) || 0,
-          gstRate: Number(it.gstRate) || 0,
-        }),
-  });
-  return {
-    vendorId: idOf(po.vendorId),
-    poFormatType: jsl ? "JSL" : "OTHER",
-    poNumber: poDisplayNumber(po),
-    poDate: po.poDate,
-    expectedDeliveryDate: po.expectedDeliveryDate || null,
-    vendorName: po.vendorName || "",
-    vendorGST: po.vendorGST || "",
-    vendorPAN: po.vendorPAN || "",
-    vendorAddress: po.vendorAddress || "",
-    vendorEmail: po.vendorEmail || "",
-    vendorPhone: po.vendorPhone || "",
-    deliveryTerms: po.deliveryTerms || "",
-    paymentTerms: po.paymentTerms || "",
-    leadTimeDays: po.leadTimeDays ?? null,
-    creditPeriod: Number(po.creditPeriod) || 0,
-    remarks: po.remarks || "",
-    termsAndConditions: effectivePoTerms(po, null),
-    items: (po.items || []).filter((it) => Number(it.quantity) > 0).map(line),
-  };
-};
 
 const Fact = ({ label, value }) => (
   <Box sx={{ minWidth: 0 }}>
@@ -235,32 +196,33 @@ const ItemRow = ({ it, jsl, first }) => {
   );
 };
 
-// The PO PDF, rendered from the saved PO (blob URL, released on close).
+// The saved PO's PDF as approving it prints it — signature + stamp included when
+// this user may decide it (`signed`). Blob URL, released on close.
 const usePoPdf = (po, ready) => {
-  const [previewPdf] = usePreviewPurchaseOrderPdfMutation();
-  const [state, setState] = useState({ url: "", error: "", loading: true });
+  const [previewPdf] = useApprovalPreviewPurchaseOrderPdfMutation();
+  const [state, setState] = useState({ url: "", error: "", loading: true, signed: false });
   const [attempt, setAttempt] = useState(0);
   const key = ready ? `${po?._id}:${po?.updatedAt || ""}:${attempt}` : "";
   useEffect(() => {
     if (!key) return undefined;
     let url = "";
     let live = true;
-    previewPdf(pdfBody(po))
+    previewPdf(po._id)
       .unwrap()
-      .then((blob) => {
+      .then(({ blob, signed } = {}) => {
         if (!(blob instanceof Blob) || blob.type === "application/json")
           throw new Error("The preview did not return a PDF");
         url = URL.createObjectURL(blob);
-        if (live) setState({ url, error: "", loading: false });
+        if (live) setState({ url, error: "", loading: false, signed: Boolean(signed) });
         else URL.revokeObjectURL(url);
       })
       .catch((err) => {
         if (live)
           setState({
             url: "",
-            error:
-              err?.data?.message || err?.message || "Could not make the PDF",
+            error: errorText(err, "Could not make the PDF"),
             loading: false,
+            signed: false,
           });
       });
     return () => {
@@ -271,7 +233,7 @@ const usePoPdf = (po, ready) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   const retry = () => {
-    setState({ url: "", error: "", loading: true });
+    setState({ url: "", error: "", loading: true, signed: false });
     setAttempt((n) => n + 1);
   };
   return { ...state, retry };
@@ -280,10 +242,27 @@ const usePoPdf = (po, ready) => {
 const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
   const { enqueueSnackbar } = useSnackbar();
   const [remarks, setRemarks] = useState("");
-  // The full PO (a list row may carry less).
-  const { data, isLoading } = useGetPurchaseOrderQuery(given._id);
-  const po = data?.data || given;
-  const pdf = usePoPdf(po, !isLoading);
+  // Signature & Stamp: the default images this approval prints. The MD or a
+  // settings.edit holder can change them (the server enforces it); the PDF
+  // preview re-renders when the dialog closes so it shows what will be applied.
+  const isMd = useSelector((s) => isMdUser(s.auth.user));
+  const canEditSettings = usePermission("settings.edit");
+  const canManageSignature = isMd || canEditSettings;
+  const [signatureOpen, setSignatureOpen] = useState(false);
+  // The full PO (a list row may carry less — the MD dashboard passes only its id).
+  // The PDF and the decision wait for it: approving or previewing a stand-in
+  // would show the approver an empty PO.
+  const {
+    data,
+    isError,
+    error: loadError,
+    isFetching,
+    refetch,
+  } = useGetPurchaseOrderQuery(given._id);
+  const full = data?.data || null;
+  const po = full || given;
+  const loadFailed = !full && isError;
+  const pdf = usePoPdf(po, Boolean(full));
   const jsl = po.poFormatType === "JSL";
   const items = po.items || [];
   const indents = (
@@ -381,6 +360,37 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
         </IconButton>
       </DialogTitle>
 
+      {loadFailed ? (
+        <DialogContent
+          data-testid="po-approval-load-error"
+          sx={{ display: "grid", placeItems: "center", p: 3, textAlign: "center" }}
+        >
+          <Box>
+            <AlertTriangle size={30} color="#b45309" />
+            <Typography
+              sx={{ mt: 1, fontSize: "0.92rem", fontWeight: 700, color: INK }}
+            >
+              The purchase order could not be loaded
+            </Typography>
+            <Typography sx={{ fontSize: "0.8rem", color: SUB, maxWidth: 420 }}>
+              {errorText(loadError, "Could not load the purchase order")}.
+              Nothing has been approved or rejected.
+            </Typography>
+            <Button
+              size="small"
+              startIcon={
+                isFetching ? <CircularProgress size={14} /> : <RefreshCw size={14} />
+              }
+              onClick={refetch}
+              disabled={isFetching}
+              sx={{ mt: 1, fontWeight: 700 }}
+              data-testid="po-approval-load-retry"
+            >
+              Try again
+            </Button>
+          </Box>
+        </DialogContent>
+      ) : (
       <DialogContent
         sx={{
           p: 0,
@@ -474,7 +484,7 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
           </Section>
 
           <Section title={`Items (${items.length})`}>
-            {isLoading && !items.length ? (
+            {!full && !items.length ? (
               <CircularProgress size={18} />
             ) : (
               items.map((it, i) => (
@@ -575,6 +585,23 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
               >
                 · preview of {poDisplayNumber(po)}
               </Typography>
+              {pdf.url && (
+                <Typography
+                  component="span"
+                  data-testid="po-approval-pdf-signature"
+                  data-signed={pdf.signed ? "yes" : "no"}
+                  sx={{
+                    ml: 1,
+                    fontSize: "0.72rem",
+                    fontWeight: 700,
+                    color: pdf.signed ? "#047857" : SUB,
+                  }}
+                >
+                  {pdf.signed
+                    ? "· with the signature & stamp applied on approval"
+                    : "· signature & stamp are added when an approver approves it"}
+                </Typography>
+              )}
             </Typography>
             <Tooltip title="Open in a new tab">
               <span>
@@ -683,6 +710,7 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
           placeholder="Optional approval / rejection note"
         />
       </DialogContent>
+      )}
 
       <DialogActions
         sx={{
@@ -693,14 +721,19 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
           flexWrap: { xs: "wrap", sm: "nowrap" },
         }}
       >
-        <TextField
-          size="small"
-          value={remarks}
-          onChange={(e) => setRemarks(e.target.value)}
-          placeholder="Note with your decision (optional) — e.g. why it is rejected"
-          sx={{ flex: 1, minWidth: { xs: "100%", sm: 240 }, mr: 1 }}
-          inputProps={{ maxLength: 1000 }}
-        />
+        {canManageSignature && (
+          <Button
+            variant="outlined"
+            startIcon={<Stamp size={16} />}
+            onClick={() => setSignatureOpen(true)}
+            disabled={deciding}
+            data-testid="po-approval-signature-stamp"
+            sx={{ fontWeight: 700, whiteSpace: "nowrap" }}
+          >
+            Signature &amp; Stamp
+          </Button>
+        )}
+        <Box sx={{ flex: 1 }} />
         <Button
           onClick={() => onClose(false)}
           disabled={deciding}
@@ -713,7 +746,7 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
           variant="outlined"
           startIcon={<XCircle size={16} />}
           onClick={() => decide("REJECTED")}
-          disabled={deciding}
+          disabled={deciding || !full}
           sx={{ fontWeight: 700 }}
         >
           Reject
@@ -722,19 +755,28 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
           color="success"
           variant="contained"
           startIcon={
-            isLoading ? (
+            deciding ? (
               <CircularProgress size={16} color="inherit" />
             ) : (
               <CheckCircle2 size={16} />
             )
           }
           onClick={() => decide("APPROVED")}
-          disabled={isLoading || pendingRates.length > 0}
+          disabled={deciding || !full || pendingRates.length > 0}
           data-testid="po-approve-confirm"
         >
           Approve
         </Button>
       </DialogActions>
+      {canManageSignature && (
+        <MdSignatureStampDialog
+          open={signatureOpen}
+          onClose={() => {
+            setSignatureOpen(false);
+            pdf.retry();
+          }}
+        />
+      )}
     </>
   );
 };

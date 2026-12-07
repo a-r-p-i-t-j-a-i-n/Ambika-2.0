@@ -5,7 +5,8 @@ import {
   CircularProgress, Alert, Autocomplete, useMediaQuery, useTheme, Table, TableHead, TableBody, TableRow, TableCell,
   IconButton, Tooltip,
 } from '@mui/material';
-import { Wallet, Save, Upload, FileCheck2, X, Paperclip, ExternalLink } from 'lucide-react';
+import { Wallet, Save, Upload, FileCheck2, X, Paperclip, ExternalLink, ShieldCheck, PenTool } from 'lucide-react';
+import { useSelector } from 'react-redux';
 import { useSnackbar } from 'notistack';
 import { useCreateAdvancePaymentMutation, useGetAdvanceCandidatesQuery } from '../../../store/api/procurementApi';
 import { useUploadOrderDocumentMutation } from '../../../store/api/dispatchControlApi';
@@ -15,6 +16,8 @@ import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
 import StatusChip from '../components/StatusChip';
 import { useDebouncedSearch } from '../components/useDebouncedSearch';
 import { PFMS } from '../pfmsTheme';
+import MdApprovalDetailDrawer from '../approvals/MdApprovalDetailDrawer';
+import { isMdUser, piApprovalRow } from '../approvals/mdApprovalMeta';
 
 /**
  * Step 1.7 — record an Advance Payment against a PI.
@@ -32,6 +35,12 @@ import { PFMS } from '../pfmsTheme';
  *   - `pi` given  (Awaiting Advance row, PI detail, doer runner) → pays that PI.
  *   - no `pi`     ("+ Record Advance Payment") → pick any approved PO; POs that
  *     cannot be paid yet are listed too, with the reason and the next step.
+ *
+ * While the PI waits for the MD, a panel at the top says so. The MD gets
+ * Review & Approve there — the MD Approval page's own review drawer (why,
+ * documents, approval PDF) → draw / upload signature → approved — and the
+ * form unlocks right after. `reviewFirst` (the MD's "MD Approve" row button)
+ * opens that review straight away.
  */
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
@@ -101,9 +110,11 @@ export const PaymentHistoryTable = ({ rows = [], highlightId }) => (
   </Box>
 );
 
-const AdvancePaymentFormDialog = ({ open, onClose, pi: piProp }) => {
+const AdvancePaymentFormDialog = ({ open, onClose, pi: piProp, reviewFirst = false }) => {
   const { enqueueSnackbar } = useSnackbar();
   const navigate = useNavigate();
+  const isMd = useSelector((s) => isMdUser(s.auth.user));
+  const [reviewOpen, setReviewOpen] = useState(false);
   const fullScreen = useMediaQuery(useTheme().breakpoints.down('md'));
   const choosingPo = !piProp;
   const submitting = useRef(false); // a second click / Enter while one submit is in flight is ignored
@@ -143,7 +154,8 @@ const AdvancePaymentFormDialog = ({ open, onClose, pi: piProp }) => {
   const mdStatus = pi?.mdApprovalStatus || 'NOT_REQUIRED';
   // Awaiting the MD: a real payment cannot be submitted. A PI approved before
   // this rule (NOT_REQUIRED) may be submitted — the server sends it to the MD.
-  const mdBlocked = !isCancelled && mdStatus === 'READY_FOR_MD_APPROVAL';
+  const mdWaiting = mdStatus === 'READY_FOR_MD_APPROVAL';
+  const mdBlocked = !isCancelled && mdWaiting;
   // Not payable at all (no PI yet, PI not approved, fully paid …): the form is shown but locked.
   const notPayable = Boolean(selected) && state && !state.payable;
   const amount = Number(paidAmount) || 0;
@@ -163,6 +175,9 @@ const AdvancePaymentFormDialog = ({ open, onClose, pi: piProp }) => {
   }, [open, pi?._id]);
 
   useEffect(() => { if (open && choosingPo) { setPickedId(null); setPickedSnap(null); } }, [open, choosingPo]);
+
+  // The MD's "MD Approve": open the review as soon as the dialog opens.
+  useEffect(() => { setReviewOpen(Boolean(open && reviewFirst && isMd)); }, [open, reviewFirst, isMd]);
 
   // Full payment auto-fills the exact remaining advance.
   useEffect(() => {
@@ -301,6 +316,23 @@ const AdvancePaymentFormDialog = ({ open, onClose, pi: piProp }) => {
           </Alert>
         )}
 
+        {pi && mdWaiting && !notPayable && (
+          <Alert severity="warning" icon={<ShieldCheck size={20} />} sx={{ mb: 2, alignItems: 'center' }} data-testid="ap-md-waiting"
+            action={isMd ? (
+              <Button color="success" variant="contained" size="small" disableElevation startIcon={<PenTool size={15} />}
+                onClick={() => setReviewOpen(true)} data-testid="ap-md-review" sx={{ whiteSpace: 'nowrap' }}>
+                Review &amp; Approve
+              </Button>
+            ) : null}>
+            <Typography sx={{ fontWeight: 800, fontSize: '0.9rem' }}>Waiting for MD approval</Typography>
+            <Typography variant="body2">
+              {isMd
+                ? 'Review this advance and approve it with your signature (draw or upload). You can record the payment right after.'
+                : 'This advance has been sent to the MD. The payment can be recorded as soon as the MD approves and signs it.'}
+            </Typography>
+          </Alert>
+        )}
+
         {(pi || selected) && (
           <Grid container spacing={2}>
             <Grid item xs={12} md={7}>
@@ -317,8 +349,7 @@ const AdvancePaymentFormDialog = ({ open, onClose, pi: piProp }) => {
                   {selected?.vendor?.phone && <ReadOnly label="Vendor Phone" value={selected.vendor.phone} />}
                   {selected?.vendor?.address && <Box sx={{ gridColumn: '1 / -1' }}><ReadOnly label="Vendor Address" value={selected.vendor.address} /></Box>}
                   <ReadOnly label="PI Number" value={pi?.piNumber || 'No PI yet'} />
-                  {pi && <ReadOnly label="PI Approval" node={<StatusChip status={pi.approvalStatus || 'PENDING'} />} />}
-                  {pi && <ReadOnly label="MD Approval (PI)" node={<StatusChip status={mdStatus === 'NOT_REQUIRED' ? 'PENDING' : mdStatus} label={mdStatus === 'NOT_REQUIRED' ? 'Not raised yet' : undefined} />} />}
+                  {pi && <ReadOnly label="MD Approval" node={<StatusChip status={mdStatus === 'NOT_REQUIRED' ? 'PENDING' : mdStatus} label={mdStatus === 'NOT_REQUIRED' ? 'Not raised yet' : undefined} />} />}
                 </Box>
               </Box>
 
@@ -381,12 +412,10 @@ const AdvancePaymentFormDialog = ({ open, onClose, pi: piProp }) => {
                       )}
                     </Box>
                   </Grid>
-                  {!notPayable && !isCancelled && mdStatus !== 'MD_APPROVED' && (
+                  {!notPayable && !isCancelled && mdStatus === 'NOT_REQUIRED' && (
                     <Grid item xs={12}>
                       <Alert severity="warning" data-testid="ap-md-gate">
-                        {mdStatus === 'READY_FOR_MD_APPROVAL'
-                          ? 'Payment cannot be processed until the MD approves this Proforma Invoice.'
-                          : 'This PI has no MD approval yet. Submitting sends it to the MD — no payment is recorded until the MD approves it.'}
+                        This PI has no MD approval yet. Submitting sends it to the MD — no payment is recorded until the MD approves it.
                       </Alert>
                     </Grid>
                   )}
@@ -436,6 +465,11 @@ const AdvancePaymentFormDialog = ({ open, onClose, pi: piProp }) => {
           Record Payment
         </Button>
       </DialogActions>
+      {pi?._id && (
+        <MdApprovalDetailDrawer nested row={reviewOpen ? piApprovalRow(pi) : null}
+          onClose={() => setReviewOpen(false)}
+          onApproved={() => { setReviewOpen(false); if (choosingPo) cands.refetch(); else forPi.refetch(); }} />
+      )}
     </Dialog>
   );
 };

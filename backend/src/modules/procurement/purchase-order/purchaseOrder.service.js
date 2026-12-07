@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import PDFDocument from 'pdfkit';
 import VendorPurchaseOrder, {
   PO_APPROVAL_STATUS,
   PO_RELEASE_STATUS,
@@ -17,6 +16,9 @@ import {
   quotedVendorsOf, keptVendorsOf, isJslVendorName,
 } from '../indent/itemVendor.js';
 import { previousVendorsForItems } from '../indent/itemVendorHistory.js';
+import { heldQuoteItemIds } from '../indent/quotationSteps.js';
+import { piRequiredChangeBlock } from './poPiRequired.js';
+import { releaseDraftsById, applyReleaseDraft, messageToHtml } from './poReleaseEmailDraft.js';
 import { lineIndentProblems, submitQuantityProblems } from './poLines.js';
 import Party from '../../clients/party.model.js';
 import Vendor from '../../vendors/vendor.model.js';
@@ -31,8 +33,12 @@ import { emailService } from '../../../services/email.service.js';
 import { logger } from '../../../utils/logger.js';
 import { laterStepsOf, assertNothingAfter, deleteReason } from '../laterSteps.js';
 import env from '../../../config/env.js';
-import { loadPdfCompany, loadPoTermsDefaults } from '../../pricing/company-pdf-assets.js';
-import { resolvePoTerms, defaultPoTerms, normalizePoTerms, pdfSafePoTerms, poTermsFormat } from './poTerms.js';
+import { loadPdfCompany, loadPoTermsDefaults, isRenderablePdfImage } from '../../pricing/company-pdf-assets.js';
+import { buildPoPdfBuffer } from './purchaseOrder.pdf.js';
+// The PDF builders, exported here as well for existing importers / tests.
+export { buildOtherPoPdfBuffer, buildJslPoPdfBuffer } from './purchaseOrder.pdf.js';
+import { signatureAssetsService } from '../../approvals/signatureAssets.service.js';
+import { resolvePoTerms, defaultPoTerms, normalizePoTerms, poTermsFormat } from './poTerms.js';
 import { resolvePoDelivery } from './poLeadTime.js';
 import {
   PO_SUBMISSION_STATUS, SUBMITTED_FILTER, NOT_SUBMITTED_FILTER, NOT_SUBMITTED_APPROVE_MESSAGE,
@@ -179,7 +185,7 @@ const buildPoEmailSubject = (po) => `Purchase Order ${po.poNumber} — ${env.COM
 // dispatch-schedule / invoice emails elsewhere in the app.
 const buildPoEmailHtml = (po, message) => {
   const bodyHtml = message
-    ? String(message).trim().replace(/\n/g, '<br/>')
+    ? messageToHtml(message)
     : `<p>Dear ${po.vendorName || 'Vendor'},</p><p>Please find attached Purchase Order <b>${po.poNumber}</b> for your reference and processing.</p>`;
   const docChip = po.poPdfFileName
     ? `<tr><td style="padding:14px 24px 4px;font:600 13px Arial,Helvetica,sans-serif;color:#334155;">Attached documents</td></tr>`
@@ -261,7 +267,10 @@ const approvedItemIdSet = (indent) => {
   const step1Approved = new Set(
     (indent.items || []).filter((it) => isItemApprovalEffective(indent, it)).map((it) => String(it._id)),
   );
-  return new Set([...set].filter((id) => step1Approved.has(id)));
+  // An item held at Step 1.2 (unticked in Receive Quote) has not been through it
+  // yet — never PO-eligible until the doer resumes it.
+  const held = heldQuoteItemIds(indent);
+  return new Set([...set].filter((id) => step1Approved.has(id) && !held.has(id)));
 };
 
 /**
@@ -393,8 +402,10 @@ const rollupIndentStatus = (indent) => {
   if (!approved.size) return; // nothing approved yet — leave status as-is
   const items = (indent.items || []).filter((it) => approved.has(String(it._id)));
   const poed = items.filter((it) => it.procurementStatus === ITEM_PROCUREMENT_STATUS.PO_CREATED).length;
+  // Never PO_READY while items still wait at Step 1.2 (held) or Step 1.3 (partial).
+  const owed = !!indent.quotationApprovalStep?.partial || heldQuoteItemIds(indent).size > 0;
   if (poed === 0) indent.overallStatus = INDENT_OVERALL_STATUS.QUOTATION_APPROVED;
-  else if (poed === items.length && !indent.quotationApprovalStep?.partial) indent.overallStatus = INDENT_OVERALL_STATUS.PO_READY;
+  else if (poed === items.length && !owed) indent.overallStatus = INDENT_OVERALL_STATUS.PO_READY;
   else indent.overallStatus = INDENT_OVERALL_STATUS.PARTIAL_PO_CREATED;
 };
 
@@ -639,442 +650,43 @@ const stampLineDisplayNumbers = (lines = [], indents = []) => {
 };
 
 // ─────────────────────────────────────────────────────────────
-// PDF — professional A4 purchase order
+// PDF — layout in purchaseOrder.pdf.js (AGL design spec)
 // ─────────────────────────────────────────────────────────────
-const PAGE = { w: 595.28, h: 841.89, m: 40 };
-const INR = (n) => `Rs. ${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 
-// ── Authorised signatory block (both formats) ──
-// "For <Company>", the company stamp + authorised signature (uploaded once in
-// Company Settings — see pricing/company-pdf-assets.js), then "Authorized
-// Signatory". The block is the same height with or without the images, so a
-// PO without them keeps a clean space for a wet signature and nothing shifts.
-const SIGN_W = 180;
-const SIGN_IMG_H = 64;
-const signatoryName = (company) => `For ${company.name || env.COMPANY_NAME}`;
-const signatoryHeight = (doc, company) => {
-  doc.font('Helvetica-Bold').fontSize(9);
-  return doc.heightOfString(signatoryName(company), { width: SIGN_W }) + 4 + SIGN_IMG_H + 6 + 10;
-};
-
-const drawPoSignatory = (doc, company, x, y, navy) => {
-  doc.font('Helvetica-Bold').fontSize(9).fill(navy)
-    .text(signatoryName(company), x, y, { width: SIGN_W, align: 'center' });
-  const imgTop = y + doc.heightOfString(signatoryName(company), { width: SIGN_W }) + 4;
-
-  // Stamp left + signature right when both exist; a lone image is centred.
-  const { stampImage, signatureImage } = company;
-  const both = stampImage && signatureImage;
-  const place = (img, label, bx, by, fit) => {
-    if (!img) return;
-    try { doc.image(img, bx, by, { fit, align: 'center', valign: 'center' }); }
-    catch (err) { logger.error(`[po] ${label} could not be drawn on the PDF: ${err.message}`); }
-  };
-  place(stampImage, 'company stamp', both ? x + 8 : x + (SIGN_W - SIGN_IMG_H) / 2, imgTop, [SIGN_IMG_H, SIGN_IMG_H]);
-  place(signatureImage, 'authorised signature', both ? x + 78 : x + 25, imgTop + 4, both ? [98, SIGN_IMG_H - 8] : [130, SIGN_IMG_H - 8]);
-
-  doc.font('Helvetica').fontSize(8).fill(navy)
-    .text('Authorized Signatory', x, imgTop + SIGN_IMG_H + 6, { width: SIGN_W, align: 'center' });
-};
-
 /**
- * Terms (left) + signatory block (right). Moves to a fresh page only when the
- * taller of the two would cross `limitY`, so the block never overlaps the
- * totals above or the page footer below.
- *
- * Terms too long for one page (they are editable per PO) flow paragraph by
- * paragraph onto further pages, each kept above `limitY`; the signatory then
- * sits beside the terms on the last page.
+ * The company details for one PO's PDF, with the signatory images it must
+ * carry: an approved PO prints the signature / stamp versions recorded at its
+ * approval (approval.signatory), so replacing the defaults later never changes
+ * it. A PO approved before versioning existed has no record and prints the
+ * current defaults, as it always did.
  */
-const drawTermsAndSignatory = (doc, { y, W, terms: rawTerms, company, navy, blue, limitY }) => {
-  const terms = pdfSafePoTerms(rawTerms);
-  const width = W - 200;
-  const termsFont = () => doc.font('Helvetica').fontSize(7.5).fill(navy);
-  const heading = (label, at) => doc.font('Helvetica-Bold').fontSize(8).fill(blue).text(label, PAGE.m, at);
-  termsFont();
-  const termsH = 12 + doc.heightOfString(terms, { width });
-  const sigH = 6 + signatoryHeight(doc, company);
-
-  if (Math.max(termsH, sigH) <= limitY - PAGE.m) {
-    if (y + Math.max(termsH, sigH) > limitY) { doc.addPage(); y = PAGE.m; }
-    heading('TERMS & CONDITIONS', y);
-    termsFont().text(terms, PAGE.m, y + 12, { width });
-    drawPoSignatory(doc, company, PAGE.m + W - SIGN_W, y + 6, navy);
-    return;
-  }
-
-  // A paragraph is at most PO_TERMS_MAX characters, which always fits a page.
-  const paragraphs = terms.split('\n').map((p) => p || ' ');
-  const heightOf = (p) => { termsFont(); return doc.heightOfString(p, { width }); };
-  if (y + 12 + heightOf(paragraphs[0]) > limitY) { doc.addPage(); y = PAGE.m; }
-  heading('TERMS & CONDITIONS', y);
-  let pageTop = y;
-  let cursor = y + 12;
-  for (const p of paragraphs) {
-    const h = heightOf(p);
-    if (cursor + h > limitY) {
-      doc.addPage();
-      pageTop = PAGE.m;
-      heading('TERMS & CONDITIONS (continued)', pageTop);
-      cursor = pageTop + 12;
-    }
-    termsFont().text(p, PAGE.m, cursor, { width });
-    cursor += h;
-  }
-  if (pageTop + sigH > limitY) { doc.addPage(); pageTop = PAGE.m; }
-  drawPoSignatory(doc, company, PAGE.m + W - SIGN_W, pageTop + 6, navy);
+export const resolvePoSignatory = async (po, company) => {
+  if (po?.approvalStatus !== PO_APPROVAL_STATUS.APPROVED) return company;
+  const s = po.approval?.signatory;
+  if (!s?.recordedAt) return company;
+  const [sig, stamp] = await Promise.all([
+    s.signatureAssetId ? signatureAssetsService.load(s.signatureAssetId) : null,
+    s.stampAssetId ? signatureAssetsService.load(s.stampAssetId) : null,
+  ]);
+  return {
+    ...company,
+    signatureImage: sig?.data && isRenderablePdfImage(sig.data) ? sig.data : null,
+    stampImage: stamp?.data && isRenderablePdfImage(stamp.data) ? stamp.data : null,
+  };
 };
 
-export const buildOtherPoPdfBuffer = (po, company = {}) => new Promise((resolve, reject) => {
-  try {
-    const doc = new PDFDocument({ size: 'A4', margin: PAGE.m });
-    const chunks = [];
-    doc.on('data', (c) => chunks.push(c));
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-
-    const W = PAGE.w - PAGE.m * 2; // usable width
-    const navy = '#0b2545';
-    const blue = '#1d4ed8';
-    const line = '#dbe4f3';
-
-    // ── Header band ──
-    doc.rect(0, 0, PAGE.w, 86).fill(navy);
-    doc.fill('#ffffff').font('Helvetica-Bold').fontSize(18).text(company.name || env.COMPANY_NAME, PAGE.m, 18);
-    doc.font('Helvetica').fontSize(8.5).fill('#cdd9f0');
-    const headerBits = [company.address || env.COMPANY_ADDRESS, company.gstin ? `GSTIN: ${company.gstin}` : '', company.email || env.COMPANY_EMAIL, company.phone || env.COMPANY_PHONE]
-      .filter(Boolean).join('   •   ');
-    doc.text(headerBits || ' ', PAGE.m, 44, { width: W - 150 });
-    doc.font('Helvetica-Bold').fontSize(15).fill('#ffffff').text('PURCHASE ORDER', PAGE.m, 40, { width: W, align: 'right' });
-
-    let y = 104;
-
-    // ── PO info + vendor blocks ──
-    // Content is drawn first so the bordered boxes can size to the taller column
-    // (long addresses / emails wrap instead of overflowing a fixed-height box).
-    const half = W / 2 - 8;
-    const boxTop = y;
-    const leftX = PAGE.m;
-    const rightBoxX = PAGE.m + half + 16;
-    const leftInnerX = leftX + 10;
-    const rightInnerX = rightBoxX + 10;
-    const innerW = half - 20;
-
-    // LEFT — PO DETAILS
-    let ly = boxTop + 10;
-    doc.font('Helvetica-Bold').fontSize(8).fill(blue).text('PO DETAILS', leftInnerX, ly); ly += 14;
-    doc.font('Helvetica-Bold').fontSize(11).fill(navy).text(po.poNumber || '', leftInnerX, ly, { width: innerW }); ly += 17;
-    doc.font('Helvetica').fontSize(8.5).fill(navy);
-    [
-      `PO Date: ${fmtDate(po.poDate)}`,
-      `Expected Delivery: ${fmtDate(po.expectedDeliveryDate)}`,
-      `Indent No: ${po.indentNumber || '—'}`,
-      `Lead Time: ${po.leadTime || '—'}`,
-      `Credit Period: ${po.creditPeriod ? `${po.creditPeriod} days` : '—'}`,
-    ].forEach((t) => { doc.text(t, leftInnerX, ly, { width: innerW }); ly += 13; });
-    const leftBottom = ly;
-
-    // RIGHT — VENDOR / SUPPLIER (fixed label column, wrapping values)
-    const vLabelW = 52;       // fixed-width label column → colons + values align
-    const vValX = rightInnerX + vLabelW + 8;
-    const vValW = innerW - vLabelW - 8;
-    let ry = boxTop + 10;
-    doc.font('Helvetica-Bold').fontSize(8).fill(blue).text('VENDOR / SUPPLIER', rightInnerX, ry); ry += 14;
-    doc.font('Helvetica-Bold').fontSize(10.5).fill(navy);
-    const vNameH = doc.heightOfString(po.vendorName || '—', { width: innerW });
-    doc.text(po.vendorName || '—', rightInnerX, ry, { width: innerW }); ry += vNameH + 6;
-
-    // One label:value row; value wraps within its column, row height auto-adjusts.
-    const vRow = (label, value) => {
-      doc.font('Helvetica').fontSize(8.5);
-      doc.fill('#475a8a').text(label, rightInnerX, ry, { width: vLabelW, lineBreak: false });
-      doc.fill('#475a8a').text(':', rightInnerX + vLabelW, ry);
-      const vh = doc.fill(navy).heightOfString(value || '—', { width: vValW });
-      doc.text(value || '—', vValX, ry, { width: vValW });
-      ry += Math.max(11, vh) + 2;
-    };
-    vRow('GST No.', po.vendorGST || '—');
-    vRow('PAN No.', po.vendorPAN || '—');
-    ry += 4;
-    vRow('Address', po.vendorAddress || '—');
-    ry += 4;
-    vRow('Phone No.', po.vendorPhone || '—');
-    vRow('Email', po.vendorEmail || '—');
-    const rightBottom = ry;
-
-    // Borders sized to the taller of the two columns.
-    const boxH = Math.max(leftBottom, rightBottom) - boxTop + 10;
-    doc.roundedRect(leftX, boxTop, half, boxH, 6).stroke(line);
-    doc.roundedRect(rightBoxX, boxTop, half, boxH, 6).stroke(line);
-
-    y = boxTop + boxH + 14;
-
-    // ── Terms strip ──
-    doc.roundedRect(PAGE.m, y, W, 30, 6).fill('#f5f8ff');
-    doc.font('Helvetica').fontSize(8.5).fill(navy)
-      .text(`Delivery Terms: ${po.deliveryTerms || '—'}`, PAGE.m + 10, y + 6, { width: W / 2 - 20 })
-      .text(`Payment Terms: ${po.paymentTerms || '—'}`, PAGE.m + W / 2, y + 6, { width: W / 2 - 10 });
-    y += 44;
-
-    // ── Items table ──
-    const cols = [
-      { key: 'sr',      label: 'SR',                w: 24,  align: 'center' },
-      { key: 'name',    label: 'DESCRIPTION OF GOODS', w: 150, align: 'left' },
-      { key: 'qty',     label: 'QTY',               w: 44,  align: 'right' },
-      { key: 'unit',    label: 'UNIT',              w: 34,  align: 'center' },
-      { key: 'rate',    label: 'RATE',              w: 52,  align: 'right' },
-      { key: 'taxable', label: 'TAXABLE',           w: 62,  align: 'right' },
-      { key: 'gst',     label: 'GST %',             w: 34,  align: 'center' },
-      { key: 'tax',     label: 'TAX AMT',           w: 52,  align: 'right' },
-      { key: 'total',   label: 'AMOUNT',            w: 63,  align: 'right' },
-    ];
-    const drawHeaderRow = () => {
-      doc.rect(PAGE.m, y, W, 20).fill(navy);
-      let x = PAGE.m;
-      doc.font('Helvetica-Bold').fontSize(7).fill('#ffffff');
-      cols.forEach((c) => { doc.text(c.label, x + 3, y + 6.5, { width: c.w - 6, align: c.align }); x += c.w; });
-      y += 20;
-    };
-    drawHeaderRow();
-
-    const nameCol = cols.find((c) => c.key === 'name');
-    const PADY = 5; // top/bottom cell padding
-    (po.items || []).forEach((it, i) => {
-      // Measure the description cell: item name (primary) + optional SKU line
-      // (secondary). Row height auto-adjusts so long names wrap cleanly.
-      const nameStr = it.itemName || '';
-      // Secondary line: item-level indent reference (Ind-50.1/26-27) + SKU.
-      const refStr = it.indentItemDisplayNumber ? `Ref: ${it.indentItemDisplayNumber}` : '';
-      const skuStr = it.skuCode ? `SKU: ${it.skuCode}` : '';
-      const subStr = [refStr, skuStr].filter(Boolean).join('   ·   ');
-      doc.font('Helvetica').fontSize(8);
-      const nameH = doc.heightOfString(nameStr, { width: nameCol.w - 6 });
-      const skuH = subStr ? 10 : 0;
-      const rowH = Math.max(18, nameH + skuH + PADY * 2 - 2);
-
-      if (y + rowH > PAGE.h - 150) { doc.addPage(); y = PAGE.m; drawHeaderRow(); }
-
-      if (i % 2 === 1) doc.rect(PAGE.m, y, W, rowH).fill('#f8fafc');
-
-      const cells = {
-        sr: String(i + 1),
-        qty: String(it.quantity), unit: it.unit || 'Pcs',
-        rate: Number(it.rate || 0).toFixed(2), taxable: Number(it.taxableAmount || 0).toFixed(2),
-        gst: `${it.gstRate || 0}%`, tax: Number(it.taxAmount || 0).toFixed(2),
-        total: Number(it.totalAmount || 0).toFixed(2),
-      };
-      let x = PAGE.m;
-      cols.forEach((c) => {
-        if (c.key === 'name') {
-          doc.font('Helvetica').fontSize(8).fill(navy).text(nameStr, x + 3, y + PADY, { width: c.w - 6 });
-          if (subStr) {
-            doc.font('Helvetica').fontSize(7).fill('#64748b')
-              .text(subStr, x + 9, y + PADY + nameH + 1, { width: c.w - 12 });
-          }
-        } else {
-          doc.font('Helvetica').fontSize(8).fill(navy)
-            .text(cells[c.key], x + 3, y + PADY, { width: c.w - 6, align: c.align, ellipsis: true });
-        }
-        x += c.w;
-      });
-      doc.moveTo(PAGE.m, y + rowH).lineTo(PAGE.m + W, y + rowH).strokeColor(line).lineWidth(0.5).stroke();
-      y += rowH;
-    });
-
-    // ── Totals block ──
-    y += 10;
-    const totX = PAGE.m + W - 220;
-    const totRow = (label, value, bold = false) => {
-      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10 : 8.5).fill(navy);
-      doc.text(label, totX, y, { width: 120, align: 'right' });
-      doc.text(value, totX + 124, y, { width: 96, align: 'right' });
-      y += bold ? 18 : 14;
-    };
-    totRow('Total Taxable Value:', INR(po.totalTaxableValue));
-    totRow('Total GST:', INR(po.totalGSTAmount));
-    doc.moveTo(totX, y).lineTo(PAGE.m + W, y).strokeColor(navy).lineWidth(1).stroke(); y += 5;
-    totRow('GRAND TOTAL:', INR(po.grandTotal), true);
-
-    // ── Terms & signature footer ──
-    drawTermsAndSignatory(doc, {
-      y: y + 12, W, company, navy, blue,
-      terms: resolvePoTerms(po, company.poTerms),
-      limitY: PAGE.h - PAGE.m - 2,
-    });
-
-    doc.end();
-  } catch (err) { reject(err); }
-});
-
-// ─────────────────────────────────────────────────────────────
-// PDF — JSL format (grade/width/finish + discount pricing)
-// ─────────────────────────────────────────────────────────────
-export const buildJslPoPdfBuffer = (po, company = {}) => new Promise((resolve, reject) => {
-  try {
-    const doc = new PDFDocument({ size: 'A4', margin: PAGE.m });
-    const chunks = [];
-    doc.on('data', (c) => chunks.push(c));
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-
-    const W = PAGE.w - PAGE.m * 2;
-    const navy = '#0b2545';
-    const blue = '#1d4ed8';
-    const line = '#dbe4f3';
-
-    // ── Header band ──
-    doc.rect(0, 0, PAGE.w, 86).fill(navy);
-    doc.fill('#ffffff').font('Helvetica-Bold').fontSize(18).text(company.name || env.COMPANY_NAME, PAGE.m, 18);
-    doc.font('Helvetica').fontSize(8.5).fill('#cdd9f0');
-    const headerBits = [company.address || env.COMPANY_ADDRESS, company.gstin ? `GSTIN: ${company.gstin}` : '', company.email || env.COMPANY_EMAIL, company.phone || env.COMPANY_PHONE]
-      .filter(Boolean).join('   •   ');
-    doc.text(headerBits || ' ', PAGE.m, 44, { width: W - 150 });
-    doc.font('Helvetica-Bold').fontSize(15).fill('#ffffff').text('PURCHASE ORDER', PAGE.m, 40, { width: W, align: 'right' });
-
-    let y = 104;
-
-    // ── PO info + supplier blocks ──
-    const half = W / 2 - 8;
-    const boxTop = y;
-    const leftX = PAGE.m;
-    const rightBoxX = PAGE.m + half + 16;
-    const leftInnerX = leftX + 10;
-    const rightInnerX = rightBoxX + 10;
-    const innerW = half - 20;
-
-    let ly = boxTop + 10;
-    doc.font('Helvetica-Bold').fontSize(8).fill(blue).text('PO DETAILS', leftInnerX, ly); ly += 14;
-    doc.font('Helvetica-Bold').fontSize(11).fill(navy).text(po.poNumber || '', leftInnerX, ly, { width: innerW }); ly += 17;
-    doc.font('Helvetica').fontSize(8.5).fill(navy);
-    [
-      `PO Date: ${fmtDate(po.poDate)}`,
-      `Expected Delivery: ${fmtDate(po.expectedDeliveryDate)}`,
-      `Indent No: ${po.indentNumber || '—'}`,
-      `GSTIN: ${po.vendorGST || '—'}`,
-      `Delivery Terms: ${po.deliveryTerms || '—'}`,
-      `Payment Terms: ${po.paymentTerms || '—'}`,
-    ].forEach((t) => { doc.text(t, leftInnerX, ly, { width: innerW }); ly += 13; });
-    const leftBottom = ly;
-
-    const vLabelW = 52;
-    const vValX = rightInnerX + vLabelW + 8;
-    const vValW = innerW - vLabelW - 8;
-    let ry = boxTop + 10;
-    doc.font('Helvetica-Bold').fontSize(8).fill(blue).text('SUPPLIER', rightInnerX, ry); ry += 14;
-    doc.font('Helvetica-Bold').fontSize(10.5).fill(navy);
-    const vNameH = doc.heightOfString(po.vendorName || '—', { width: innerW });
-    doc.text(po.vendorName || '—', rightInnerX, ry, { width: innerW }); ry += vNameH + 6;
-    const vRow = (label, value) => {
-      doc.font('Helvetica').fontSize(8.5);
-      doc.fill('#475a8a').text(label, rightInnerX, ry, { width: vLabelW, lineBreak: false });
-      doc.fill('#475a8a').text(':', rightInnerX + vLabelW, ry);
-      const vh = doc.fill(navy).heightOfString(value || '—', { width: vValW });
-      doc.text(value || '—', vValX, ry, { width: vValW });
-      ry += Math.max(11, vh) + 2;
-    };
-    vRow('GST No.', po.vendorGST || '—');
-    vRow('PAN No.', po.vendorPAN || '—');
-    ry += 4;
-    vRow('Address', po.vendorAddress || '—');
-    vRow('Phone No.', po.vendorPhone || '—');
-    vRow('Email', po.vendorEmail || '—');
-    const rightBottom = ry;
-
-    const boxH = Math.max(leftBottom, rightBottom) - boxTop + 10;
-    doc.roundedRect(leftX, boxTop, half, boxH, 6).stroke(line);
-    doc.roundedRect(rightBoxX, boxTop, half, boxH, 6).stroke(line);
-    y = boxTop + boxH + 16;
-
-    // ── Items table (JSL columns) ──
-    const cols = [
-      { key: 'sr',       label: 'SR',       w: 22, align: 'center' },
-      { key: 'grade',    label: 'GRADE',    w: 58, align: 'left' },
-      { key: 'width',    label: 'WIDTH',    w: 42, align: 'center' },
-      { key: 'finish',   label: 'FINISH',   w: 50, align: 'left' },
-      { key: 'qty',      label: 'QTY',      w: 44, align: 'right' },
-      { key: 'unit',     label: 'UNITS',    w: 32, align: 'center' },
-      { key: 'base',     label: 'BASE RATE', w: 50, align: 'right' },
-      { key: 'upfront',  label: 'UPFRONT DISC.', w: 52, align: 'right' },
-      { key: 'bonanza',  label: 'BONANZA DISC.', w: 52, align: 'right' },
-      { key: 'final',    label: 'FINAL PRICE', w: 50, align: 'right' },
-      { key: 'value',    label: 'VALUE',    w: 62, align: 'right' },
-    ];
-    const HHT = 26; // header height (two-line labels)
-    const drawHeaderRow = () => {
-      doc.rect(PAGE.m, y, W, HHT).fill(navy);
-      let x = PAGE.m;
-      doc.font('Helvetica-Bold').fontSize(6.5).fill('#ffffff');
-      cols.forEach((c) => { doc.text(c.label, x + 2, y + 6, { width: c.w - 4, align: c.align }); x += c.w; });
-      y += HHT;
-    };
-    drawHeaderRow();
-
-    const PADY = 5;
-    (po.items || []).forEach((it, i) => {
-      const gradeStr = it.grade || it.itemName || '';
-      doc.font('Helvetica').fontSize(8);
-      const gradeH = doc.heightOfString(gradeStr, { width: cols[1].w - 4 });
-      const rowH = Math.max(18, gradeH + PADY * 2 - 2);
-      if (y + rowH > PAGE.h - 150) { doc.addPage(); y = PAGE.m; drawHeaderRow(); }
-      if (i % 2 === 1) doc.rect(PAGE.m, y, W, rowH).fill('#f8fafc');
-
-      const cells = {
-        sr: String(i + 1),
-        grade: gradeStr,
-        width: it.width || '—',
-        finish: it.finish || '—',
-        qty: String(it.quantity ?? 0),
-        unit: it.unit || 'Kgs',
-        base: Number(it.baseRate || 0).toFixed(2),
-        upfront: Number(it.upfrontDiscount || 0).toFixed(2),
-        bonanza: Number(it.bonanzaDiscount || 0).toFixed(2),
-        final: Number(it.finalPrice || 0).toFixed(2),
-        value: Number(it.value || 0).toFixed(2),
-      };
-      let x = PAGE.m;
-      cols.forEach((c) => {
-        doc.font('Helvetica').fontSize(8).fill(navy).text(cells[c.key], x + 2, y + PADY, { width: c.w - 4, align: c.align, ellipsis: true });
-        x += c.w;
-      });
-      doc.moveTo(PAGE.m, y + rowH).lineTo(PAGE.m + W, y + rowH).strokeColor(line).lineWidth(0.5).stroke();
-      y += rowH;
-    });
-
-    // ── Totals ──
-    y += 10;
-    const totX = PAGE.m + W - 220;
-    const totRow = (label, value, bold = false) => {
-      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10 : 8.5).fill(navy);
-      doc.text(label, totX, y, { width: 120, align: 'right' });
-      doc.text(value, totX + 124, y, { width: 96, align: 'right' });
-      y += bold ? 18 : 14;
-    };
-    totRow('Total Taxable Value:', INR(po.totalTaxableValue));
-    totRow('GST @ 18%:', INR(po.totalGSTAmount));
-    doc.moveTo(totX, y).lineTo(PAGE.m + W, y).strokeColor(navy).lineWidth(1).stroke(); y += 5;
-    totRow('Total Amount:', INR(po.grandTotal), true);
-
-    // ── Terms & signature footer (kept clear of the jurisdiction note below) ──
-    drawTermsAndSignatory(doc, {
-      y: y + 12, W, company, navy, blue,
-      terms: resolvePoTerms(po, company.poTerms),
-      limitY: PAGE.h - 66,
-    });
-
-    // ── Jurisdiction / computer-generated note ──
-    // Drawn inside the bottom margin, so zero it for these two trailing lines —
-    // otherwise PDFKit's margin-based page-break check pushed the last line onto
-    // a spurious, otherwise-empty extra page (same fix as the voucher footer).
-    doc.page.margins.bottom = 0;
-    doc.font('Helvetica-Bold').fontSize(8).fill(navy)
-      .text('SUBJECT TO MUMBAI JURISDICTION', PAGE.m, PAGE.h - 60, { width: W, align: 'center' });
-    // The PO now carries the authorised signature + stamp, so it no longer says
-    // "no signature required".
-    doc.font('Helvetica').fontSize(7.5).fill('#475a8a')
-      .text('This is a computer generated Purchase Order.', PAGE.m, PAGE.h - 48, { width: W, align: 'center' });
-
-    doc.end();
-  } catch (err) { reject(err); }
-});
+/** What an approval records about the signatory images it applies (see resolvePoSignatory). */
+const poSignatorySnapshot = async () => {
+  const c = await loadPdfCompany();
+  return {
+    recordedAt: new Date(),
+    signatureAssetId: c.signatureImage ? c.signatureVersionId || null : null,
+    signatureSha256: c.signatureImage ? c.signatureSha256 || '' : '',
+    stampAssetId: c.stampImage ? c.stampVersionId || null : null,
+    stampSha256: c.stampImage ? c.stampSha256 || '' : '',
+  };
+};
 
 // The Terms & Conditions a PO stores: the buyer's text, or — left blank — the
 // format's current default, copied so a later default change never moves it.
@@ -1086,11 +698,6 @@ const termsToStore = async (text, fmt) => normalizePoTerms(text) || defaultPoTer
 const pinLegacyTerms = async (po) => {
   if (po.termsAndConditions == null) po.termsAndConditions = resolvePoTerms(po, await loadPoTermsDefaults());
 };
-
-// Dispatch to the right layout based on the PO's format.
-const buildPoPdfBuffer = (po, company = {}) => (
-  po?.poFormatType === 'JSL' ? buildJslPoPdfBuffer(po, company) : buildOtherPoPdfBuffer(po, company)
-);
 
 // ─────────────────────────────────────────────────────────────
 // Service
@@ -1624,6 +1231,10 @@ export const purchaseOrderService = {
           total:           { $sum: 1 },
           approved:        { $sum: { $cond: [{ $eq: ['$approvalStatus', PO_APPROVAL_STATUS.APPROVED] }, 1, 0] } },
           released:        { $sum: { $cond: [{ $eq: ['$releaseStatus', PO_RELEASE_STATUS.RELEASED] }, 1, 0] } },
+          // Approved, not yet released to the supplier (Step 1.4 Release PO).
+          pendingRelease:  { $sum: { $cond: [{ $and: [
+            { $eq: ['$approvalStatus', PO_APPROVAL_STATUS.APPROVED] }, { $eq: ['$poStatus', PO_STATUS.APPROVED] },
+          ] }, 1, 0] } },
           partialReceived: { $sum: { $cond: [{ $eq: ['$poStatus', PO_STATUS.PARTIAL_RECEIVED] }, 1, 0] } },
           fullyReceived:   { $sum: { $cond: [{ $eq: ['$poStatus', PO_STATUS.FULLY_RECEIVED] }, 1, 0] } },
           // Drafts (not cancelled): kept back by the buyer vs waiting in PO Approval.
@@ -1639,7 +1250,7 @@ export const purchaseOrderService = {
         },
       },
     ]);
-    return rows[0] || { total: 0, approved: 0, released: 0, partialReceived: 0, fullyReceived: 0, notSubmitted: 0, awaitingApproval: 0, totalValue: 0 };
+    return rows[0] || { total: 0, approved: 0, released: 0, pendingRelease: 0, partialReceived: 0, fullyReceived: 0, notSubmitted: 0, awaitingApproval: 0, totalValue: 0 };
   },
 
   async update(id, data, user) {
@@ -1886,8 +1497,13 @@ export const purchaseOrderService = {
   // out, it is computed from the user record. Either way the service itself
   // enforces who may decide — procurement.approve, or being a doer of the PO
   // Approval step in Doer Assignment — and maker-checker (poApproval.js).
-  async approve(id, data, user, { permissions } = {}) {
+  async approve(id, data, user, { permissions, autoRelease = false } = {}) {
     const approved = data.decision !== 'REJECTED';
+    // autoRelease: "Send for PO Release" — the PO is approved as it is sent (there is
+    // no separate PO approval step any more), so the approver / maker-checker checks
+    // do not apply. A NEW-vendor PO still waits for the MD / purchase approver, and a
+    // line with a pending rate change still blocks it (assertPoRatesApproved).
+    if (autoRelease && !approved) throw new AppError('Only an approval can be automatic', 400);
     const perms = permissions || await computeEffectivePermissions(user);
     // Who may decide depends on the PO:
     //   - a PO for a NEW vendor (approvers/newVendorRule.js): only the MD or the
@@ -1904,7 +1520,8 @@ export const purchaseOrderService = {
     const isApprovalDoer = newVendor
       ? false
       : await isStepDoer({ ...PO_APPROVAL_STEP, entityId: id, userId: user?._id });
-    if (newVendor ? !designated : !canApprovePos(perms, { isApprovalDoer })) {
+    if (autoRelease && newVendor) return current; // waits for the MD / purchase approver
+    if (!autoRelease && (newVendor ? !designated : !canApprovePos(perms, { isApprovalDoer }))) {
       throw new AppError(newVendor ? NEW_VENDOR_APPROVE_FORBIDDEN : PO_APPROVE_FORBIDDEN, 403);
     }
     const approval = {
@@ -1912,6 +1529,9 @@ export const purchaseOrderService = {
       decidedById: user?._id,
       decidedAt: new Date(),
       remarks: data.remarks || '',
+      // The signature / stamp versions this approval applies to the PO's PDF —
+      // kept so a later change of the defaults never alters an approved PO.
+      ...(approved ? { signatory: await poSignatorySnapshot() } : {}),
     };
 
     // Atomically flip DRAFT → APPROVED/REJECTED, filtered on approvalStatus still
@@ -1940,10 +1560,10 @@ export const purchaseOrderService = {
     }
     const makerFilter = {};
     if (current?.approvalStatus === PO_APPROVAL_STATUS.DRAFT) {
-      const block = poApprovalBlock(user, current, perms, { newVendor, designated, isApprovalDoer });
+      const block = autoRelease ? null : poApprovalBlock(user, current, perms, { newVendor, designated, isApprovalDoer });
       if (block) throw new AppError(block.message, block.status);
       // isApprovalDoer is already false for a new-vendor PO (full maker-checker there).
-      if (makerCheckApplies(user, { isApprovalDoer })) {
+      if (!autoRelease && makerCheckApplies(user, { isApprovalDoer })) {
         makerFilter.createdBy = { $ne: user._id };
         makerFilter.submittedById = { $ne: user._id };
       }
@@ -1975,7 +1595,7 @@ export const purchaseOrderService = {
       if (now.approvalStatus === PO_APPROVAL_STATUS.DRAFT && !isPoSubmitted(now)) {
         throw new AppError(NOT_SUBMITTED_APPROVE_MESSAGE, 400);
       }
-      const lateBlock = now.approvalStatus === PO_APPROVAL_STATUS.DRAFT ? poApprovalBlock(user, now, perms, { newVendor, designated, isApprovalDoer }) : null;
+      const lateBlock = now.approvalStatus === PO_APPROVAL_STATUS.DRAFT && !autoRelease ? poApprovalBlock(user, now, perms, { newVendor, designated, isApprovalDoer }) : null;
       if (lateBlock) throw new AppError(lateBlock.message, lateBlock.status);
       if (now.approvalStatus === PO_APPROVAL_STATUS.DRAFT) {
         throw new AppError('This PO was changed while it was being approved — refresh and approve again', 409);
@@ -1995,7 +1615,9 @@ export const purchaseOrderService = {
     }
     claimed.activityTimeline.push({
       action: approved ? 'APPROVE' : 'REJECT',
-      description: approved ? `PO approved — assigned ${claimed.poNumber}` : 'PO rejected',
+      description: approved
+        ? (autoRelease ? `PO sent for release — approved automatically, assigned ${claimed.poNumber}` : `PO approved — assigned ${claimed.poNumber}`)
+        : 'PO rejected',
       actorId: user?._id,
     });
     const saved = await claimed.save();
@@ -2036,7 +1658,7 @@ export const purchaseOrderService = {
       return { poPdfUrl: po.poPdfUrl, poPdfFileName: po.poPdfFileName || fileName };
     }
 
-    const buffer = await buildPoPdfBuffer(po, await loadPdfCompany());
+    const buffer = await buildPoPdfBuffer(po, await resolvePoSignatory(po, await loadPdfCompany()));
 
     let poPdfUrl;
     if (s3Enabled) {
@@ -2052,6 +1674,50 @@ export const purchaseOrderService = {
     }
     await VendorPurchaseOrder.updateOne({ _id: id }, { $set: { poPdfUrl, poPdfFileName: fileName } });
     return { poPdfUrl, poPdfFileName: fileName };
+  },
+
+  /**
+   * The PDF an approver reviews before deciding (Step 1.4A): the SAVED PO
+   * rendered exactly as approving it would print it — the current default
+   * signature + stamp (what approve() records in approval.signatory) with the
+   * reviewer as the approver, the signature box marked "Approval preview".
+   * Nothing is stored.
+   *
+   * Only someone who may decide this PO right now (the same rules as approve():
+   * new-vendor approvers, procurement.approve / PO Approval doers, maker-checker)
+   * gets the signed render. Anyone else, or a PO that is not awaiting approval,
+   * gets the ordinary PDF — so this never hands out a signed copy of a PO to
+   * someone who could not approve it. Returns { buffer, signed }.
+   */
+  async approvalPreviewPdf(id, user, { permissions } = {}) {
+    const po = await VendorPurchaseOrder.findOne({ _id: id, isDeleted: { $ne: true } }).lean();
+    if (!po) throw new AppError('Purchase Order not found', 404);
+    const company = await loadPdfCompany();
+    // The PO number is minted on approval; until then the draft number stands in.
+    const draft = { ...po, poNumber: po.poNumber || po.draftNumber || 'DRAFT' };
+    const awaiting = po.approvalStatus === PO_APPROVAL_STATUS.DRAFT && isPoSubmitted(po);
+    if (!awaiting) {
+      return {
+        buffer: await buildPoPdfBuffer(draft, await resolvePoSignatory(po, company)),
+        signed: po.approvalStatus === PO_APPROVAL_STATUS.APPROVED,
+      };
+    }
+    const perms = permissions || await computeEffectivePermissions(user);
+    const newVendor = await poNeedsNewVendorApproval(po);
+    const designated = isDesignatedApprover(user);
+    const isApprovalDoer = newVendor
+      ? false
+      : await isStepDoer({ ...PO_APPROVAL_STEP, entityId: po._id, userId: user?._id });
+    if (poApprovalBlock(user, po, perms, { newVendor, designated, isApprovalDoer })) {
+      return { buffer: await buildPoPdfBuffer(draft, company), signed: false };
+    }
+    const preview = {
+      ...draft,
+      approvalStatus: PO_APPROVAL_STATUS.APPROVED,
+      approval: { decidedBy: user?.name || '', decidedAt: new Date() },
+      approvalPreview: true,
+    };
+    return { buffer: await buildPoPdfBuffer(preview, company), signed: true };
   },
 
   async release(id, data, user) {
@@ -2126,6 +1792,8 @@ export const purchaseOrderService = {
   async bulkRelease(data, user) {
     const poIds = [...new Set((data.poIds || []).map(String))];
     const result = { total: poIds.length, released: 0, failedCount: 0, success: [], failed: [] };
+    // Each PO's email as set in its row's Preview (To / CC / BCC / subject / message).
+    const drafts = releaseDraftsById(data.emails);
 
     for (const poId of poIds) {
       let poNumberForError = '';
@@ -2174,14 +1842,15 @@ export const purchaseOrderService = {
         // 3) Email the vendor (non-fatal — release already stands either way).
         let emailedTo = '';
         try {
-          const { to, cc, bcc } = await resolvePoEmailRecipients(po, { extraCc: data.ccEmails, extraBcc: data.bccEmails });
+          const resolved = await resolvePoEmailRecipients(po, { extraCc: data.ccEmails, extraBcc: data.bccEmails });
+          const { to, cc, bcc, subject, message } = applyReleaseDraft(resolved, drafts.get(poId));
           if (!to.length) throw new Error('Missing vendor email');
           await emailService.sendEmail({
             to: to.join(', '),
             cc: cc.length ? cc.join(', ') : undefined,
             bcc: bcc.length ? bcc.join(', ') : undefined,
-            subject: buildPoEmailSubject(po),
-            html: buildPoEmailHtml(po, data.emailMessage),
+            subject: subject || buildPoEmailSubject(po),
+            html: buildPoEmailHtml(po, message || data.emailMessage),
             attachments: await emailService.resolveStoredAttachments([{ filename: po.poPdfFileName || `${po.poNumber}.pdf`, url: po.poPdfUrl }]),
           });
           emailedTo = to.join(', ');
@@ -2249,6 +1918,25 @@ export const purchaseOrderService = {
    * Records reason/remarks/who/when forever and advances the PI gate so a GRN
    * can proceed without a proforma invoice or advance payment.
    */
+  // Step 1.4 — "PI Required?" (poPiRequired.js decides when it may change).
+  async setPiRequired(id, data, user) {
+    const po = await findOrThrow(id);
+    const next = data.piRequired === true;
+    const block = piRequiredChangeBlock(po, next);
+    if (block) throw new AppError(block, 400);
+    if (Boolean(po.piRequired) === next) return po;
+    po.piRequired = next;
+    po.updatedBy = user?._id;
+    po.activityTimeline.push({
+      action: 'PI_REQUIRED',
+      description: next
+        ? 'PI Required: Yes — after release: PI (1.06) → Advance Payment (1.07) → Follow-up (1.05)'
+        : 'PI Required: No — after release: Follow-up (1.05) → GRN',
+      actorId: user?._id,
+    });
+    return po.save();
+  },
+
   async markPiNotRequired(id, data, user) {
     const po = await findOrThrow(id);
 

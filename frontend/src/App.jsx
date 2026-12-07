@@ -143,6 +143,7 @@ const FinalPaymentDetail   = lazyWithRetry(() => import('./features/procurement/
 const PurchaseMasterData   = lazyWithRetry(() => import('./features/procurement/PurchaseMasterData'));
 const PurchaseFmsHub       = lazyWithRetry(() => import('./features/procurement/PurchaseFmsHub'));
 const RateChangeApprovals  = lazyWithRetry(() => import('./features/procurement/rate-changes/RateChangeApprovals'));
+const PurchaseSavedDrafts  = lazyWithRetry(() => import('./features/procurement/saved-drafts/SavedDraftsPage'));
 const FmsDoerAssignment    = lazyWithRetry(() => import('./features/fms-doers/DoerAssignmentPage'));
 const FmsTasksPage         = lazyWithRetry(() => import('./features/fms-doers/FmsTasksPage'));
 const VendorMaster         = lazyWithRetry(() => import('./features/procurement/vendors/VendorMaster'));
@@ -397,6 +398,8 @@ function App() {
               {/* Purchase Approval — its own page (no hub header / step rail / Quick Actions);
                   the static path outranks the hub's /:step route. */}
               <Route path="/purchase-fms/rate-change-approvals" element={<RateChangeApprovals />} />
+              {/* Every saved draft across Purchase (indent, quotation on hold, PO, GRN, QC, voucher). */}
+              <Route path="/purchase-fms/saved-drafts" element={<PurchaseSavedDrafts />} />
               <Route path="/purchase-fms/:step" element={<PurchaseFmsHub />} />
               {/* FMS step-wise doers — config (fms.manageDoers) + doer task lists */}
               <Route path="/fms/doer-assignment" element={<RequirePermission slug="fms.manageDoers" fallback="inline"><FmsDoerAssignment /></RequirePermission>} />

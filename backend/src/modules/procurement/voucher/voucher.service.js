@@ -9,6 +9,9 @@ import {
 } from './directPurchase.js';
 import { findBillNumberUse, billNumberUseMessage } from './billNumber.js';
 import VendorInvoice, { INVOICE_STATUS } from '../vendor-invoice/vendorInvoice.model.js';
+import VendorPurchaseOrder from '../purchase-order/purchaseOrder.model.js';
+import GoodsReceiptNote from '../grn/grn.model.js';
+import VendorFinalPayment from '../final-payment/finalPayment.model.js';
 import Party from '../../clients/party.model.js';
 import { ApiFeatures } from '../../../utils/apiFeatures.js';
 import { AppError } from '../../../utils/apiResponse.js';
@@ -102,7 +105,7 @@ registerApprovalDocument('VOUCHER', {
   uploadFolder: 'vouchers',
   buildPdfBuffer: async (v, opts) => {
     const company = await resolveCompanyForApproval();
-    const doc = await withGrnRefs(typeof v?.toObject === 'function' ? v.toObject() : { ...v });
+    const doc = await withVoucherPdfRefs(typeof v?.toObject === 'function' ? v.toObject() : { ...v });
     return buildVoucherPdfBuffer(doc, company, opts?.signature || null);
   },
   // The one mandatory MD gate: no Final Payment until the voucher is MD Approved
@@ -120,7 +123,8 @@ registerApprovalDocument('VOUCHER', {
       [VOUCHER_STATUS.CANCELLED]:      'Cancelled',
     }[v.voucherStatus] || v.voucherStatus || '—';
     return {
-      module: 'Vendor Invoices & Payments',
+      // Step 1.11 — its MD sign-off gates the Final Payment (1.13).
+      module: 'Bill Passing / Voucher',
       documentLabel: { [VOUCHER_TYPE.EXPENSE]: 'Expense Voucher', [VOUCHER_TYPE.DIRECT_PURCHASE]: 'Direct Purchase Voucher' }[v.voucherType] || 'Purchase Voucher',
       vendorName: v.vendorName || v.partyName || '',
       amount: Number(v.netPayableAmount) || 0,
@@ -153,6 +157,43 @@ const withGrnRefs = async (v) => {
       .select('grnId grnNumber grnIds grnNumbers qcId qcIds items.grnNumber').lean();
     if (inv) Object.assign(v, invoiceGrnRefs(inv));
   } catch (err) { logger.warn(`[voucher] GRN refs lookup failed for ${v.voucherNumber}: ${err.message}`); }
+  return v;
+};
+
+/**
+ * What the Bill Passing Voucher PDF prints beyond the voucher itself
+ * (billPassingVoucher.pdf.js, `v._bpv`): the invoice date + taxable / GST
+ * split, the PO date, each GRN's date, and the first two payments made against
+ * the voucher. Read-only; a failed lookup just leaves those cells blank.
+ */
+const withVoucherPdfRefs = async (v) => {
+  v = await withGrnRefs(v);
+  const bpv = {};
+  try {
+    const grnIds = (v.grnIds?.length ? v.grnIds : [v.grnId]).filter(Boolean);
+    const [inv, po, grns, payments] = await Promise.all([
+      v.invoiceId ? VendorInvoice.findById(v.invoiceId).select('invoiceDate taxableAmount gstAmount items.gstRate items.invoiceQty').lean() : null,
+      v.poId ? VendorPurchaseOrder.findById(v.poId).select('poDate').lean() : null,
+      grnIds.length ? GoodsReceiptNote.find({ _id: { $in: grnIds } }).select('grnNumber grnDate').lean() : [],
+      v._id ? VendorFinalPayment.find({ voucherId: v._id, paymentStatus: { $ne: 'CANCELLED' }, isDeleted: { $ne: true } })
+        .sort({ paymentDate: 1, createdAt: 1 }).limit(2)
+        .select('paidAmount paymentDate paymentReferenceNumber balanceAfterPayment').lean() : [],
+    ]);
+    if (inv) {
+      bpv.invoiceDate = inv.invoiceDate || null;
+      bpv.taxableAmount = inv.taxableAmount;
+      bpv.gstAmount = inv.gstAmount;
+      bpv.gstRates = (inv.items || []).filter((i) => Number(i.invoiceQty) > 0).map((i) => i.gstRate);
+    }
+    if (po) bpv.poDate = po.poDate || null;
+    const byId = new Map(grns.map((g) => [String(g._id), g]));
+    bpv.grns = grnIds.map((id, i) => {
+      const g = byId.get(String(id));
+      return { number: g?.grnNumber || v.grnNumbers?.[i] || '', date: g?.grnDate || null };
+    });
+    bpv.payments = payments.map((p) => ({ ...p, bank: v.bankName || '' }));
+  } catch (err) { logger.warn(`[voucher] PDF references lookup failed for ${v.voucherNumber}: ${err.message}`); }
+  v._bpv = bpv;
   return v;
 };
 
@@ -636,7 +677,7 @@ export const voucherService = {
       if (s) company = { name: s.companyName, address: s.companyAddress, gstin: s.companyGstin, phone: s.companyPhone, email: s.companyEmail };
     } catch { /* fall back to env */ }
 
-    const buffer = await buildVoucherPdfBuffer(await withGrnRefs(v), company);
+    const buffer = await buildVoucherPdfBuffer(await withVoucherPdfRefs(v), company);
     const fileName = `${String(v.voucherNumber || 'VOUCHER').replace(/[^\w.-]/g, '_')}.pdf`;
 
     let voucherPdfUrl;

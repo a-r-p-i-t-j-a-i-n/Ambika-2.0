@@ -36,6 +36,9 @@ export const confirmCompleteGrn = async (page, { receivedAt = null, doubleClick 
 export const signAsMd = async (page) => {
   const sdlg = dialogTitled(page, /sign/i);
   await sdlg.waitFor({ timeout: 15000 });
+  // "Default" (the company signature) is preselected — these specs draw one.
+  const drawMethod = sdlg.getByTestId('sign-method-draw');
+  if (await drawMethod.count()) await drawMethod.click();
   const box = await sdlg.locator('canvas').first().boundingBox();
   await page.mouse.move(box.x + 30, box.y + box.height / 2);
   await page.mouse.down();

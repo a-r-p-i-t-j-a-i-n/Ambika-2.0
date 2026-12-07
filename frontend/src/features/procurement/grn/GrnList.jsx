@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { serialColumn } from '../components/serialNumber';
 import { stepTimingColumns } from '../components/stepTimingColumns';
 import {
@@ -8,7 +8,7 @@ import {
 import { DataGrid } from '@mui/x-data-grid';
 import {
   Search, Plus, Eye, Pencil, PackageCheck, Ban, FileDown,
-  FileStack, PackageOpen, Boxes, Hourglass, Trash2, Lock, ClipboardCheck,
+  FileStack, PackageOpen, Boxes, Hourglass, Trash2, Lock, ClipboardCheck, Truck, ShoppingBag,
 } from 'lucide-react';
 import { usePermissions } from '../../../hooks/usePermission';
 import { useNavigate } from 'react-router-dom';
@@ -17,6 +17,7 @@ import {
   useGetGrnsQuery,
   useGetGrnStatsQuery,
   useCancelGrnMutation,
+  useGetStepQueueQuery,
 } from '../../../store/api/procurementApi';
 import { useGetPartiesQuery } from '../../../store/api/partyApi';
 import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
@@ -38,10 +39,48 @@ import useRowNavigation, { rowNavigationGridSx } from '../common/useRowNavigatio
 import RowQuickViewDialog from '../common/RowQuickViewDialog';
 import RowActionsCell from '../components/RowActionsCell';
 import RowActionsMenu from '../components/RowActionsMenu';
-import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx } from '../components/rowActionsColumn';
+import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx, rowActionsWidth } from '../components/rowActionsColumn';
+
+// Status "Awaiting GRN": POs whose material is ready for goods receipt and that
+// have no GRN yet — they come from the step's GRN queue, not from the GRNs.
+const AWAITING = 'awaiting';
+const actionBtnSx = { px: 1, py: 0.25, minHeight: 30, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' };
+const pendingChipSx = { fontWeight: 700, bgcolor: '#ffedd5', color: '#c2410c', border: '1px solid #fdba74' };
+const blockedChipSx = { fontWeight: 700, bgcolor: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' };
+
+// A queue row (backend stepQueue GRN) as a row of this table.
+const toPendingRow = (q) => {
+  const po = q.record || {};
+  return {
+    _id: `pending-${q._id}`,
+    __pending: true,
+    poId: q._id,
+    poNumber: q.number,
+    vendorName: q.vendorName,
+    readyOn: q.date,
+    amount: q.amount,
+    canCreate: Boolean(q.action), // blocked: the follow-up still needs its Final Material Date
+    statusLabel: q.statusLabel,
+    itemCount: (po.items || []).length,
+    stepTiming: po.stepTiming || null,
+    record: po,
+  };
+};
+
+// The row's next step — one button, the same place on every row.
+const nextGrnStep = (r) => {
+  if (r.__pending) return r.canCreate ? { key: 'create', label: 'Create GRN', icon: <PackageCheck size={14} />, testId: 'grn-row-create' } : null;
+  if (isGrnDraft(r)) return { key: 'complete', label: 'Complete GRN', icon: <Pencil size={14} />, testId: 'grn-row-complete' };
+  if (!isGrnCompleted(r)) return null; // cancelled
+  const stage = resolveGrnQcStage(r).key;
+  if (stage === 'QC_READY' || stage === 'QC_DRAFT') return { key: 'qc', label: 'Do QC', icon: <ClipboardCheck size={14} />, testId: 'grn-row-qc' };
+  return { key: 'view', label: 'View GRN', icon: <Eye size={14} />, testId: 'grn-row-view' };
+};
+
 const GrnList = () => {
   const navigate = useNavigate();
-  const rowNav = useRowNavigation({ to: (r) => `/procurement/grns/${r._id}` });
+  // A waiting PO's row opens the PO (it has no GRN page yet).
+  const rowNav = useRowNavigation({ to: (r) => (r.__pending ? `/procurement/purchase-orders/${r.poId}` : `/procurement/grns/${r._id}`) });
   const { enqueueSnackbar } = useSnackbar();
 
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
@@ -77,12 +116,19 @@ const GrnList = () => {
   });
   // Overdue card: every GRN whose step is past its planned time (whole list).
   const od = useStepOverdue({ url: '/procurement/grns', tag: 'Grn' });
-  const kpiCard = (k) => ({ active: kpi.isActive(k) && !od.active, onClick: () => { od.clear(); kpi.select(k); } });
+  const awaitingOnly = statusFilter === AWAITING && !od.active;
+  const kpiCard = (k) => ({ active: kpi.isActive(k) && !od.active && !awaitingOnly, onClick: () => { od.clear(); kpi.select(k); } });
+  const awaitingCard = {
+    active: awaitingOnly,
+    onClick: () => { od.clear(); setStatusFilter(awaitingOnly ? '' : AWAITING); resetPage(); },
+  };
   const anyFilterActive = Boolean(search || statusFilter || secondaryCount);
   const clearAll = () => { resetSearch(); setStatusFilter(''); clearSecondary(); };
 
   const [formOpen, setFormOpen] = useState(false);
   const [editGrn, setEditGrn] = useState(null);
+  const [presetPo, setPresetPo] = useState(null); // a waiting PO's Create GRN
+  const [qcGrn, setQcGrn] = useState(null); // a completed GRN opened for its QC (Do QC)
   const menuRef = useRef(null); // the ⋮ menu — RowActionsMenu owns its open state
   const [quickRow, setQuickRow] = useState(null); // row whose quick view is open
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -98,11 +144,32 @@ const GrnList = () => {
     vendorId: vendorFilter?._id || undefined,
     poNumber: poNumber || undefined,
     isWithoutPo: poTypeFilter || undefined,
-    grnStatus: statusFilter || undefined,
+    grnStatus: (statusFilter !== AWAITING && statusFilter) || undefined,
     ...(from ? { 'grnDate[gte]': `${from}T00:00:00` } : {}),
     ...(to ? { 'grnDate[lte]': `${to}T23:59:59` } : {}),
   };
-  const { data, isLoading, isFetching, isError } = useGetGrnsQuery(queryArgs);
+  const { data, isLoading, isFetching, isError } = useGetGrnsQuery(queryArgs, { skip: awaitingOnly });
+
+  // POs ready for GRN with no GRN yet (follow-up done / Final Material Date
+  // set) — listed on top of the table, each with Create GRN. Same search /
+  // vendor / date filters (the date = the day it became ready).
+  const { data: queueRes, isFetching: queueFetching } = useGetStepQueueQuery({
+    queue: 'GRN', limit: 500,
+    search: search || undefined,
+    vendor: vendorFilter?.name || undefined,
+    from: from || undefined,
+    to: to || undefined,
+  });
+  const waitingTotal = queueRes?.data?.unfilteredTotal;
+  // GET /procurement/step-queues/:queue → { data: { rows, unfilteredTotal, … } } (stepQueue.routes.js).
+  const pendingRows = useMemo(() => (queueRes?.data?.rows || []).map(toPendingRow)
+    .filter((r) => !poNumber || String(r.poNumber || '').toLowerCase().includes(poNumber.trim().toLowerCase())), [queueRes, poNumber]);
+  // Not on a status / KPI / overdue view, a later page, or "Without PO" (a waiting row is always against a PO).
+  const showPending = awaitingOnly
+    || (!statusFilter && !od.active && poTypeFilter !== 'true' && paginationModel.page === 0);
+  const rows = od.active ? od.pageRows(paginationModel)
+    : awaitingOnly ? pendingRows
+      : [...(showPending ? pendingRows : []), ...(data?.data || [])];
   const { data: statsRes } = useGetGrnStatsQuery();
   const stats = statsRes?.data || {};
   const { data: partiesRes } = useGetPartiesQuery({ limit: 500, sort: 'name' });
@@ -121,10 +188,24 @@ const GrnList = () => {
   };
 
   const onDelete = (r) => { setDeleteTarget(r); closeMenu(); };
+  const onCreateGrn = (r) => { setEditGrn(null); setPresetPo(r.record); setFormOpen(true); closeMenu(); };
+  const onViewPo = (r) => { navigate(`/procurement/purchase-orders/${r.poId}`); closeMenu(); };
+  const runNext = (r, key) => {
+    if (key === 'create') onCreateGrn(r);
+    else if (key === 'complete') onEdit(r);
+    else if (key === 'qc') setQcGrn(r);
+    else onView(r);
+  };
 
   // DRAFT → Open GRN + QC | Cancel | Delete. A completed GRN is edited /
   // deleted only with procurement.editGrn / procurement.deleteGrn (MD has both).
   const actionsFor = (r) => {
+    if (r.__pending) {
+      return [
+        { key: 'po', label: 'View PO', icon: <ShoppingBag size={16} />, fn: () => onViewPo(r) },
+        ...(r.canCreate ? [{ key: 'create', label: 'Create GRN', icon: <PackageCheck size={16} />, fn: () => onCreateGrn(r) }] : []),
+      ];
+    }
     const a = [{ key: 'view', label: isGrnCompleted(r) && !canEditGrn ? 'View (read-only)' : 'View', icon: <Eye size={16} />, fn: () => onView(r) }];
     if (isGrnDraft(r)) {
       // One form for the GRN and its Incoming QC — saved and completed there.
@@ -145,9 +226,12 @@ const GrnList = () => {
   const columns = [
     serialColumn(),
     { field: 'grnNumber', headerName: 'GRN NUMBER', width: 150,
-      renderCell: (p) => <Typography variant="body2" fontWeight={700} color="primary.main">{p.value}</Typography> },
+      renderCell: (p) => (p.row.__pending
+        ? <Typography variant="caption" sx={{ color: '#c2410c', fontWeight: 700 }}>No GRN yet</Typography>
+        : <Typography variant="body2" fontWeight={700} color="primary.main">{p.value}</Typography>) },
+    // A waiting PO shows the day it became ready for GRN.
     { field: 'grnDate', headerName: 'GRN DATE', width: 100,
-      renderCell: (p) => <Typography variant="body2" color="text.secondary">{fmtDate(p.value)}</Typography> },
+      renderCell: (p) => <Typography variant="body2" color="text.secondary">{fmtDate(p.row.__pending ? p.row.readyOn : p.value)}</Typography> },
     { field: 'poNumber', headerName: 'PO NUMBER', width: 150, sortable: false,
       renderCell: (p) => {
         if (p.row.isWithoutPo) return <Chip size="small" variant="outlined" color="warning" label="Without PO" sx={{ fontWeight: 700 }} />;
@@ -167,16 +251,24 @@ const GrnList = () => {
     // as the GRN page; the list has no QC record loaded, so a GRN whose QC is not
     // completed reads "QC Pending" — never "done".
     { field: 'qcStatus', headerName: 'QC', width: 170, sortable: false,
-      renderCell: (p) => <GrnQcStatusChip stage={resolveGrnQcStage(p.row)} /> },
+      renderCell: (p) => (p.row.__pending
+        ? <Typography variant="caption" color="text.disabled">—</Typography>
+        : <GrnQcStatusChip stage={resolveGrnQcStage(p.row)} />) },
     { field: 'items', headerName: 'ITEMS', width: 75, align: 'right', headerAlign: 'right', sortable: false,
-      valueGetter: (_v, row) => (row.items || []).length },
-    { field: 'totalInvoiceQty', headerName: 'INVOICE QTY', width: 110, align: 'right', headerAlign: 'right' },
+      valueGetter: (_v, row) => (row.__pending ? row.itemCount : (row.items || []).length) },
+    { field: 'totalInvoiceQty', headerName: 'INVOICE QTY', width: 110, align: 'right', headerAlign: 'right',
+      renderCell: (p) => (p.row.__pending ? <Typography variant="caption" color="text.disabled">—</Typography> : p.value) },
     { field: 'totalReceivedQty', headerName: 'RECEIVED QTY', width: 115, align: 'right', headerAlign: 'right',
-      renderCell: (p) => <Typography variant="body2" sx={{ color: '#0f766e', fontWeight: 700 }}>{p.value}</Typography> },
+      renderCell: (p) => (p.row.__pending ? <Typography variant="caption" color="text.disabled">—</Typography>
+        : <Typography variant="body2" sx={{ color: '#0f766e', fontWeight: 700 }}>{p.value}</Typography>) },
     { field: 'totalShortQty', headerName: 'SHORT QTY', width: 100, align: 'right', headerAlign: 'right',
-      renderCell: (p) => <Typography variant="body2" sx={{ color: p.value > 0 ? '#b45309' : 'text.secondary', fontWeight: p.value > 0 ? 700 : 400 }}>{p.value || 0}</Typography> },
-    { field: 'grnStatus', headerName: 'STATUS', width: 150,
-      renderCell: (p) => (
+      renderCell: (p) => (p.row.__pending ? <Typography variant="caption" color="text.disabled">—</Typography>
+        : <Typography variant="body2" sx={{ color: p.value > 0 ? '#b45309' : 'text.secondary', fontWeight: p.value > 0 ? 700 : 400 }}>{p.value || 0}</Typography>) },
+    { field: 'grnStatus', headerName: 'STATUS', width: 170,
+      renderCell: (p) => (p.row.__pending ? (
+        <Chip size="small" label={p.row.canCreate ? 'Awaiting GRN' : (p.row.statusLabel || 'Waiting')}
+          title={p.row.statusLabel} sx={p.row.canCreate ? pendingChipSx : blockedChipSx} />
+      ) : (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
           <GrnStatusChip status={p.value} />
           {isGrnCompleted(p.row) && (
@@ -185,14 +277,29 @@ const GrnList = () => {
             </Tooltip>
           )}
         </Box>
-      ) },
+      )) },
     ...stepTimingColumns(),
-    // Eye = quick view (popup, the list stays put); ⋮ holds View (the full page,
-    // also the row click) and the row's other actions. Pinned to the right.
-    rowActionsColumn((p) => (
-      <RowActionsCell rowId={p.row._id} label={p.row.grnNumber}
-        onQuickView={() => setQuickRow(p.row)} onMenu={(e) => openMenu(e, p.row)} />
-    )),
+    // Every row the same: [next step] [eye — quick view] [⋮ — more]. The next
+    // step: Create GRN (a PO ready for it), Complete GRN (draft), Do QC (QC
+    // pending), else View GRN. Pinned to the right.
+    rowActionsColumn((p) => {
+      const r = p.row;
+      const next = nextGrnStep(r);
+      const label = r.__pending ? r.poNumber : r.grnNumber;
+      return (
+        <RowActionsCell rowId={r._id} label={label}
+          onQuickView={() => setQuickRow(r)} onMenu={(e) => openMenu(e, r)}>
+          {next ? (
+            <Button size="small" variant={next.key === 'view' ? 'outlined' : 'contained'} disableElevation startIcon={next.icon}
+              onClick={(e) => { e.stopPropagation(); runNext(r, next.key); }}
+              data-testid={next.testId} aria-label={`${next.label} ${label}`} sx={actionBtnSx}>
+              {next.label}
+            </Button>
+          ) : null}
+        </RowActionsCell>
+      );
+    // Room for the row's Create GRN / Complete GRN / Do QC / View GRN button.
+    }, { width: rowActionsWidth(120) }),
   ];
 
   return (
@@ -200,19 +307,21 @@ const GrnList = () => {
       {/* Header */}
       <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, justifyContent: 'space-between', alignItems: { xs: 'flex-start', md: 'center' }, gap: 2 }}>
         <Box>
-          <Typography sx={pfmsTitleSx}>GRN &amp; QC ({stats.total || 0})</Typography>
+          {/* GRNs + POs ready for GRN with none yet — both are on the table. */}
+          <Typography sx={pfmsTitleSx}>GRN ({(stats.total || 0) + (waitingTotal || 0)})</Typography>
           <Typography sx={{ ...pfmsSubtitleSx, mt: 0.25 }}>
-            Receive material, then inspect it — the QC form is on each GRN page, under the GRN
+            Step 1.08 · POs whose follow-up is done come here first (Create GRN) — receive the material, then do its QC on the same form
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<Plus size={16} />} onClick={() => { setEditGrn(null); setFormOpen(true); }}>
+        <Button variant="contained" startIcon={<Plus size={16} />} onClick={() => { setEditGrn(null); setPresetPo(null); setFormOpen(true); }}>
           New GRN
         </Button>
       </Box>
 
       {/* KPIs */}
-      <Box sx={pfmsKpiRowSx(5)}>
+      <Box sx={pfmsKpiRowSx(6)}>
         <PfmsKpiCard icon={<FileStack size={20} />}   label="Total GRNs"       value={stats.total}           color="#2563eb" {...kpiCard('total')} />
+        <PfmsKpiCard icon={<Truck size={20} />}       label="Awaiting GRN"     value={waitingTotal}          color="#c2410c" {...awaitingCard} />
         <PfmsKpiCard icon={<PackageOpen size={20} />}  label="Partial Received" value={stats.partialReceived} color="#c2410c" {...kpiCard('partial')} />
         <PfmsKpiCard icon={<PackageCheck size={20} />} label="Fully Received"   value={stats.fullyReceived}   color="#16a34a" {...kpiCard('full')} />
         <PfmsKpiCard icon={<Boxes size={20} />}        label="Received Qty"     value={stats.receivedQty}     color="#0f766e" {...kpiCard('received')} />
@@ -243,6 +352,7 @@ const GrnList = () => {
                 <TextField id="grn-status" size="small" select fullWidth value={statusFilter}
                   SelectProps={ALL_WHEN_UNSET} onChange={(e) => onFilterChange(setStatusFilter)(e.target.value)}>
                   <MenuItem value="">All</MenuItem>
+                  <MenuItem value={AWAITING}>AWAITING GRN</MenuItem>
                   {kpi.menuOptions.map((o) => <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>)}
                   {GRN_STATUSES.map((s) => <MenuItem key={s} value={s}>{s.replace(/_/g, ' ')}</MenuItem>)}
                 </TextField>
@@ -316,13 +426,17 @@ const GrnList = () => {
       {/* Grid */}
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
         <DataGrid
-          rows={od.active ? od.pageRows(paginationModel) : data?.data || []}
+          rows={rows}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
-          localeText={{ noRowsLabel: od.active ? 'No overdue GRNs' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No GRNs yet' }) }}
-          paginationMode="server"
-          rowCount={od.active ? od.total : data?.meta?.total || 0}
+          loading={od.active ? (od.isFetching && !od.rows.length)
+            : awaitingOnly ? queueFetching && !pendingRows.length
+              : isLoading || isFetching || (showPending && queueFetching && !queueRes)}
+          localeText={{ noRowsLabel: od.active ? 'No overdue GRNs'
+            : awaitingOnly ? 'No PO is waiting for its GRN'
+              : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No GRNs yet' }) }}
+          paginationMode={awaitingOnly ? 'client' : 'server'}
+          rowCount={awaitingOnly ? undefined : od.active ? od.total : data?.meta?.total || 0}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps} {...rowActionsGridProps}
@@ -330,7 +444,8 @@ const GrnList = () => {
           disableRowSelectionOnClick
           rowHeight={50}
           columnHeaderHeight={44}
-          sx={[{ border: 0 }, rowNavigationGridSx, rowActionsGridSx]}
+          getRowClassName={(p) => [rowNav.gridProps.getRowClassName?.(p), p.row.__pending ? 'grn-row-pending' : ''].filter(Boolean).join(' ')}
+          sx={[{ border: 0, '& .grn-row-pending': { bgcolor: '#fff7ed' }, '& .grn-row-pending:hover': { bgcolor: '#ffedd5' } }, rowNavigationGridSx, rowActionsGridSx]}
         />
       </Paper>
 
@@ -338,13 +453,27 @@ const GrnList = () => {
       <RowActionsMenu ref={menuRef} actionsFor={actionsFor} />
 
       {/* Form + dialogs */}
-      <GrnFormDialog open={formOpen} grn={editGrn} correct={isGrnCompleted(editGrn)} onClose={(_saved, created) => {
-        setFormOpen(false); setEditGrn(null);
+      <GrnFormDialog open={formOpen} grn={editGrn} presetPo={editGrn ? null : presetPo} correct={isGrnCompleted(editGrn)} onClose={(_saved, created) => {
+        setFormOpen(false); setEditGrn(null); setPresetPo(null);
         // A new GRN opens on its page, where Complete, MD approval and the QC section sit together.
         if (created?._id && !editGrn) navigate(`/procurement/grns/${created._id}`);
       }} />
+      {/* Do QC: the same GRN + QC form, the GRN held read-only and its QC open. */}
+      <GrnFormDialog open={Boolean(qcGrn)} grn={qcGrn} onClose={() => setQcGrn(null)} />
       <GrnDeleteDialog open={Boolean(deleteTarget)} grn={deleteTarget} onClose={() => setDeleteTarget(null)} />
-      <RowQuickViewDialog open={Boolean(quickRow)} onClose={() => setQuickRow(null)}
+      <RowQuickViewDialog open={Boolean(quickRow?.__pending)} onClose={() => setQuickRow(null)}
+        title="Awaiting GRN" number={quickRow?.poNumber}
+        status={quickRow?.__pending ? <Chip size="small" label={quickRow.canCreate ? 'Ready for GRN' : (quickRow.statusLabel || 'Waiting')} sx={quickRow.canCreate ? pendingChipSx : blockedChipSx} /> : null}
+        subtitle={quickRow?.vendorName}
+        fields={quickRow?.__pending ? [
+          { label: 'PO Number', value: quickRow.poNumber },
+          { label: 'Ready On', value: fmtDate(quickRow.readyOn) },
+          { label: 'Items', value: quickRow.itemCount },
+          { label: 'Status', value: quickRow.statusLabel },
+        ] : []}
+        openFullLabel={quickRow?.canCreate ? 'Create GRN' : 'Open the PO'}
+        onOpenFull={quickRow?.__pending ? () => { const r = quickRow; setQuickRow(null); if (r.canCreate) onCreateGrn(r); else onViewPo(r); } : undefined} />
+      <RowQuickViewDialog open={Boolean(quickRow) && !quickRow.__pending} onClose={() => setQuickRow(null)}
         title="GRN Details" number={quickRow?.grnNumber}
         status={quickRow ? <GrnStatusChip status={quickRow.grnStatus} /> : null}
         subtitle={quickRow?.vendorName}

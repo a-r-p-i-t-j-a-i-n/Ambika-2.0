@@ -35,6 +35,16 @@ test('quotedItemIds: Quote Not Required and Step-1.1-rejected items owe no Step 
   assert.deepEqual(quotedItemIds(ind, effective), [I(1), I(4)]);
 });
 
+test('quotedItemIds: an item held at Step 1.2 owes Step 1.3 nothing until it is resumed', () => {
+  const held = indent3({ quoteComparativeStep: { statusDone: 'YES', itemQuotations: [], hold: true, heldItemIds: [I(3)] } });
+  assert.deepEqual(quotedItemIds(held, effective), [I(1), I(2)]);
+  // resumed (hold cleared) → it joins Step 1.3
+  const resumed = indent3({ quoteComparativeStep: { statusDone: 'YES', itemQuotations: [], hold: false, heldItemIds: [] } });
+  assert.deepEqual(quotedItemIds(resumed, effective), [I(1), I(2), I(3)]);
+  // the two ticked items approved → Step 1.3 is complete for what reached it
+  assert.equal(approvalProgress([row(1, 'YES'), row(2, 'YES')], quotedItemIds(held, effective)).complete, true);
+});
+
 // ── partial submission ─────────────────────────────────────────────────────
 test('partial submit: items 2 and 3 approved, item 1 on hold → step is NOT complete', () => {
   const p = approvalProgress([row(1, 'ON_HOLD'), row(2, 'YES'), row(3, 'YES')], [I(1), I(2), I(3)]);

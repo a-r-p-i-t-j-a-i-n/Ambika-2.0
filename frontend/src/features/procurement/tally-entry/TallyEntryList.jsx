@@ -35,7 +35,7 @@ import RowActionsCell from '../components/RowActionsCell';
 import RowActionsMenu from '../components/RowActionsMenu';
 import { usePermissions } from '../../../hooks/usePermission';
 import useRecordDelete from '../components/useRecordDelete';
-import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx } from '../components/rowActionsColumn';
+import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx, rowActionsWidth } from '../components/rowActionsColumn';
 const TallyEntryList = () => {
   const navigate = useNavigate();
   const rowNav = useRowNavigation({ to: (r) => `/procurement/tally-entries/${r._id}` });
@@ -132,8 +132,15 @@ const TallyEntryList = () => {
     // also the row click) and the row's other actions. Pinned to the right.
     rowActionsColumn((p) => (
       <RowActionsCell rowId={p.row._id} label={p.row.entryNumber}
-        onQuickView={() => setQuickRow(p.row)} onMenu={(e) => openMenu(e, p.row)} />
-    )),
+        onQuickView={() => setQuickRow(p.row)} onMenu={(e) => openMenu(e, p.row)}>
+        {p.row.tallyEntryStatus === 'PENDING' && (
+          <Button size="small" variant="contained" disableElevation startIcon={<CheckCircle2 size={14} />}
+            data-testid="tally-complete" aria-label={`Complete Tally Entry ${p.row.entryNumber}`}
+            onClick={(e) => { e.stopPropagation(); onComplete(p.row); }}
+            sx={{ px: 1, py: 0.25, minHeight: 30, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}>Complete Tally</Button>
+        )}
+      </RowActionsCell>
+    ), { width: rowActionsWidth(124) }),
   ];
 
   return (

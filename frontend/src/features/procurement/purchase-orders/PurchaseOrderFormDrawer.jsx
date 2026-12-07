@@ -17,6 +17,8 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
+  Checkbox,
+  FormControlLabel,
 } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import {
@@ -31,6 +33,8 @@ import {
   Eye,
   CheckCircle2,
   Send,
+  ClipboardCheck,
+  Info,
 } from "lucide-react";
 import { useSnackbar } from "notistack";
 import { useSelector, useDispatch } from "react-redux";
@@ -38,6 +42,8 @@ import {
   useGetAllApprovedItemsQuery,
   useCreatePurchaseOrderMutation,
   useCreatePurchaseOrderFromItemsMutation,
+  useCreatePurchaseOrderFromItemsQuietMutation,
+  PO_CREATED_TAGS,
   useUpdatePurchaseOrderMutation,
   useRevisePurchaseOrderMutation,
   usePreviewPurchaseOrderPdfMutation,
@@ -86,6 +92,8 @@ import {
   assignedVendorsOf,
   isLockedRow,
   isPreselectedRow,
+  previousVendorOptions,
+  newVendorOptions,
 } from "./itemVendor";
 import { isMdForDirectSave } from "./poDirectSave";
 import { awaitsSubmission } from "./poSubmission";
@@ -251,6 +259,8 @@ const jslLineCalc = (it) => {
 };
 
 const SECTION = { p: 2.5, ...pfmsCardSx };
+// By vendor the form is one compact sheet: tighter cards.
+const SECTION_COMPACT = { px: 2, py: 1.5, ...pfmsCardSx };
 const OTHER_GRID =
   "1.7fr 0.85fr 0.7fr 0.95fr 0.7fr 0.8fr 0.8fr 0.65fr 0.85fr 36px";
 // Column titles of the OTHER item rows, each lined up with its column's content:
@@ -286,10 +296,11 @@ const OtherHeaderRow = () => (
         variant="caption"
         sx={{
           display: "block",
-          fontWeight: 700,
-          color: "text.secondary",
+          fontWeight: 800,
+          color: PFMS.ink,
           textTransform: "uppercase",
-          fontSize: "0.62rem",
+          fontSize: "0.66rem",
+          letterSpacing: "0.02em",
           textAlign: h.align || "left",
           ...(h.inset
             ? h.align === "right"
@@ -359,8 +370,15 @@ const PurchaseOrderFormDrawer = ({
   const [termsOpen, setTermsOpen] = useState(false);
   // By vendor: the vendor group whose own Terms & Conditions the dialog edits.
   const [termsFor, setTermsFor] = useState(null);
-  // Review before Submit for Approval / Save PO Directly: { saveMode }.
+  // Review before Send for PO Release / Save PO Directly: { saveMode }.
   const [review, setReview] = useState(null);
+  // By vendor: the review checklist — { [vendor group key]: true } once that PO
+  // was previewed and ticked as reviewed. Send for PO Release needs every PO ticked.
+  const [reviewedPos, setReviewedPos] = useState({});
+  const [previewedPos, setPreviewedPos] = useState({});
+  useEffect(() => {
+    if (open) { setReviewedPos({}); setPreviewedPos({}); }
+  }, [open]);
 
   // Draft PDF preview (no save) — holds the temporary blob URL.
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -369,6 +387,8 @@ const PurchaseOrderFormDrawer = ({
   const [createPo, { isLoading: creating }] = useCreatePurchaseOrderMutation();
   const [createFromItems, { isLoading: creatingItems }] =
     useCreatePurchaseOrderFromItemsMutation();
+  // By vendor: several POs in a row, lists refreshed once at the end.
+  const [createFromItemsQuiet] = useCreatePurchaseOrderFromItemsQuietMutation();
   const [updatePo, { isLoading: updating }] = useUpdatePurchaseOrderMutation();
   const [revisePo, { isLoading: revising }] = useRevisePurchaseOrderMutation();
   const [previewPdf, { isLoading: previewing }] =
@@ -450,6 +470,11 @@ const PurchaseOrderFormDrawer = ({
     { skip: !open },
   );
   const vendorOptions = useMemo(() => vendorsRes?.data || [], [vendorsRes]);
+  // The row Vendor dropdown's "All vendors" list — built once, not per row on every keystroke.
+  const allVendorRowOptions = useMemo(
+    () => newVendorOptions(vendorOptions).map((o) => ({ ...o, _group: "All vendors" })),
+    [vendorOptions],
+  );
 
   // Authoritative catalog: fetch the selected vendor by id (GET /api/v1/vendors/:id)
   // so rate/GST/HSN come straight from the Vendor Master, not a possibly-trimmed
@@ -934,14 +959,15 @@ const PurchaseOrderFormDrawer = ({
   // Preset indent (opened from Indent Detail / list / My FMS Tasks): pre-select all
   // of that indent's approved items once the fresh list loads — every vendor's,
   // each grouped under its vendor below. Runs once per open.
-  // `presetItemIds` (PO list's Pending for PO row) narrows it to those items.
+  // `presetItemIds` (PO list's Pending for PO rows) narrows it to those items — with no
+  // preset indent they may come from several indents (several selected rows).
   const presetAppliedRef = useRef(false);
   useEffect(() => {
     if (!open) {
       presetAppliedRef.current = false;
       return;
     }
-    if (!approvedItemMode || !presetIndent?._id || presetAppliedRef.current)
+    if (!approvedItemMode || (!presetIndent?._id && !presetItemIds?.length) || presetAppliedRef.current)
       return;
     if (!approvedItemOptions.length || approvedItemsFetching) return;
     const wanted = presetItemIds?.length
@@ -949,7 +975,7 @@ const PurchaseOrderFormDrawer = ({
       : null;
     const mine = approvedItemOptions.filter(
       (o) =>
-        String(o.indentId) === String(presetIndent._id) &&
+        (!presetIndent?._id || String(o.indentId) === String(presetIndent._id)) &&
         (!wanted || wanted.has(String(o.indentItemId))) &&
         !itemVendorBlock(o),
     );
@@ -1508,7 +1534,7 @@ const PurchaseOrderFormDrawer = ({
     setPendingMode(saveMode);
     for (const g of poGroups) {
       try {
-        const res = await createFromItems({
+        const res = await createFromItemsQuiet({
           ...groupPayload(g),
           saveMode: sendMode,
         }).unwrap();
@@ -1520,6 +1546,8 @@ const PurchaseOrderFormDrawer = ({
         });
       }
     }
+    // One refresh for all the POs just saved.
+    if (created.length) dispatch(procurementApi.util.invalidateTags(PO_CREATED_TAGS));
     setPendingMode("");
 
     if (created.length) {
@@ -1536,8 +1564,8 @@ const PurchaseOrderFormDrawer = ({
         approved
           ? `${what} created — approved and ready to release: ${list}`
           : sendMode === "DRAFT"
-            ? `${what} saved as draft — not yet submitted for approval: ${list}`
-            : `${what} submitted for approval — waiting in PO Approval: ${list}`,
+            ? `${what} saved as draft — not yet sent: ${list}`
+            : `${what} sent — ${created.filter(({ po: saved }) => saved?.approvalStatus !== "APPROVED").length} wait for approval first (new vendor or a rate change), the rest are ready to release: ${list}`,
         { variant: direct && !approved ? "warning" : "success" },
       );
       const rateChanges = created
@@ -1696,7 +1724,7 @@ const PurchaseOrderFormDrawer = ({
     const notifyCreated = (saved) => {
       if (saved?.approvalStatus === "APPROVED") {
         enqueueSnackbar(
-          `PO ${poDisplayNumber(saved)} created — approved and ready to release`,
+          `PO ${poDisplayNumber(saved)} sent for PO release — ready to release to the supplier`,
           { variant: "success" },
         );
       } else if (direct) {
@@ -1706,12 +1734,12 @@ const PurchaseOrderFormDrawer = ({
         );
       } else if (sendMode === "SUBMIT") {
         enqueueSnackbar(
-          `PO ${poDisplayNumber(saved)} submitted for approval — it now waits in PO Approval`,
+          `PO ${poDisplayNumber(saved)} sent — it waits for approval first (new vendor, or a rate change to approve)`,
           { variant: "success" },
         );
       } else {
         enqueueSnackbar(
-          `PO ${poDisplayNumber(saved)} saved as draft — submit it for approval when it is ready`,
+          `PO ${poDisplayNumber(saved)} saved as draft — send it for PO release when it is ready`,
           { variant: "success" },
         );
       }
@@ -1725,7 +1753,7 @@ const PurchaseOrderFormDrawer = ({
         const res = await revisePo({ id: reviseFrom._id, ...payload, saveMode: sendMode === "SUBMIT" ? "SUBMIT" : "DRAFT" }).unwrap();
         enqueueSnackbar(
           sendMode === "SUBMIT"
-            ? `Revised PO ${poDisplayNumber(res?.data)} submitted for approval`
+            ? `Revised PO ${poDisplayNumber(res?.data || {})} ${res?.data?.approvalStatus === "APPROVED" ? "sent for PO release" : "sent — it waits for approval first"}`
             : `Revised PO ${poDisplayNumber(res?.data)} saved as draft`,
           { variant: "success" },
         );
@@ -1734,7 +1762,7 @@ const PurchaseOrderFormDrawer = ({
         const submitting = sendMode === "SUBMIT" && awaitsSubmission(po);
         await updatePo({ id: po._id, ...payload, ...(submitting ? { submit: true } : {}) }).unwrap();
         enqueueSnackbar(
-          submitting ? "Purchase order updated and submitted for approval" : "Purchase order updated",
+          submitting ? "Purchase order updated and sent for PO release" : "Purchase order updated",
           { variant: "success" },
         );
       } else if (approvedItemMode) {
@@ -2287,315 +2315,307 @@ const PurchaseOrderFormDrawer = ({
   // Saving several POs runs one request after another — stay busy until all are done.
   const busy = saving || previewing || Boolean(pendingMode);
   const manyPos = groupMode && poGroups.length > 1;
-  // One vendor PO's Terms & Conditions summary + its Edit T&C button. By vendor it
-  // sits at the bottom of that vendor's card, under its items (the edit dialog is
-  // per vendor PO).
-  const renderGroupTerms = (g) => {
-    const t = termsOfGroup(g);
+  // One colour per vendor PO: the dot under each row's vendor ties rows to their PO.
+  const PO_DOT_COLORS = ["#16a34a", "#2563eb", "#d97706", "#9333ea", "#0891b2", "#e11d48"];
+  // A row's vendor (by vendor): fixed by the approved quotation → read-only;
+  // otherwise a dropdown — the item's previous vendors first, then every active
+  // vendor. Changing it moves the item to that vendor's PO.
+  const renderRowVendor = (it, g, gi) => {
+    const approvedRow = approvedById.get(String(it.indentItemId)) || it;
+    const locked = isLockedItem(it);
+    const previous = locked ? [] : previousVendorOptions(approvedRow, vendorOptions);
+    const previousIds = new Set(previous.map((o) => String(o._id)));
+    const options = locked ? [] : previous.length
+      ? [
+        ...previous.map((o) => ({ ...o, _group: "Previous vendors of this item" })),
+        ...allVendorRowOptions.filter((o) => !previousIds.has(String(o._id))),
+      ]
+      : allVendorRowOptions;
+    const current = g.vendor ? { ...g.vendor, _id: g.key } : null;
     return (
-      <Box
-        key={g.key}
-        data-testid="po-group-terms"
-        sx={{
-          display: "flex",
-          alignItems: "flex-start",
-          gap: 1,
-          border: "1px solid #e2e8f0",
-          borderRadius: "8px",
-          px: 1.5,
-          py: 0.75,
-          bgcolor: "#f8fafc",
-        }}
-      >
-        <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography variant="caption" sx={{ fontWeight: 700, color: "text.secondary" }}>
-            Terms &amp; Conditions ·{" "}
-            {t.terms?.edited ? "edited for this PO" : `default ${PO_FORMAT_LABEL.OTHER} terms`}
-          </Typography>
-          <Typography
-            variant="body2"
-            data-testid="po-group-terms-text"
-            sx={{
-              whiteSpace: "pre-line",
-              color: PFMS.ink,
-              display: "-webkit-box",
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: "vertical",
-              overflow: "hidden",
-            }}
+      <Box sx={{ minWidth: 0 }}>
+        {locked ? (
+          <Box
+            sx={{ border: "1px solid #e2e8f0", borderRadius: "8px", px: "13px", py: "7px", bgcolor: "#f8fafc" }}
+            data-testid="po-row-vendor-fixed"
           >
-            {(t.terms?.edited ? t.terms.text : termsDefaults?.OTHER) || "—"}
+            <Typography sx={{ fontWeight: 700, fontSize: "0.84rem", color: PFMS.ink }} noWrap>
+              {g.vendor?.name || "—"}
+            </Typography>
+          </Box>
+        ) : (
+          <Autocomplete
+            size="small"
+            fullWidth
+            disableClearable
+            options={options}
+            groupBy={(o) => o._group}
+            loading={vendorsLoading}
+            value={current}
+            getOptionLabel={(o) => o?.name || ""}
+            isOptionEqualToValue={(o, v) => String(o._id) === String(v._id)}
+            onChange={(_e, o) => {
+              if (o && String(o._id) !== String(g.key)) pickItemVendor(it, String(o._id));
+            }}
+            renderInput={(params) => (
+              <TextField
+                {...params}
+                placeholder="Select vendor"
+                inputProps={{ ...params.inputProps, "aria-label": `Vendor — ${it.itemName}`, "data-testid": "po-row-vendor" }}
+              />
+            )}
+          />
+        )}
+        {/* One line: which PO the row is on, and how its vendor was chosen. */}
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.6, mt: 0.25, minWidth: 0 }}>
+          <Box
+            component="span"
+            sx={{ width: 7, height: 7, borderRadius: "50%", flexShrink: 0, bgcolor: PO_DOT_COLORS[gi % PO_DOT_COLORS.length] }}
+          />
+          <Typography sx={{ fontSize: "0.68rem", color: "text.secondary", fontWeight: 600, minWidth: 0 }} noWrap>
+            PO {gi + 1} of {poGroups.length} · {g.rows.length} item{g.rows.length === 1 ? "" : "s"}
+            {locked ? (
+              <Tooltip title={VENDOR_SOURCE_LABEL[approvedRow?.vendorSource] || "Vendor fixed"}>
+                <Box component="span" sx={{ color: "#0f766e" }} data-testid="po-vendor-locked"> · Fixed by quotation</Box>
+              </Tooltip>
+            ) : isPreselectedItem(it) ? (
+              <Tooltip title={VENDOR_SOURCE_LABEL.PO_PREPARATION}>
+                <Box component="span" sx={{ color: "#0f766e" }} data-testid="po-vendor-preselected"> · Picked at 1.02</Box>
+              </Tooltip>
+            ) : null}
           </Typography>
         </Box>
-        <Button
-          size="small"
-          startIcon={<FileText size={14} />}
-          onClick={() => setTermsFor(g.key)}
-          data-testid="po-group-edit-terms"
-          sx={{ flexShrink: 0 }}
-        >
-          Edit T&amp;C
-        </Button>
       </Box>
     );
   };
+  const groupTotalOf = (g) => g.rows.reduce((sum, { it }) => sum + lineCalc(it).total, 0);
+  // Preview one vendor's PO; the checklist remembers it was opened.
+  const previewGroup = (g) => {
+    setPreviewedPos((cur) => ({ ...cur, [g.key]: true }));
+    handlePreview(g);
+  };
+  const reviewedCount = poGroups.filter((g) => reviewedPos[g.key]).length;
+  const allReviewed = poGroups.length > 0 && reviewedCount === poGroups.length;
+  // The "Items & Vendors" sheet: one row per item, every column in line. A
+  // vendor's PO fields (delivery, lead time, credit, payment terms) are shown on
+  // each of its rows and edit that one PO; Delivery Terms, Remarks and the PO
+  // total / PDF span the PO's rows.
+  // Top-aligned: every input of a row sits on one line; captions hang below it.
+  const sheetCellSx = {
+    borderBottom: "1px solid #e2e8f0",
+    px: 1,
+    py: "8px",
+    verticalAlign: "top",
+    bgcolor: "#fff",
+  };
+  const sheetHeadSx = {
+    position: "sticky",
+    top: 0,
+    zIndex: 2,
+    bgcolor: "#f8fafc",
+    borderBottom: "1px solid #e2e8f0",
+    px: 1,
+    py: 0.75,
+    textAlign: "left",
+    fontSize: "0.66rem",
+    fontWeight: 800,
+    color: PFMS.ink,
+    textTransform: "uppercase",
+    letterSpacing: "0.02em",
+    whiteSpace: "nowrap",
+  };
+  // Every column is a per-row cell of the same height (no helper lines under the
+  // inputs — a problem shows as a red border with the reason on hover). Only the
+  // PO's total + PDF spans the PO's rows. `inset`: the title starts where the
+  // input's text starts (MUI's 14px inner padding).
+  const SHEET_ROW_COLS = [
+    { key: "vendor", label: "Vendor", width: 220, inset: true },
+    { key: "edd", label: "Expected Delivery *", width: 168, inset: true },
+    { key: "lead", label: "Lead Time (Days)", width: 112, inset: true },
+    { key: "credit", label: "Credit (Days)", width: 104, inset: true },
+    { key: "pay", label: "Payment Terms", width: 170, inset: true },
+    { key: "dterms", label: "Delivery Terms", width: 180, inset: true },
+    { key: "remarks", label: "Remarks", width: 180, inset: true },
+  ];
+  const SHEET_PO_COLS = [{ key: "total", label: "PO Total · PDF", width: 150, center: true }];
   const renderVendorGroups = () => (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      {poGroups.map((g, gi) => {
-        const t = termsOfGroup(g);
-        const de = deliveryErrors(t);
-        const v = g.vendor || {};
-        const poTotal = g.rows.reduce(
-          (sum, { it }) => sum + lineCalc(it).total,
-          0,
-        );
-        const defaultLead = vendorLeadDays(v);
-        const leadNote =
-          t.leadSource === "VENDOR"
-            ? "From vendor master"
-            : defaultLead != null && parseLeadDays(t.leadTime) !== defaultLead
-              ? `Vendor default: ${defaultLead} day${defaultLead === 1 ? "" : "s"}`
-              : "";
-        return (
-          <Box
-            key={g.key}
-            data-testid="po-vendor-group"
-            sx={{
-              border: `1px solid ${alpha("#2563eb", 0.25)}`,
-              borderRadius: "10px",
-              overflow: "hidden",
-            }}
-          >
-            <Box
-              sx={{
-                px: 2,
-                py: 1.25,
-                display: "flex",
-                alignItems: "center",
-                gap: 1.5,
-                flexWrap: "wrap",
-                bgcolor: alpha("#2563eb", 0.05),
-                borderBottom: `1px solid ${alpha("#2563eb", 0.15)}`,
-              }}
-            >
-              <Building2 size={18} color="#1d4ed8" />
-              <Box sx={{ flex: 1, minWidth: 220 }}>
-                <Typography
-                  sx={{ fontWeight: 800, fontSize: "0.95rem", color: PFMS.ink }}
-                >
-                  {v.name}
-                  {poGroups.length > 1 && (
-                    <Typography
-                      component="span"
-                      sx={{
-                        ml: 1,
-                        fontSize: "0.72rem",
-                        fontWeight: 700,
-                        color: "text.secondary",
-                      }}
-                    >
-                      PO {gi + 1} of {poGroups.length}
-                    </Typography>
-                  )}
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  {[
-                    v.gstNo && `GST ${v.gstNo}`,
-                    v.location || v.address,
-                    v.phone,
-                    v.email,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || "—"}
-                </Typography>
+      {poGroups.length > 0 && (
+        <Box
+          data-testid="po-vendor-sheet"
+          sx={{ overflow: "auto", maxHeight: { md: "62vh" }, border: "1px solid #e2e8f0", borderRadius: "10px" }}
+        >
+          <Box component="table" sx={{ width: "100%", minWidth: 2390, borderCollapse: "separate", borderSpacing: 0 }}>
+            <Box component="thead">
+              <Box component="tr">
+                <Box component="th" sx={{ ...sheetHeadSx, width: 44, textAlign: "center" }}>#</Box>
+                <Box component="th" sx={{ ...sheetHeadSx, minWidth: 960, p: 0, pt: 0.75 }}>
+                  {otherHeaderRow}
+                </Box>
+                {[...SHEET_ROW_COLS, ...SHEET_PO_COLS].map((c) => (
+                  <Box
+                    component="th"
+                    key={c.key}
+                    sx={{
+                      ...sheetHeadSx,
+                      width: c.width,
+                      minWidth: c.width,
+                      ...(c.inset ? { pl: "22px" } : {}),
+                      ...(c.center ? { textAlign: "center" } : {}),
+                    }}
+                  >
+                    {c.label}
+                  </Box>
+                ))}
               </Box>
-              <Box sx={{ textAlign: "right" }}>
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  fontWeight={700}
-                >
-                  PO TOTAL
-                </Typography>
-                <Typography
-                  sx={{
-                    fontWeight: 800,
-                    color: "primary.dark",
-                    lineHeight: 1.2,
-                  }}
-                >
-                  {fmtINR(poTotal)}
-                </Typography>
-              </Box>
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<Eye size={15} />}
-                onClick={() => handlePreview(g)}
-                disabled={busy}
-              >
-                Preview PDF
-              </Button>
             </Box>
-
-            {/* This vendor's delivery and payment terms */}
-            <Grid container spacing={1.5} sx={{ px: 2, pt: 2 }}>
-              <Grid item xs={6} sm={3}>
-                <DateInputDDMMYYYY
-                  label="Expected Delivery Date"
-                  fullWidth
-                  required
-                  value={t.expectedDeliveryDate}
-                  onChange={(val) =>
-                    setGroupTerms(g, (h) => setDeliveryDate(h, val))
-                  }
-                  error={Boolean(de.edd)}
-                  helperText={de.edd}
-                  inputProps={{ "data-testid": "po-expected-delivery" }}
-                />
-              </Grid>
-              <Grid item xs={6} sm={3}>
-                <TextField
-                  label="Lead Time (Days)"
-                  fullWidth
-                  size="small"
-                  value={t.leadTime}
-                  placeholder="e.g. 7"
-                  inputProps={{
-                    inputMode: "numeric",
-                    "data-testid": "po-lead-time",
-                  }}
-                  onChange={(e) => {
-                    const raw = e.target.value.trim();
-                    if (/^\d{0,3}$/.test(raw))
-                      setGroupTerms(g, (h) => setLeadTime(h, raw));
-                  }}
-                  error={Boolean(de.lead)}
-                  helperText={de.lead || leadNote}
-                  FormHelperTextProps={{ "data-testid": "po-lead-time-hint" }}
-                />
-              </Grid>
-              <Grid item xs={6} sm={3}>
-                <TextField
-                  label="Credit Period (Days)"
-                  type="number"
-                  fullWidth
-                  size="small"
-                  value={t.creditPeriod}
-                  onChange={(e) =>
-                    setGroupTerms(g, (h) => ({
-                      ...h,
-                      creditPeriod: e.target.value,
-                    }))
-                  }
-                  inputProps={{ min: 0 }}
-                />
-              </Grid>
-              <Grid item xs={6} sm={3}>
-                <TextField
-                  label="Payment Terms"
-                  fullWidth
-                  size="small"
-                  value={t.paymentTerms}
-                  onChange={(e) =>
-                    setGroupTerms(g, (h) => ({
-                      ...h,
-                      paymentTerms: e.target.value,
-                    }))
-                  }
-                />
-              </Grid>
-              {/* This PO's own Delivery Terms / Remarks — never shared with another vendor's PO */}
-              <Grid item xs={12} sm={6}>
-                <TextField
-                  label="Delivery Terms"
-                  fullWidth
-                  size="small"
-                  value={t.deliveryTerms || ""}
-                  placeholder={`Delivery terms for ${v.name || "this vendor"}`}
-                  onChange={(e) =>
-                    setGroupTerms(g, (h) => ({
-                      ...h,
-                      deliveryTerms: e.target.value,
-                    }))
-                  }
-                  inputProps={{ maxLength: 300, "data-testid": "po-group-delivery-terms" }}
-                />
-              </Grid>
-              <Grid item xs={12} sm={6}>
-                <TextField
-                  label="Remarks"
-                  fullWidth
-                  size="small"
-                  value={t.remarks || ""}
-                  helperText="Internal note — not printed on the PO PDF"
-                  onChange={(e) =>
-                    setGroupTerms(g, (h) => ({ ...h, remarks: e.target.value }))
-                  }
-                  inputProps={{ maxLength: 1000, "data-testid": "po-group-remarks" }}
-                />
-              </Grid>
-            </Grid>
-
-            <Box sx={{ px: 1, pt: 1.5, pb: 1.5 }}>
-              {otherHeaderRow}
-              <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                {g.rows.map(({ it, idx }) =>
-                  renderOtherRow(
-                    it,
-                    idx,
-                    isLockedItem(it) ? (
-                      // Approved with the quotation at Step 1.3 — the PO must use this vendor.
-                      <Typography
-                        variant="caption"
-                        sx={{ color: "#0f766e", fontWeight: 600 }}
-                        data-testid="po-vendor-locked"
-                      >
-                        {VENDOR_SOURCE_LABEL[
-                          approvedById.get(String(it.indentItemId))
-                            ?.vendorSource
-                        ] || "Vendor fixed"}
-                      </Typography>
-                    ) : (
-                      <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-                        {isPreselectedItem(it) ? (
-                          // Picked earlier (Quote Required = No): kept unless the user changes it.
-                          <Typography
-                            variant="caption"
-                            sx={{ color: "#0f766e", fontWeight: 600 }}
-                            data-testid="po-vendor-preselected"
+            <Box component="tbody">
+              {(() => {
+                let serial = 0;
+                return poGroups.map((g, gi) => {
+                  const t = termsOfGroup(g);
+                  const de = deliveryErrors(t);
+                  const v = g.vendor || {};
+                  const span = g.rows.length;
+                  const defaultLead = vendorLeadDays(v);
+                  const leadNote =
+                    t.leadSource === "VENDOR"
+                      ? "From the vendor master"
+                      : defaultLead != null && parseLeadDays(t.leadTime) !== defaultLead
+                        ? `Vendor default: ${defaultLead} day${defaultLead === 1 ? "" : "s"}`
+                        : "";
+                  // A clear line between vendors (= between POs).
+                  const groupTop = gi > 0 ? { borderTop: `2px solid ${alpha("#2563eb", 0.3)}` } : {};
+                  return g.rows.map(({ it, idx }, ri) => {
+                    serial += 1;
+                    const cell = { ...sheetCellSx, ...(ri === 0 ? groupTop : {}) };
+                    const label = (what) => `${what} — ${v.name || "vendor"}`;
+                    return (
+                      <Box component="tr" key={`${g.key}-${idx}`} data-testid={ri === 0 ? "po-vendor-group" : undefined}>
+                        <Box component="td" sx={{ ...cell, pt: "18px", textAlign: "center", fontWeight: 700, color: "text.secondary", fontSize: "0.82rem" }}>
+                          {serial}
+                        </Box>
+                        {/* the item row adds its own 4px inside */}
+                        <Box component="td" sx={{ ...cell, px: 0, py: "4px" }}>
+                          {renderOtherRow(it, idx)}
+                        </Box>
+                        <Box component="td" sx={cell}>{renderRowVendor(it, g, gi)}</Box>
+                        <Box component="td" sx={cell}>
+                          <Tooltip title={de.edd || ""} placement="top">
+                            <Box>
+                              <DateInputDDMMYYYY
+                                fullWidth
+                                required
+                                value={t.expectedDeliveryDate}
+                                onChange={(val) => setGroupTerms(g, (h) => setDeliveryDate(h, val))}
+                                error={Boolean(de.edd)}
+                                inputProps={{ "data-testid": "po-expected-delivery", "aria-label": label("Expected delivery date") }}
+                              />
+                            </Box>
+                          </Tooltip>
+                        </Box>
+                        <Box component="td" sx={cell}>
+                          <Tooltip title={de.lead || leadNote || ""} placement="top">
+                            <TextField
+                              fullWidth
+                              size="small"
+                              value={t.leadTime}
+                              placeholder="e.g. 7"
+                              inputProps={{ inputMode: "numeric", "data-testid": "po-lead-time", "aria-label": label("Lead time in days") }}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                if (/^\d{0,3}$/.test(raw)) setGroupTerms(g, (h) => setLeadTime(h, raw));
+                              }}
+                              error={Boolean(de.lead)}
+                            />
+                          </Tooltip>
+                        </Box>
+                        <Box component="td" sx={cell}>
+                          <TextField
+                            type="number"
+                            fullWidth
+                            size="small"
+                            value={t.creditPeriod}
+                            onChange={(e) => setGroupTerms(g, (h) => ({ ...h, creditPeriod: e.target.value }))}
+                            inputProps={{ min: 0, "aria-label": label("Credit period in days") }}
+                          />
+                        </Box>
+                        <Box component="td" sx={cell}>
+                          <TextField
+                            fullWidth
+                            size="small"
+                            value={t.paymentTerms}
+                            placeholder="e.g. 30 days"
+                            onChange={(e) => setGroupTerms(g, (h) => ({ ...h, paymentTerms: e.target.value }))}
+                            inputProps={{ "aria-label": label("Payment terms") }}
+                          />
+                        </Box>
+                        <Box component="td" sx={cell}>
+                          <TextField
+                            fullWidth
+                            size="small"
+                            value={t.deliveryTerms || ""}
+                            placeholder="e.g. Door delivery"
+                            onChange={(e) => setGroupTerms(g, (h) => ({ ...h, deliveryTerms: e.target.value }))}
+                            inputProps={{ maxLength: 300, "data-testid": "po-group-delivery-terms", "aria-label": label("Delivery terms") }}
+                          />
+                        </Box>
+                        <Box component="td" sx={cell}>
+                          <Tooltip title="Internal note — not printed on the PO PDF" placement="top">
+                            <TextField
+                              fullWidth
+                              size="small"
+                              value={t.remarks || ""}
+                              placeholder="Internal note"
+                              onChange={(e) => setGroupTerms(g, (h) => ({ ...h, remarks: e.target.value }))}
+                              inputProps={{ maxLength: 1000, "data-testid": "po-group-remarks", "aria-label": label("Remarks, internal") }}
+                            />
+                          </Tooltip>
+                        </Box>
+                        {ri === 0 && (
+                          <Box
+                            component="td"
+                            rowSpan={span}
+                            sx={{ ...cell, verticalAlign: "middle", borderLeft: "1px solid #e2e8f0", textAlign: "center", bgcolor: alpha("#2563eb", 0.03) }}
                           >
-                            {VENDOR_SOURCE_LABEL.PO_PREPARATION}
-                          </Typography>
-                        ) : null}
-                        <Button
-                          size="small"
-                          onClick={() => pickItemVendor(it, "")}
-                          data-testid="po-change-vendor"
-                          sx={{
-                            minWidth: 0,
-                            py: 0,
-                            px: 0.5,
-                            fontSize: "0.68rem",
-                            fontWeight: 700,
-                            textTransform: "none",
-                          }}
-                        >
-                          Change vendor
-                        </Button>
+                            <Typography sx={{ fontWeight: 800, color: "primary.dark", fontSize: "0.95rem", lineHeight: 1.2 }}>
+                              {fmtINR(groupTotalOf(g))}
+                            </Typography>
+                            <Typography sx={{ fontSize: "0.66rem", color: "text.secondary", fontWeight: 600, mb: 0.5 }}>
+                              PO {gi + 1} · {span} item{span === 1 ? "" : "s"}
+                            </Typography>
+                            <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 0.25 }}>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<Eye size={14} />}
+                                onClick={() => previewGroup(g)}
+                                disabled={busy}
+                                sx={{ whiteSpace: "nowrap", py: 0.25 }}
+                              >
+                                Preview PDF
+                              </Button>
+                              <Button
+                                size="small"
+                                startIcon={<FileText size={13} />}
+                                onClick={() => setTermsFor(g.key)}
+                                data-testid="po-group-edit-terms"
+                                sx={{ minWidth: 0, px: 0.5, py: 0, fontSize: "0.7rem", whiteSpace: "nowrap" }}
+                              >
+                                {t.terms?.edited ? "T&C edited" : "Edit T&C"}
+                              </Button>
+                            </Box>
+                          </Box>
+                        )}
                       </Box>
-                    ),
-                  ),
-                )}
-              </Box>
+                    );
+                  });
+                });
+              })()}
             </Box>
-
-            {/* This vendor's own Terms & Conditions — label, summary and Edit T&C */}
-            <Box sx={{ px: 2, pb: 2 }}>{renderGroupTerms(g)}</Box>
           </Box>
-        );
-      })}
-
+        </Box>
+      )}
       {unassignedGroup && (
         <Box
           data-testid="po-no-vendor-group"
@@ -2692,6 +2712,68 @@ const PurchaseOrderFormDrawer = ({
           })}
         </Box>
       )}
+      {/* Review checklist — preview each PO, tick it; Send for PO Release needs every PO ticked. */}
+      {poGroups.length > 0 && (isCreate || isRevise) && (
+        <Box
+          data-testid="po-review-checklist"
+          sx={{ border: `1px solid ${alpha("#16a34a", 0.35)}`, borderRadius: "10px", overflow: "hidden" }}
+        >
+          <Box sx={{ px: 2, py: 1, bgcolor: alpha("#16a34a", 0.06), display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+            <ClipboardCheck size={17} color="#15803d" />
+            <Typography sx={{ fontWeight: 800, fontSize: "0.9rem", color: "#14532d", flex: 1, minWidth: 220 }}>
+              Review checklist — preview each PO, then tick it as reviewed
+            </Typography>
+            <Chip
+              size="small"
+              data-testid="po-review-count"
+              label={`${reviewedCount} of ${poGroups.length} reviewed`}
+              color={allReviewed ? "success" : "default"}
+              sx={{ fontWeight: 700 }}
+            />
+          </Box>
+          {poGroups.map((g, gi) => (
+            <Box
+              key={g.key}
+              data-testid="po-review-check-row"
+              sx={{ display: "flex", alignItems: "center", gap: 1.5, px: 2, py: 0.75, borderTop: "1px solid #e2e8f0", flexWrap: "wrap" }}
+            >
+              <FormControlLabel
+                sx={{ flex: "1 1 320px", m: 0, alignItems: "center" }}
+                control={(
+                  <Checkbox
+                    size="small"
+                    checked={Boolean(reviewedPos[g.key])}
+                    onChange={(e) => setReviewedPos((cur) => ({ ...cur, [g.key]: e.target.checked }))}
+                    inputProps={{ "data-testid": "po-review-check" }}
+                  />
+                )}
+                label={(
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography sx={{ fontWeight: 700, fontSize: "0.84rem", color: PFMS.ink }}>
+                      PO {gi + 1} · {g.vendor?.name || "—"}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      {g.rows.length} item{g.rows.length === 1 ? "" : "s"} · {fmtINR(groupTotalOf(g))}
+                      {" · "}
+                      {previewedPos[g.key] ? "PDF previewed" : "PDF not previewed yet"}
+                    </Typography>
+                  </Box>
+                )}
+              />
+              <Button
+                size="small"
+                variant={previewedPos[g.key] ? "text" : "outlined"}
+                startIcon={<Eye size={14} />}
+                onClick={() => previewGroup(g)}
+                disabled={busy}
+                sx={{ whiteSpace: "nowrap" }}
+              >
+                Preview PDF
+              </Button>
+            </Box>
+          ))}
+        </Box>
+      )}
     </Box>
   );
 
@@ -2699,7 +2781,7 @@ const PurchaseOrderFormDrawer = ({
     <Dialog
       open={open}
       onClose={() => onClose?.(false)}
-      maxWidth="lg"
+      maxWidth={groupMode ? "xl" : "lg"}
       fullWidth
       PaperProps={{
         sx: {
@@ -2755,18 +2837,19 @@ const PurchaseOrderFormDrawer = ({
         sx={{
           flexGrow: 1,
           overflowY: "auto",
-          p: 3,
+          p: groupMode ? 2 : 3,
           display: "flex",
           flexDirection: "column",
-          gap: 2.5,
+          gap: groupMode ? 1.5 : 2.5,
           bgcolor: PFMS.canvas,
         }}
       >
         {/* Source + vendor */}
-        <Paper elevation={0} sx={SECTION}>
+        <Paper elevation={0} sx={groupMode ? SECTION_COMPACT : SECTION}>
           <Typography
             sx={{
-              display: "flex",
+              // By vendor the two fields speak for themselves — no card title.
+              display: groupMode ? "none" : "flex",
               alignItems: "center",
               gap: 1,
               mb: 2,
@@ -2776,14 +2859,14 @@ const PurchaseOrderFormDrawer = ({
           >
             <FileText size={18} />{" "}
             {groupMode
-              ? "Items & Vendors"
+              ? "Purchase Order Details"
               : approvedItemMode
                 ? "Approved Item(s) & Vendor"
                 : isRevise
                   ? "Revised Items & Vendor"
                   : "Source Indent & Vendor"}
           </Typography>
-          <Grid container spacing={2}>
+          <Grid container spacing={groupMode ? 1.5 : 2}>
             <Grid item xs={12} sm={groupMode ? 3 : 4}>
               <TextField
                 select
@@ -2794,9 +2877,11 @@ const PurchaseOrderFormDrawer = ({
                 onChange={(e) => handleFormatChange(e.target.value)}
                 disabled={isEdit || isRevise}
                 helperText={
-                  isJsl
-                    ? "JSL — grade/width/finish + discount pricing"
-                    : "Other — standard item / rate"
+                  groupMode
+                    ? undefined
+                    : isJsl
+                      ? "JSL — grade/width/finish + discount pricing"
+                      : "Other — standard item / rate"
                 }
               >
                 <MenuItem value="OTHER">Other</MenuItem>
@@ -2967,7 +3052,7 @@ const PurchaseOrderFormDrawer = ({
                       placeholder="Select one or more approved items"
                       helperText={
                         groupMode
-                          ? "Items of different vendors can go together — one PO is made for each vendor"
+                          ? undefined
                           : assignedVendorId
                             ? `Showing the items assigned to ${assignedVendors.find((g) => g.vendorId === assignedVendorId)?.vendorName || "this vendor"}`
                             : "Item-wise PO — only approved, not-yet-PO'd items are listed"
@@ -3196,7 +3281,7 @@ const PurchaseOrderFormDrawer = ({
 
         {/* Header / terms — by vendor it follows the items and holds only what all
             the POs share; each vendor's dates and payment terms sit in its card. */}
-        <Paper elevation={0} sx={{ ...SECTION, order: groupMode ? 2 : 0 }}>
+        <Paper elevation={0} sx={{ ...(groupMode ? SECTION_COMPACT : SECTION), order: groupMode ? 2 : 0 }}>
           <Box
             sx={{
               display: "flex",
@@ -3373,27 +3458,28 @@ const PurchaseOrderFormDrawer = ({
         </Paper>
 
         {/* Items — by vendor, one card per vendor (one PO each) */}
-        <Paper elevation={0} sx={{ ...SECTION, order: groupMode ? 1 : 0 }}>
+        <Paper elevation={0} sx={{ ...(groupMode ? SECTION_COMPACT : SECTION), order: groupMode ? 1 : 0 }}>
           <Box
             sx={{
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              mb: 1.5,
+              mb: groupMode ? 1 : 1.5,
             }}
           >
             <Typography
               sx={{
-                fontWeight: 700,
-                color: "#b45309",
+                fontWeight: groupMode ? 800 : 700,
+                fontSize: groupMode ? "1.05rem" : undefined,
+                color: groupMode ? "primary.dark" : "#b45309",
                 display: "flex",
                 alignItems: "center",
                 gap: 1,
               }}
             >
-              <Plus size={18} />{" "}
+              {groupMode ? <FileText size={18} /> : <Plus size={18} />}{" "}
               {groupMode
-                ? `Items by Vendor${poGroups.length > 1 ? ` — ${poGroups.length} POs` : ""}`
+                ? `Items & Vendors${poGroups.length > 1 ? ` · ${poGroups.length} POs` : ""}`
                 : `Items${approvedItemMode ? " (from selected approved items)" : ""}`}
             </Typography>
             {/* In approved-item mode the rows are driven by the picker, so no manual add. */}
@@ -4368,14 +4454,28 @@ const PurchaseOrderFormDrawer = ({
           bgcolor: "#fff",
         }}
       >
-        <Box sx={{ flex: "1 1 260px", minWidth: 0 }}>
-          <Typography variant="caption" color="text.secondary" display="block">
-            {groupMode && poGroups.length > 1
-              ? `${poGroups.length} POs · `
-              : ""}
-            {validItems.length} item(s) · {fmtINR(totals.grand)}
-          </Typography>
-          {isCreate && (
+        <Box
+          sx={{
+            flex: "1 1 260px",
+            minWidth: 0,
+            px: 2,
+            py: 1.1,
+            borderRadius: "10px",
+            bgcolor: alpha("#2563eb", 0.06),
+            border: `1px solid ${alpha("#2563eb", 0.12)}`,
+          }}
+          data-testid="po-footer-summary"
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Info size={18} color="#2563eb" style={{ flexShrink: 0 }} />
+            <Typography sx={{ fontWeight: 700, color: PFMS.ink, fontSize: "0.95rem" }}>
+              {validItems.length} item{validItems.length === 1 ? "" : "s"}
+              {groupMode && poGroups.length > 1 ? ` · ${poGroups.length} POs` : ""}
+              {" · Total Amount: "}
+              <Box component="span" sx={{ fontWeight: 800, color: "primary.dark" }}>{fmtINR(totals.grand)}</Box>
+            </Typography>
+          </Box>
+          {isCreate && !groupMode && (
             <Typography
               variant="caption"
               color={canDirectSave ? "text.secondary" : "warning.dark"}
@@ -4383,8 +4483,8 @@ const PurchaseOrderFormDrawer = ({
               data-testid="po-save-mode-note"
             >
               {canDirectSave
-                ? "Save as Draft keeps it with you · Submit sends it to PO Approval · Save PO Directly approves it now with the final PO number"
-                : "Save as Draft keeps it with you (not in PO Approval) · Submit for Approval sends it to PO Approval — approval stays a separate step"}
+                ? "Save as Draft keeps it with you · Send for PO Release approves it now — it waits in 1.04 to be released · Save PO Directly also approves your own rate changes"
+                : "Save as Draft keeps it with you · Send for PO Release approves it now — it waits in 1.04 to be released (a new-vendor PO or a rate change still needs approval first)"}
             </Typography>
           )}
           {rateChangeCount > 0 && (
@@ -4398,7 +4498,7 @@ const PurchaseOrderFormDrawer = ({
               will go to Rate Change Approvals
               {isCreate && canDirectSave
                 ? " (Save PO Directly approves them now)"
-                : " — the PO waits for them before it can be approved"}
+                : " — the PO waits for them before it can be released"}
             </Typography>
           )}
         </Box>
@@ -4442,7 +4542,7 @@ const PurchaseOrderFormDrawer = ({
           )}
           {isCreate || isRevise ? (
             <>
-              <Tooltip title="Keeps an editable draft (temporary DRAFT number) with you — it is not sent to PO Approval until you submit it.">
+              <Tooltip title="Keeps an editable draft (temporary DRAFT number) with you — nothing is sent until you send it for PO release.">
                 <span>
                   <Button
                     variant="outlined"
@@ -4462,7 +4562,9 @@ const PurchaseOrderFormDrawer = ({
                   </Button>
                 </span>
               </Tooltip>
-              <Tooltip title="Review, then send to PO Approval. Submitting does not approve the PO.">
+              <Tooltip title={groupMode && poGroups.length > 0 && !allReviewed
+                ? `Tick every PO in the review checklist first (${reviewedCount} of ${poGroups.length} reviewed)`
+                : "Approves the PO now and puts it in 1.04 to be released to the supplier. A new-vendor PO or a rate change still needs approval first."}>
                 <span>
                   <Button
                     variant={canDirectSave && !isRevise ? "outlined" : "contained"}
@@ -4474,12 +4576,12 @@ const PurchaseOrderFormDrawer = ({
                       )
                     }
                     onClick={() => handleSubmit("SUBMIT")}
-                    disabled={busy}
+                    disabled={busy || (groupMode && poGroups.length > 0 && !allReviewed)}
                     data-testid="po-submit-for-approval"
                   >
                     {manyPos
-                      ? `Submit ${poGroups.length} POs for Approval`
-                      : "Submit for Approval"}
+                      ? `Send ${poGroups.length} POs for PO Release`
+                      : "Send for PO Release"}
                   </Button>
                 </span>
               </Tooltip>
@@ -4537,7 +4639,7 @@ const PurchaseOrderFormDrawer = ({
                   disabled={saving || previewing}
                   data-testid="po-save-and-submit"
                 >
-                  Save &amp; Submit for Approval
+                  Save &amp; Send for PO Release
                 </Button>
               )}
             </>
@@ -4583,14 +4685,14 @@ const PurchaseOrderFormDrawer = ({
         );
       })()}
 
-      {/* Review before Submit for Approval / Save PO Directly */}
+      {/* Review before Send for PO Release / Save PO Directly */}
       {review && (() => {
         const list = groupMode
           ? poGroups.map((g) => ({ key: g.key, p: groupPayload(g), total: g.rows.reduce((s, { it }) => s + lineCalc(it).total, 0) }))
           : [{ key: "one", p: buildPayload(), total: totals.grand }];
         const direct = review.saveMode === "DIRECT";
         const grand = list.reduce((s, x) => s + x.total, 0);
-        const verb = isEdit ? "saved and submitted" : direct ? "created and approved" : "submitted for approval";
+        const verb = isEdit ? "saved and sent for PO release" : direct ? "created and approved" : "sent for PO release";
         return (
           <Dialog open onClose={() => !busy && setReview(null)} maxWidth="md" fullWidth data-testid="po-review-dialog">
             <DialogTitle sx={{ fontWeight: 800 }}>
@@ -4602,7 +4704,7 @@ const PurchaseOrderFormDrawer = ({
                 {" · "}{fmtINR(grand)}
                 {direct
                   ? ". Each gets its final PO number now."
-                  : ". Approval stays a separate step — submitting does not approve."}
+                  : ". Each is approved now and waits in 1.04 to be released — a new-vendor PO or a rate change still needs approval first."}
               </Typography>
               <Box sx={{ display: "flex", flexDirection: "column", gap: 1.25 }}>
                 {list.map(({ key, p, total }, i) => (
@@ -4637,7 +4739,7 @@ const PurchaseOrderFormDrawer = ({
                 disabled={busy}
                 data-testid="po-review-confirm"
               >
-                {direct ? "Confirm & Save Directly" : isEdit ? "Confirm & Submit" : `Confirm & Submit ${list.length === 1 ? "PO" : `${list.length} POs`}`}
+                {direct ? "Confirm & Save Directly" : isEdit ? "Confirm & Send" : `Confirm & Send ${list.length === 1 ? "PO" : `${list.length} POs`} for Release`}
               </Button>
             </DialogActions>
           </Dialog>

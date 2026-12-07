@@ -8,7 +8,7 @@ import {
 import { DataGrid } from '@mui/x-data-grid';
 import { alpha } from '@mui/material/styles';
 import {
-  Search, Plus, Eye, Pencil, CheckCircle2, FileDown,
+  Search, Plus, Eye, Pencil, CheckCircle2, FileDown, Upload,
   ReceiptText, Hourglass, BadgeCheck, Wallet, CheckCheck, Banknote,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -202,13 +202,25 @@ const VendorInvoiceList = () => {
       } },
     { field: 'poNumber', headerName: 'PO', width: 130, renderCell: (p) => <Typography variant="body2" color="text.secondary">{p.value || '—'}</Typography> },
     { field: 'vendorName', headerName: 'VENDOR', flex: 1, minWidth: 150, renderCell: (p) => <Typography variant="body2" fontWeight={600} noWrap>{p.value || '—'}</Typography> },
+    // Invoice uploaded? — View it, or Upload it (Edit) while the invoice can still change.
+    { field: 'invoiceDocument', headerName: 'INVOICE COPY', width: 120, sortable: false, filterable: false,
+      renderCell: (p) => {
+        if (p.value?.fileUrl) {
+          return <Button size="small" startIcon={<FileDown size={14} />} onClick={(e) => { e.stopPropagation(); onDoc(p.row); }} sx={{ fontWeight: 700, px: 0.5 }}>View</Button>;
+        }
+        if (['DRAFT', 'RECEIVED', 'APPROVED', 'PAYMENT_PENDING'].includes(p.row.invoiceStatus)) {
+          return <Button size="small" variant="outlined" color="warning" startIcon={<Upload size={14} />} data-testid="invoice-upload"
+            onClick={(e) => { e.stopPropagation(); onEdit(p.row); }} sx={{ fontWeight: 700, px: 1, minHeight: 28, fontSize: '0.72rem' }}>Upload</Button>;
+        }
+        return <Typography variant="body2" color="text.disabled">—</Typography>;
+      } },
     { field: 'invoiceAmount', headerName: 'INVOICE AMT', width: 120, align: 'right', headerAlign: 'right', renderCell: (p) => fmtINR(p.value) },
     { field: 'advancePaid', headerName: 'ADVANCE', width: 110, align: 'right', headerAlign: 'right', renderCell: (p) => <Typography variant="body2" sx={{ color: '#0f766e' }}>{fmtINR(p.value)}</Typography> },
     { field: 'netPayableAmount', headerName: 'NET PAYABLE', width: 125, align: 'right', headerAlign: 'right', renderCell: (p) => <Typography variant="body2" fontWeight={700} sx={{ color: '#b45309' }}>{fmtINR(p.value)}</Typography> },
     { field: 'invoiceStatus', headerName: 'STATUS', width: 160, renderCell: (p) => <InvoiceStatusChip status={p.value} /> },
-    { field: 'voucher', headerName: 'VOUCHER', width: 160, sortable: false, filterable: false,
-      renderCell: (p) => <InvoiceVoucherCell row={p.row} /> },
     ...stepTimingColumns(),
+    { field: 'voucher', headerName: 'VOUCHER (1.11)', width: 160, sortable: false, filterable: false,
+      renderCell: (p) => <InvoiceVoucherCell row={p.row} /> },
     // Eye = quick view (popup, the list stays put); ⋮ holds View (the full page,
     // also the row click) and the row's other actions. Pinned to the right.
     rowActionsColumn((p) => (
@@ -222,9 +234,9 @@ const VendorInvoiceList = () => {
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, ...pfmsPageSx }}>
       <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, justifyContent: 'space-between', alignItems: { xs: 'flex-start', md: 'center' }, gap: 2 }}>
-        <Typography sx={pfmsTitleSx}>Vendor Invoices & Payments ({stats.total || 0})</Typography>
+        <Typography sx={pfmsTitleSx}>Vendor Invoices ({stats.total || 0})</Typography>
         <Box sx={{ display: 'flex', flexWrap: 'nowrap', gap: 1, flexShrink: 0, '& .MuiButton-root': { whiteSpace: 'nowrap', minWidth: 'max-content', height: 36, px: 1.75, borderRadius: 1.5, fontSize: '0.8125rem', fontWeight: 600, textTransform: 'none' } }}>
-          <Button variant="outlined" startIcon={<Banknote size={16} />} onClick={() => navigate('/procurement/vouchers')}>All Vouchers</Button>
+          <Button variant="outlined" startIcon={<Banknote size={16} />} onClick={() => navigate('/purchase-fms/payment-vouchers')}>Vouchers (1.11)</Button>
           <Button variant="contained" startIcon={<Plus size={16} />} onClick={() => { setEditInv(null); setFormOpen(true); }}>New Invoice</Button>
         </Box>
       </Box>

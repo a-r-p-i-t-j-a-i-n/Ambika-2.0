@@ -47,7 +47,7 @@ const SectionCard = ({ icon, title, children }) => (
 const IncomingQCDetail = () => {
   const { id } = useParams();
   const navigate = useNavigate();
-  const goBack = useSmartBack('/purchase-fms/grn?view=qc');
+  const goBack = useSmartBack('/purchase-fms/incoming-qc?view=records');
   const { enqueueSnackbar } = useSnackbar();
 
   const { data, isLoading } = useGetIncomingQcByIdQuery(id);
@@ -74,7 +74,7 @@ const IncomingQCDetail = () => {
     return (
       <Box sx={{ p: 4, textAlign: 'center' }}>
         <Typography variant="h6">Incoming QC not found</Typography>
-        <Button startIcon={<ArrowLeft size={16} />} onClick={() => navigate('/purchase-fms/grn?view=qc')}>Back to list</Button>
+        <Button startIcon={<ArrowLeft size={16} />} onClick={() => navigate('/purchase-fms/incoming-qc?view=records')}>Back to list</Button>
       </Box>
     );
   }

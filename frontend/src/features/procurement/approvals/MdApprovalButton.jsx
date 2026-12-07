@@ -15,7 +15,10 @@ const MdApprovalButton = () => {
   const isMd = useSelector((s) => isMdUser(s.auth.user));
   const { data } = useGetMdApprovalsQuery({ limit: 1 }, { skip: !isMd });
   if (!isMd) return null;
-  const pending = data?.data?.summary?.pending || 0;
+  // The MD's own sign-offs still open (GRN / Bill Passing Voucher / PI advance) —
+  // the dashboard's Pending card also counts POs, invoices and rate changes.
+  const summary = data?.data?.summary || {};
+  const pending = summary.mdSignPending ?? summary.pending ?? 0;
 
   return (
     <Button

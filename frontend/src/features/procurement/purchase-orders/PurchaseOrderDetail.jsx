@@ -9,7 +9,7 @@ import {
 import {
   ArrowLeft, Pencil, CheckCircle2, Send, FileDown, Ban, ShoppingBag,
   Building2, FileText, Truck, PhoneCall, PackageCheck, Eye, CircleSlash,
-  RotateCcw, GitBranch, AlertTriangle, ClipboardCheck,
+  RotateCcw, GitBranch, AlertTriangle, ClipboardCheck, Wallet,
 } from 'lucide-react';
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
@@ -374,16 +374,16 @@ const PurchaseOrderDetail = () => {
     // cannot be approved until then (the server refuses).
     if (isDraft && awaitsSubmission(po)) {
       return {
-        tone: 'info', text: 'This PO is saved as a draft. Review it and submit it for approval — it is not in PO Approval yet.',
+        tone: 'info', text: 'This PO is saved as a draft. Review it and send it for PO release — it is approved as it is sent (a new-vendor PO or a rate change still needs approval first).',
         primary: {
-          label: 'Submit for Approval',
+          label: 'Send for PO Release',
           icon: submittingPo ? <CircularProgress size={14} color="inherit" /> : <Send size={16} />,
           disabled: submittingPo,
           onClick: async () => {
             try {
-              await submitPo({ id: po._id }).unwrap();
-              enqueueSnackbar(`${poDisplayNumber(po)} submitted — it now waits in PO Approval`, { variant: 'success' });
-            } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to submit the PO', { variant: 'error' }); }
+              const res = await submitPo({ id: po._id }).unwrap();
+              enqueueSnackbar(res?.message || `${poDisplayNumber(po)} sent for PO release`, { variant: 'success' });
+            } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to send the PO', { variant: 'error' }); }
           },
         },
       };
@@ -413,14 +413,16 @@ const PurchaseOrderDetail = () => {
           primary: { label: followUpPrimary.label, icon: followUpPrimary.icon, onClick: followUpPrimary.onClick, disabled: followUpPrimary.disabled },
         };
       }
-      // A created PI still awaiting its ordinary approval is the only PI state
-      // that blocks GRN (see grnGateMet / isPiSettledForGrn). An approved PI's
-      // advance payment waits for the MD on its own and never holds GRN back.
+      // A created PI not yet in Advance Payment is the only PI state that
+      // blocks GRN (see grnGateMet / isPiSettledForGrn). There is no PI
+      // approval: with its document it goes to Advance Payment, whose MD
+      // approval waits on its own and never holds GRN back.
       if (livePi && canApprovePi) {
-        return {
-          tone: 'warning', text: 'The Proforma Invoice is waiting for approval.',
-          primary: { label: 'Approve PI', icon: <CheckCircle2 size={16} />, onClick: () => setPiApprovalOpen(true) },
-        };
+        return livePi.piDocument?.fileUrl
+          ? { tone: 'warning', text: 'The Proforma Invoice has its document — send it to Advance Payment (no approval needed).',
+            primary: { label: 'Send to Advance Payment', icon: <Wallet size={16} />, onClick: () => setPiApprovalOpen(true) } }
+          : { tone: 'warning', text: 'Upload the PI document — the PI then goes to Advance Payment by itself.',
+            primary: { label: 'Open PI', icon: <Eye size={16} />, onClick: () => navigate(`/procurement/proforma-invoices/${livePi._id}`) } };
       }
       const advancePending = livePi?.piStatus === 'READY_FOR_ADVANCE_PAYMENT';
       if (livePi && !advancePending && livePi.piStatus !== 'PAYMENT_COMPLETED') {
@@ -746,8 +748,8 @@ const PurchaseOrderDetail = () => {
                 {livePi && (
                   <Button size="small" variant="outlined" startIcon={<Eye size={14} />} onClick={() => navigate(`/procurement/proforma-invoices/${livePi._id}`)}>View PI</Button>
                 )}
-                {canApprovePi && (
-                  <Button size="small" variant="outlined" color="success" startIcon={<CheckCircle2 size={14} />} onClick={() => setPiApprovalOpen(true)}>Approve PI</Button>
+                {canApprovePi && livePi.piDocument?.fileUrl && (
+                  <Button size="small" variant="outlined" startIcon={<Wallet size={14} />} onClick={() => setPiApprovalOpen(true)}>Send to Advance Payment</Button>
                 )}
                 {canMarkPiNotRequired && (
                   <Button size="small" variant="outlined" color="warning" startIcon={<CircleSlash size={14} />} onClick={() => setPiNotReqOpen(true)}>Mark PI Not Required</Button>

@@ -6,8 +6,8 @@ import {
 } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
 import {
-  Search, Plus, Eye, Pencil, CheckCircle2, XCircle, Ban,
-  FileDown, ReceiptText, Hourglass, BadgeCheck, Wallet, CircleSlash,
+  Search, Plus, Eye, Pencil, Ban,
+  FileDown, ReceiptText, Hourglass, BadgeCheck, Wallet, CircleSlash, Upload,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
@@ -37,7 +37,7 @@ import RowActionsCell from '../components/RowActionsCell';
 import RowActionsMenu from '../components/RowActionsMenu';
 import { usePermissions } from '../../../hooks/usePermission';
 import useRecordDelete from '../components/useRecordDelete';
-import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx } from '../components/rowActionsColumn';
+import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx, rowActionsWidth } from '../components/rowActionsColumn';
 const sumQty = (items, key) => (items || []).reduce((s, it) => s + (Number(it[key]) || 0), 0);
 
 const ProformaInvoiceList = () => {
@@ -62,14 +62,15 @@ const ProformaInvoiceList = () => {
   const secondaryCount = [vendorFilter, from, to].filter(Boolean).length;
   const clearSecondary = () => { setVendorFilter(null); setFrom(''); setTo(''); resetPage(); };
   // KPI cards filter by exactly what they count (proformaInvoice.service
-  // getStats). "Pending Approval" = PENDING approval and not cancelled (a
-  // cancelled PI keeps its approvalStatus), sent as every other PI status.
+  // getStats). There is no PI approval: "Pending" = not yet with Advance
+  // Payment (a draft without its document) and not cancelled (a cancelled PI
+  // keeps its approvalStatus); "Sent to Advance" = moved on to Step 1.7.
   const kpi = useKpiFilter({
     statusFilter, setStatusFilter, resetPage,
     defs: {
       total:     {},
-      pending:   { params: { approvalStatus: 'PENDING', piStatus: PI_STATUSES.filter((s) => s !== 'CANCELLED').join(',') }, label: 'PENDING APPROVAL' },
-      approved:  { params: { approvalStatus: 'APPROVED' }, label: 'ALL APPROVED PIs' },
+      pending:   { params: { approvalStatus: 'PENDING', piStatus: PI_STATUSES.filter((s) => s !== 'CANCELLED').join(',') }, label: 'PENDING — NOT YET IN ADVANCE PAYMENT' },
+      approved:  { params: { approvalStatus: 'APPROVED' }, label: 'SENT TO ADVANCE PAYMENT' },
       ready:     { status: 'READY_FOR_ADVANCE_PAYMENT' },
       cancelled: { status: 'CANCELLED' },
     },
@@ -133,7 +134,8 @@ const ProformaInvoiceList = () => {
     const editable = ['DRAFT', 'RECEIVED'].includes(r.piStatus) && r.approvalStatus !== 'APPROVED';
     if (editable) {
       a.push({ key: 'edit', label: 'Edit Draft', icon: <Pencil size={16} />, fn: () => onEdit(r) });
-      a.push({ key: 'approve', label: 'Approve / Reject', icon: <CheckCircle2 size={16} />, fn: () => onApprove(r) });
+      // An older PI (saved before "no PI approval") still waiting with its document.
+      if (r.piDocument?.fileUrl) a.push({ key: 'approve', label: 'Send to Advance Payment', icon: <Wallet size={16} />, fn: () => onApprove(r) });
     }
     if (r.piStatus !== 'CANCELLED') {
       a.push({ key: 'cancel', label: 'Cancel', icon: <Ban size={16} />, fn: () => onCancel(r) });
@@ -178,12 +180,33 @@ const ProformaInvoiceList = () => {
     { field: 'piStatus', headerName: 'STATUS', width: 150,
       renderCell: (p) => <PiStatusChip status={p.value} /> },
     ...stepTimingColumns(),
-    // Eye = quick view (popup, the list stays put); ⋮ holds View (the full page,
-    // also the row click) and the row's other actions. Pinned to the right.
-    rowActionsColumn((p) => (
-      <RowActionsCell rowId={p.row._id} label={p.row.piNumber}
-        onQuickView={() => setQuickRow(p.row)} onMenu={(e) => openMenu(e, p.row)} />
-    )),
+    // [the row's next step] [eye — quick view] [⋮ — View (the full page, also
+    // the row click) and the rest]. Pinned to the right. The only next step
+    // here is Upload PI, for a draft without its document: saved with it, the
+    // PI goes to Advance Payment by itself (no PI approval, nothing to send).
+    // A PI already holding its document moves on by itself — on save, and the
+    // backend moves older ones at startup (sendWaitingPisToAdvance).
+    rowActionsColumn((p) => {
+      const r = p.row;
+      const waiting = ['DRAFT', 'RECEIVED'].includes(r.piStatus) && r.approvalStatus !== 'APPROVED';
+      const next = waiting && !r.piDocument?.fileUrl
+        ? { label: 'Upload PI', icon: <Upload size={14} />, fn: () => onEdit(r), testId: 'pi-row-upload' }
+        : null;
+      return (
+        <RowActionsCell rowId={r._id} label={r.piNumber}
+          onQuickView={() => setQuickRow(r)} onMenu={(e) => openMenu(e, r)}>
+          {next ? (
+            <Button size="small" variant="contained" disableElevation startIcon={next.icon}
+              onClick={(e) => { e.stopPropagation(); next.fn(); }}
+              data-testid={next.testId} aria-label={`${next.label} ${r.piNumber}`}
+              sx={{ px: 1, py: 0.25, minHeight: 30, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
+              {next.label}
+            </Button>
+          ) : null}
+        </RowActionsCell>
+      );
+    // Room for the row's Upload PI button.
+    }, { width: rowActionsWidth(104) }),
   ];
 
   return (
@@ -193,7 +216,7 @@ const ProformaInvoiceList = () => {
         <Box>
           <Typography sx={pfmsTitleSx}>PI Forms ({stats.total || 0})</Typography>
           <Typography sx={{ ...pfmsSubtitleSx, mt: 0.25 }}>
-            Step 1.6 · Proforma Invoice management — prerequisite for advance payment
+            Step 1.6 · Proforma Invoice — save the vendor's PI with its document and it goes straight to Advance Payment (1.07)
           </Typography>
         </Box>
         <Button variant="contained" startIcon={<Plus size={16} />} onClick={() => { setEditPi(null); setFormOpen(true); }}>
@@ -204,8 +227,8 @@ const ProformaInvoiceList = () => {
       {/* KPIs */}
       <Box sx={pfmsKpiRowSx(5)}>
         <PfmsKpiCard icon={<ReceiptText size={20} />} label="Total PI"          value={stats.total}           color="#2563eb" {...kpiCard('total')} />
-        <PfmsKpiCard icon={<Hourglass size={20} />}   label="Pending Approval"  value={stats.pendingApproval} color="#b45309" {...kpiCard('pending')} />
-        <PfmsKpiCard icon={<BadgeCheck size={20} />}  label="Approved"          value={stats.approved}        color="#0f766e" {...kpiCard('approved')} />
+        <PfmsKpiCard icon={<Hourglass size={20} />}   label="Pending"           value={stats.pendingApproval} color="#b45309" {...kpiCard('pending')} />
+        <PfmsKpiCard icon={<BadgeCheck size={20} />}  label="Sent to Advance"   value={stats.approved}        color="#0f766e" {...kpiCard('approved')} />
         <PfmsKpiCard icon={<Wallet size={20} />}      label="Ready For Payment" value={stats.readyForPayment} color="#16a34a" {...kpiCard('ready')} />
         <PfmsKpiCard icon={<CircleSlash size={20} />} label="Cancelled"         value={stats.cancelled}       color="#be123c" {...kpiCard('cancelled')} />
         <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />

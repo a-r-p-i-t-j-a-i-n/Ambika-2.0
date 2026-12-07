@@ -4,6 +4,7 @@ import { rateChangeService, RATE_APPROVER_PERMISSIONS } from './rateChange.servi
 import { selfApprovalBlock } from './rateChange.rules.js';
 import { canDecideAs } from '../approvers/purchaseApprovers.js';
 import { newVendorPoApprovalService } from '../approvers/newVendorPoApproval.js';
+import { approveForRelease } from '../purchase-order/poSendForRelease.js';
 
 // The approval permissions, or being the MD / the purchase approver.
 const canApprove = (req) => canDecideAs(req, RATE_APPROVER_PERMISSIONS);
@@ -62,6 +63,8 @@ export const rateChangeController = {
 
   approve: withConflictData(async (req, res) => {
     const data = await rateChangeService.approve(req.params.id, req.body, req.user);
+    // The PO that waited on this rate change goes on to release once nothing else holds it.
+    if (data?.poId) await approveForRelease(data.poId, req.user);
     res.json(ApiResponse.ok(`Rate change ${data.requestNumber} approved — vendor rate and PO updated`, data));
   }),
 

@@ -7,7 +7,7 @@ import {
 } from '@mui/material';
 import {
   ArrowLeft, Pencil, CheckCircle2, Ban, ReceiptText, Building2, FileText,
-  ShoppingBag, Wallet, FileDown,
+  ShoppingBag, Wallet, FileDown, Upload,
 } from 'lucide-react';
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
@@ -80,6 +80,7 @@ const ProformaInvoiceDetail = () => {
 
   const editable = ['DRAFT', 'RECEIVED'].includes(pi.piStatus) && pi.approvalStatus !== 'APPROVED';
   const cancellable = pi.piStatus !== 'CANCELLED';
+  const hasDocument = Boolean(pi.piDocument?.fileUrl);
 
   const handleCancel = async () => {
     try { await cancelPi({ id: pi._id }).unwrap(); enqueueSnackbar('PI cancelled', { variant: 'info' }); }
@@ -92,14 +93,22 @@ const ProformaInvoiceDetail = () => {
   const mdCleared = pi.mdApprovalStatus === 'MD_APPROVED';
   const nextStep = (() => {
     if (pi.piStatus === 'CANCELLED') return null;
+    // No PI approval: a PI with its document goes straight to Advance Payment
+    // (backend piAdvanceRule.js). A draft only needs its document; a PI saved
+    // with a document before that rule needs one "Send to Advance Payment".
+    if (editable && !hasDocument) {
+      return { tone: 'info', title: 'Next: upload the PI document (Step 1.6)',
+        desc: "Attach the vendor's PI document — the PI then goes to Advance Payment (Step 1.07) by itself.",
+        primary: { label: 'Upload PI Document', icon: <Upload size={16} />, onClick: () => setFormOpen(true) } };
+    }
     if (editable) {
-      return { tone: 'info', title: 'Next: approve this Proforma Invoice (Step 1.6)',
-        desc: 'Review the PI document and items, then approve it to proceed to advance payment.',
-        primary: { label: 'Approve / Reject', icon: <CheckCircle2 size={16} />, onClick: () => setApprovalOpen(true) },
+      return { tone: 'info', title: 'Next: send this PI to Advance Payment (Step 1.07)',
+        desc: 'The PI document is uploaded — send it on to Advance Payment. No approval is needed.',
+        primary: { label: 'Send to Advance Payment', icon: <Wallet size={16} />, onClick: () => setApprovalOpen(true) },
         secondary: { label: 'Edit', onClick: () => setFormOpen(true) } };
     }
     if (pi.piStatus === 'READY_FOR_ADVANCE_PAYMENT' && !mdCleared) {
-      return { tone: 'warn', title: 'PI approved — the advance payment waits for MD approval',
+      return { tone: 'warn', title: 'In Advance Payment (Step 1.07) — the payment waits for MD approval',
         desc: pi.mdApprovalStatus === 'READY_FOR_MD_APPROVAL'
           ? 'The Managing Director must approve this PI before any advance is paid.'
           : 'This PI has not been sent to the MD yet — it is sent automatically the first time a payment is attempted.',
@@ -108,7 +117,7 @@ const ProformaInvoiceDetail = () => {
           : { label: 'Record Advance Payment', icon: <Wallet size={16} />, onClick: () => setPaymentOpen(true) } };
     }
     if (pi.piStatus === 'READY_FOR_ADVANCE_PAYMENT') {
-      return { tone: 'success', title: 'PI approved — next: record the advance payment (Step 1.7)',
+      return { tone: 'success', title: 'In Advance Payment — next: record the advance payment (Step 1.07)',
         desc: 'Record the advance payment against this PI. GRN does not wait for it.',
         primary: { label: 'Record Advance Payment', icon: <Wallet size={16} />, onClick: () => setPaymentOpen(true) } };
     }
@@ -135,7 +144,7 @@ const ProformaInvoiceDetail = () => {
             <Typography sx={{ fontSize: '1.15rem', fontWeight: 800, color: PFMS.ink }}>{pi.piNumber}</Typography>
             <Chip size="small" label={pi.uniqueCode} variant="outlined" sx={{ fontWeight: 700 }} />
             <PiStatusChip status={pi.piStatus} />
-            <PiApprovalChip status={pi.approvalStatus} />
+            {pi.approvalStatus === 'REJECTED' && <PiApprovalChip status={pi.approvalStatus} />}
           </Box>
           <Typography variant="body2" color="text.secondary">
             {pi.vendorName} · PO {pi.poNumber || '—'} · {fmtDate(pi.piDate)}
@@ -150,7 +159,11 @@ const ProformaInvoiceDetail = () => {
             </Button>
           )}
           {editable && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
-          {editable && <Button variant="contained" color="success" startIcon={<CheckCircle2 size={16} />} onClick={() => setApprovalOpen(true)}>Approve / Reject</Button>}
+          {editable && hasDocument && (
+            <Button variant="contained" startIcon={<Wallet size={16} />} onClick={() => setApprovalOpen(true)} data-testid="pi-detail-send">
+              Send to Advance Payment
+            </Button>
+          )}
           {pi.piStatus === 'READY_FOR_ADVANCE_PAYMENT' && (
             <Button variant="contained" startIcon={<Wallet size={16} />} onClick={() => setPaymentOpen(true)}>
               Record Advance Payment
@@ -252,14 +265,19 @@ const ProformaInvoiceDetail = () => {
 
         {/* Approval history */}
         <Grid item xs={12} md={6}>
-          <SectionCard icon={<CheckCircle2 size={18} />} title="Approval History">
+          {/* No PI approval any more: approvedBy/At record who sent it to Advance Payment. */}
+          <SectionCard icon={<CheckCircle2 size={18} />} title="Sent to Advance Payment">
             <Grid container spacing={2}>
-              <Grid item xs={6} sm={4}><Field label="Status" value={<PiApprovalChip status={pi.approvalStatus} />} /></Grid>
+              <Grid item xs={6} sm={4}><Field label="Status" value={
+                pi.approvalStatus === 'APPROVED' ? 'Sent to Advance Payment'
+                  : pi.approvalStatus === 'REJECTED' ? <PiApprovalChip status={pi.approvalStatus} />
+                    : (hasDocument ? 'Not sent yet' : 'Waiting for the PI document')
+              } /></Grid>
               {pi.approvedBy ? (
                 <>
-                  <Grid item xs={6} sm={4}><Field label="Approved By" value={pi.approvedBy} /></Grid>
-                  <Grid item xs={6} sm={4}><Field label="Approved At" value={fmtDate(pi.approvedAt)} /></Grid>
-                  {pi.approvalRemarks ? <Grid item xs={12}><Field label="Approval Remarks" value={pi.approvalRemarks} /></Grid> : null}
+                  <Grid item xs={6} sm={4}><Field label="Sent By" value={pi.approvedBy} /></Grid>
+                  <Grid item xs={6} sm={4}><Field label="Sent At" value={fmtDate(pi.approvedAt)} /></Grid>
+                  {pi.approvalRemarks ? <Grid item xs={12}><Field label="Remarks" value={pi.approvalRemarks} /></Grid> : null}
                 </>
               ) : null}
               {pi.rejectedBy ? (
@@ -287,7 +305,7 @@ const ProformaInvoiceDetail = () => {
               </Box>
             ) : (
               <Typography variant="body2" color="text.disabled">
-                No document uploaded yet — required before this PI can be approved.
+                No document uploaded yet — once it is uploaded the PI goes to Advance Payment (Step 1.07).
               </Typography>
             )}
           </SectionCard>

@@ -50,6 +50,7 @@ export const PO_PI_STATUS = {
 // Advance payment lifecycle (independent of PI presence).
 export const PO_ADVANCE_PAYMENT_STATUS = {
   NOT_STARTED:  'NOT_STARTED',
+  PART_PAID:    'PART_PAID',    // some advance paid, balance still due — the follow-up may start (poPiRequired.js)
   COMPLETED:    'COMPLETED',
   NOT_REQUIRED: 'NOT_REQUIRED', // set when PI is marked Not Required
 };
@@ -219,6 +220,16 @@ const vendorPurchaseOrderSchema = new Schema({
     decidedById: { type: Schema.Types.ObjectId, ref: 'User' },
     decidedAt:   { type: Date, default: null },
     remarks:     { type: String, trim: true, default: '' },
+    // Signature / stamp images applied by this approval (immutable versions —
+    // approvals/signatureAsset.model.js). The PDF of an approved PO prints these,
+    // never later defaults. Absent on POs approved before it existed.
+    signatory: {
+      recordedAt:       { type: Date },
+      signatureAssetId: { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion' },
+      signatureSha256:  { type: String, trim: true },
+      stampAssetId:     { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion' },
+      stampSha256:      { type: String, trim: true },
+    },
   },
 
   // ── Release information ──
@@ -241,6 +252,10 @@ const vendorPurchaseOrderSchema = new Schema({
   // GRNs can never both receive the same remaining quantity (see grn.service).
   grnPostingLockAt:     { type: Date, default: null },
   expectedDeliveryDate: { type: Date, default: null }, // poDate + leadTimeDays (legacy fallback: releasedAt + leadTime)
+
+  // ── Step 1.4 — "PI Required?" (poPiRequired.js): No = Release → Follow-up → GRN; Yes = Release →
+  // PI (1.06) → Advance (1.07) → Follow-up (1.05) → GRN. Set on the PO list / Bulk Release.
+  piRequired:   { type: Boolean, default: false, index: true },
 
   // ── Step 1.6 — proforma invoice linkage (additive) ──
   piStatus:     { type: String, enum: Object.values(PO_PI_STATUS), default: PO_PI_STATUS.NOT_RECEIVED, index: true },

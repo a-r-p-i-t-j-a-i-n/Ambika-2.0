@@ -59,8 +59,10 @@ const STEPS = {
     title: 'Receive Quote & Make Comparative',
     subtitle: 'Collect vendor quotations for approved indents, or mark the quotation as not required',
     stateOf: (r) => {
-      // Held: items unticked in Receive Quote — the whole indent waits here.
-      if (r.overallStatus === 'QUOTE_PENDING') return r.quoteComparativeStep?.hold ? 'HOLD' : 'PENDING';
+      // Held: items unticked in Receive Quote wait here (the ticked ones may have
+      // moved on already) — until resumed, whatever the indent's status.
+      if (r.quoteComparativeStep?.hold && r.overallStatus !== 'CLOSED') return 'HOLD';
+      if (r.overallStatus === 'QUOTE_PENDING') return 'PENDING';
       return isQuoteNotRequired(r) ? 'NOT_REQUIRED' : 'DONE';
     },
     tileKeys: ['ALL', 'PENDING', 'HOLD', 'DONE', 'NOT_REQUIRED'],
