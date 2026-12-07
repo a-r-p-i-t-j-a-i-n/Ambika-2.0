@@ -51,6 +51,7 @@ const TurnoverCalculator   = lazyWithRetry(() => import('./features/pricing/Turn
 const PricingDocuments     = lazyWithRetry(() => import('./features/pricing/PricingDocuments'));
 const PricingAnalytics     = lazyWithRetry(() => import('./features/pricing/PricingAnalytics'));
 const ItemHistoryMaster    = lazyWithRetry(() => import('./features/pricing/itemHistory/ItemHistoryMaster'));
+const PcDashboard          = lazyWithRetry(() => import('./features/pc-dashboard/PcDashboard'));
 const QuotesList           = lazyWithRetry(() => import('./features/quotes/QuotesList'));
 const QuoteDetail          = lazyWithRetry(() => import('./features/quotes/QuoteDetail'));
 const FmsMyTasks           = lazyWithRetry(() => import('./features/o2d-fms/MyTasksWorkspace'));
@@ -404,6 +405,10 @@ function App() {
               {/* FMS step-wise doers — config (fms.manageDoers) + doer task lists */}
               <Route path="/fms/doer-assignment" element={<RequirePermission slug="fms.manageDoers" fallback="inline"><FmsDoerAssignment /></RequirePermission>} />
               <Route path="/fms/my-tasks" element={<FmsTasksPage />} />
+              {/* FMS Doer Tracker (was PC Dashboard) — read-only view of every doer's Purchase FMS + O2D tasks. */}
+              <Route path="/fms/doer-tracker" element={<RequirePermission slugs={['fms.manageDoers', 'o2dfms.manage']} fallback="inline"><PcDashboard /></RequirePermission>} />
+              {/* Old name / link of the same page. */}
+              <Route path="/pc-dashboard" element={<Navigate to="/fms/doer-tracker" replace />} />
 
               {/* Purchase FMS — Purchase Indents */}
               <Route path="/procurement/indents" element={<IndentList />} />

@@ -10,7 +10,7 @@ import {
   Menu as MenuIcon, Mail, LayoutDashboard, ShoppingCart, Truck, FileText, Package,
   Users, UserCog, LogOut, CalendarPlus, CalendarDays, Radar, ChevronRight, ChevronLeft, ChevronDown, ShieldCheck,
   IndianRupee, Calculator, FileSignature, FilePen, ClipboardCheck, FolderOpen, BarChart3, Tag,
-  Workflow, ListChecks, Gauge, SlidersHorizontal, ClipboardList, Trophy, PhoneCall, LayoutGrid,
+  Workflow, ListChecks, Activity, Gauge, SlidersHorizontal, ClipboardList, Trophy, PhoneCall, LayoutGrid,
   ReceiptText, FileSpreadsheet,
   Boxes, PackagePlus, PackageMinus, History, Layers, Recycle, PackageCheck, Factory,
   Cpu, HardHat, Disc3, ListOrdered, Building2, Scale,
@@ -28,6 +28,7 @@ import { usePermissions } from '../hooks/usePermission';
 import AmbikaLogo from '../assets/ambikalogo.jpeg';
 import NotificationBell from '../features/notifications/NotificationBell';
 import { isEmbedded } from '../utils/embed';
+import ReturnToTracker from '../features/pc-dashboard/ReturnToTracker';
 
 // Loaded the first time someone opens it, so it adds nothing to every page.
 const StockCorrectionDrawer = lazy(() => import('../features/ims/StockCorrectionDrawer'));
@@ -237,6 +238,9 @@ const navSectionsSimple = [
   {
     title: '',
     items: [
+      // FMS Doer Tracker (was PC Dashboard) — every doer's Purchase FMS + O2D tasks; at
+      // the top (client request). Managers only, like the data it reads.
+      { text: 'FMS Doer Tracker', icon: <Activity size={19} />, path: '/fms/doer-tracker', perm: ['fms.manageDoers', 'o2dfms.manage'] },
       // Every FMS step waiting on this person — its own row, not inside FMS
       // (client request).
       { text: 'My FMS Tasks', icon: <ListChecks size={19} />, path: '/fms/my-tasks' },
@@ -472,6 +476,7 @@ const PAGE_TITLES = {
   '/pricing/documents':      'Pricing Documents',
   '/pricing/analytics':      'Pricing Analytics',
   '/pricing/item-history':   'Item History Master',
+  '/fms/doer-tracker':       'FMS Doer Tracker',
   '/quotes':                 'Quotes',
   '/split-fms/o2d':          'O2D Splits',
   '/split-fms/purchase':     'Purchase Splits',
@@ -582,7 +587,7 @@ const MainLayout = () => {
     // Clone sections (and their item arrays) so we can splice without mutating
     // the static navSections definition.
     // Items may carry `perm` — drop them (at any depth) for users without it.
-    const allowed = (it) => !it.perm || isRoot || can(it.perm);
+    const allowed = (it) => !it.perm || isRoot || (Array.isArray(it.perm) ? canAny(...it.perm) : can(it.perm));
     const prune = (items) => items.filter(allowed).map((it) => (it.children ? { ...it, children: prune(it.children) } : it));
     const out = navSections.map((s) => ({ ...s, items: prune(s.items) }));
 
@@ -1187,6 +1192,7 @@ const MainLayout = () => {
     return (
       <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
         <Box component="main" sx={{ width: '100%', minWidth: 0 }}>
+          <ReturnToTracker />
           <Suspense fallback={<AppLoader />}><Outlet /></Suspense>
         </Box>
         {correctionDrawer}
@@ -1300,6 +1306,8 @@ const MainLayout = () => {
       >
         {/* A page still loading shows the page skeleton here, inside the layout
             (sidebar and header stay), instead of blanking the whole app. */}
+        {/* "← Back to FMS Doer Tracker" — only after opening a step from it. */}
+        <ReturnToTracker />
         <Suspense fallback={<AppLoader />}><Outlet /></Suspense>
       </Box>
 
