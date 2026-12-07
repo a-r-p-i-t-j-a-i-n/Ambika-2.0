@@ -470,6 +470,7 @@ const PAGE_TITLES = {
   '/pricing/calculator':     'Turnover Calculator',
   '/pricing/documents':      'Pricing Documents',
   '/pricing/analytics':      'Pricing Analytics',
+  '/pricing/item-history':   'Item History Master',
   '/quotes':                 'Quotes',
   '/split-fms/o2d':          'O2D Splits',
   '/split-fms/purchase':     'Purchase Splits',
@@ -584,9 +585,43 @@ const MainLayout = () => {
     const prune = (items) => items.filter(allowed).map((it) => (it.children ? { ...it, children: prune(it.children) } : it));
     const out = navSections.map((s) => ({ ...s, items: prune(s.items) }));
 
-    // Ambika 2.0: the permission-driven groups below (Tasks, O2D FMS, Pricing
-    // & Revenue, Access Control / Employees) are part of the FULL 1.0 nav and
-    // stay hidden until SHOW_FULL_NAV is flipped back on.
+    // ── Pricing & Revenue — everything collapsed under ONE dropdown ──
+    // Un-hidden in Ambika 2.0: built BEFORE the SHOW_FULL_NAV gate so it shows
+    // when Ambika 2.0 is opened on its own. Still permission-gated per item
+    // (pricing.view / pricing.approve / quotes.view). To hide it again, move
+    // this block back below the gate.
+    const pricingChildren = [];
+    if (can('pricing.view') || isRoot) {
+      pricingChildren.push({ text: 'Selling Price', icon: <Tag size={17} />,          path: '/pricing',                stream: 'SELLING' });
+      pricingChildren.push({ text: 'RM Cost',       icon: <ShoppingCart size={17} />, path: '/pricing?stream=RM_COST', stream: 'RM_COST' });
+    }
+    if (can('pricing.approve') || isRoot) {
+      pricingChildren.push({
+        text: 'Approval Inbox',
+        icon: (
+          <Badge color="warning" variant={pendingCount > 0 ? 'standard' : 'dot'} badgeContent={pendingCount} invisible={pendingCount === 0} overlap="circular">
+            <ClipboardCheck size={17} />
+          </Badge>
+        ),
+        path: '/pricing/approvals',
+      });
+    }
+    if (can('pricing.view') || isRoot) pricingChildren.push({ text: 'Turnover Calculator', icon: <Calculator size={17} />, path: '/pricing/calculator' });
+    if (can('pricing.view') || isRoot) pricingChildren.push({ text: 'Documents',           icon: <FolderOpen size={17} />, path: '/pricing/documents' });
+    if (can('pricing.view') || isRoot) pricingChildren.push({ text: 'Analytics',           icon: <BarChart3 size={17} />,  path: '/pricing/analytics' });
+    if (can('pricing.view') || isRoot) pricingChildren.push({ text: 'Item History Master', icon: <History size={17} />,    path: '/pricing/item-history' });
+    if (can('quotes.view')  || isRoot) pricingChildren.push({ text: 'Quotes',              icon: <FileSignature size={17} />, path: '/quotes' });
+    if (can('quotes.view')  || isRoot) pricingChildren.push({ text: 'Saved Drafts',        icon: <FilePen size={17} />,       path: '/quotes/drafts' });
+    if (pricingChildren.length > 0) {
+      // Title-less section: the single expandable row IS the label, keeping it clean.
+      out.push({ title: '', items: [
+        { text: 'Pricing & Revenue', icon: <IndianRupee size={19} />, path: '/pricing', children: pricingChildren },
+      ]});
+    }
+
+    // Ambika 2.0: the remaining permission-driven groups below (Tasks, O2D FMS,
+    // Access Control / Employees) are part of the FULL 1.0 nav and stay hidden
+    // until SHOW_FULL_NAV is flipped back on.
     if (!SHOW_FULL_NAV) return out;
 
     // ── Tasks + O2D FMS — two sibling collapsible groups under "O2D Pipeline" ──
@@ -635,34 +670,7 @@ const MainLayout = () => {
       }
     }
 
-    // ── Pricing & Revenue — everything collapsed under ONE dropdown ──
-    const pricingChildren = [];
-    if (can('pricing.view') || isRoot) {
-      pricingChildren.push({ text: 'Selling Price', icon: <Tag size={17} />,          path: '/pricing',                stream: 'SELLING' });
-      pricingChildren.push({ text: 'RM Cost',       icon: <ShoppingCart size={17} />, path: '/pricing?stream=RM_COST', stream: 'RM_COST' });
-    }
-    if (can('pricing.approve') || isRoot) {
-      pricingChildren.push({
-        text: 'Approval Inbox',
-        icon: (
-          <Badge color="warning" variant={pendingCount > 0 ? 'standard' : 'dot'} badgeContent={pendingCount} invisible={pendingCount === 0} overlap="circular">
-            <ClipboardCheck size={17} />
-          </Badge>
-        ),
-        path: '/pricing/approvals',
-      });
-    }
-    if (can('pricing.view') || isRoot) pricingChildren.push({ text: 'Turnover Calculator', icon: <Calculator size={17} />, path: '/pricing/calculator' });
-    if (can('pricing.view') || isRoot) pricingChildren.push({ text: 'Documents',           icon: <FolderOpen size={17} />, path: '/pricing/documents' });
-    if (can('pricing.view') || isRoot) pricingChildren.push({ text: 'Analytics',           icon: <BarChart3 size={17} />,  path: '/pricing/analytics' });
-    if (can('quotes.view')  || isRoot) pricingChildren.push({ text: 'Quotes',              icon: <FileSignature size={17} />, path: '/quotes' });
-    if (can('quotes.view')  || isRoot) pricingChildren.push({ text: 'Saved Drafts',        icon: <FilePen size={17} />,       path: '/quotes/drafts' });
-    if (pricingChildren.length > 0) {
-      // Title-less section: the single expandable row IS the label, keeping it clean.
-      out.push({ title: '', items: [
-        { text: 'Pricing & Revenue', icon: <IndianRupee size={19} />, path: '/pricing', children: pricingChildren },
-      ]});
-    }
+    // ── Pricing & Revenue — moved ABOVE the SHOW_FULL_NAV gate (see top of memo) ──
 
     // Administration
     const adminItems = [];
