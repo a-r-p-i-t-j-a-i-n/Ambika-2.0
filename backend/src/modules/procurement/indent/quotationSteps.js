@@ -11,14 +11,16 @@
  *
  * States per step:
  *   PENDING       waiting for this step's doer
+ *   HOLD          1.2 only: the doer put items on hold — the whole indent waits
+ *                 at Step 1.2 (still QUOTE_PENDING, its doer task stays open)
  *   DONE          1.2: quotation received (Yes) · 1.3: quotation approved
  *   NOT_REQUIRED  1.2: "Quote Not Required" · 1.3: skipped because of that
- * The three states partition every approved indent (1.2) / every indent past
- * Step 1.2 (1.3), so the state counts always add up to the step's total.
+ * The states partition every approved indent (1.2) / every indent past Step 1.2
+ * (1.3; HOLD is always 0 there), so the state counts add up to the step's total.
  */
 
 export const QUOTATION_FMS_STEPS = ['QUOTE_COMPARATIVE', 'QUOTATION_APPROVAL'];
-export const QUOTATION_STEP_STATES = ['PENDING', 'DONE', 'NOT_REQUIRED'];
+export const QUOTATION_STEP_STATES = ['PENDING', 'HOLD', 'DONE', 'NOT_REQUIRED'];
 
 // Doer-task sources (fmsCatalog) — unchanged values, now shared with the lists.
 export const QUOTE_COMPARATIVE_PENDING = { overallStatus: 'QUOTE_PENDING' };
@@ -44,6 +46,10 @@ const NOT_QUOTE_NOT_REQUIRED = { $nor: QUOTE_NOT_REQUIRED.$or };
 
 const APPROVED = { approvalStatus: 'APPROVED' };
 const PAST_STEP_12 = { overallStatus: { $ne: 'QUOTE_PENDING' } };
+// Step 1.2 on hold (still QUOTE_PENDING) vs waiting normally.
+const ON_HOLD_12 = { 'quoteComparativeStep.hold': true };
+const NOT_ON_HOLD_12 = { 'quoteComparativeStep.hold': { $ne: true } };
+const NOTHING = { approvalStatus: { $in: [] } }; // matches no document
 
 /**
  * Mongo filter for the indents shown at `fmsStep` in `stepState` (no state =
@@ -52,7 +58,8 @@ const PAST_STEP_12 = { overallStatus: { $ne: 'QUOTE_PENDING' } };
 export const quotationStepFilter = (fmsStep, stepState) => {
   if (fmsStep === 'QUOTE_COMPARATIVE') {
     switch (stepState) {
-      case 'PENDING':      return { $and: [APPROVED, QUOTE_COMPARATIVE_PENDING] };
+      case 'PENDING':      return { $and: [APPROVED, QUOTE_COMPARATIVE_PENDING, NOT_ON_HOLD_12] };
+      case 'HOLD':         return { $and: [APPROVED, QUOTE_COMPARATIVE_PENDING, ON_HOLD_12] };
       case 'NOT_REQUIRED': return { $and: [APPROVED, PAST_STEP_12, QUOTE_NOT_REQUIRED] };
       case 'DONE':         return { $and: [APPROVED, PAST_STEP_12, NOT_QUOTE_NOT_REQUIRED] };
       default:             return { $and: [APPROVED] };
@@ -62,6 +69,7 @@ export const quotationStepFilter = (fmsStep, stepState) => {
     const pending = { 'quotationApprovalStep.skipped': { $ne: true }, ...QUOTATION_APPROVAL_PENDING };
     switch (stepState) {
       case 'PENDING':      return { $and: [APPROVED, pending] };
+      case 'HOLD':         return NOTHING; // Step 1.3 has its own item-wise hold (approvalProgress.js), not this state
       case 'NOT_REQUIRED': return { $and: [APPROVED, PAST_STEP_12, { 'quotationApprovalStep.skipped': true }] };
       case 'DONE':         return {
         $and: [APPROVED, PAST_STEP_12, { 'quotationApprovalStep.skipped': { $ne: true } }, { $nor: [pending] }],

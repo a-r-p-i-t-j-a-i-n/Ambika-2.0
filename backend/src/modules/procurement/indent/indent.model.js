@@ -163,6 +163,14 @@ const quoteComparativeStepSchema = new Schema({
   actualAt:   { type: Date, default: null },
   updatedBy:  { type: Schema.Types.ObjectId, ref: 'User' },
   remarks:    { type: String, trim: true, default: '' },
+  // Hold: the doer unticked one or more items in Receive Quote — the WHOLE indent
+  // waits at Step 1.2 (statusDone stays null, overallStatus stays QUOTE_PENDING,
+  // the doer task stays open) until every item is ticked and submitted, which
+  // clears these. Saved quotation files of the ticked items are kept meanwhile.
+  hold:        { type: Boolean, default: false },
+  heldItemIds: { type: [Schema.Types.ObjectId], default: [] },
+  holdAt:      { type: Date, default: null },
+  holdBy:      { type: Schema.Types.ObjectId, ref: 'User', default: null },
 }, { _id: false });
 
 // Step 1.3 — per-vendor approved line item.

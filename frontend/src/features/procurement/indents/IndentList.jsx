@@ -31,6 +31,13 @@ import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLab
 import { O2dStatusPill } from '../../o2d-fms/components/O2dUi';
 import IndentFormDrawer from './IndentFormDrawer';
 import IndentApprovalDialog from './IndentApprovalDialog';
+import IndentApprovalViewDialog from './IndentApprovalViewDialog';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
+import { pfmsPremiumGridSx, pfmsRowClassName } from '../components/pfmsPremiumGrid';
+import PfmsRowLegend from '../components/PfmsRowLegend';
+import { isStepOverdue } from '../components/stepTimingColumns';
+import IndentApprovalButton, { APPROVAL_BUTTON_WIDTH } from './IndentApprovalButton';
 import QuoteComparativeDialog from './QuoteComparativeDialog';
 import QuotationApprovalDialog from './QuotationApprovalDialog';
 import BulkIndentApprovalDialog from './BulkIndentApprovalDialog';
@@ -42,7 +49,7 @@ import RowActionsCell from '../components/RowActionsCell';
 import RowActionsMenu from '../components/RowActionsMenu';
 import { usePermissions } from '../../../hooks/usePermission';
 import useRecordDelete from '../components/useRecordDelete';
-import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx } from '../components/rowActionsColumn';
+import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx, rowActionsWidth } from '../components/rowActionsColumn';
 import IndentQuickViewDialog from './IndentQuickViewDialog';
 // The indent's workflow stage (the Stage filter), mirroring the backend enum
 // INDENT_OVERALL_STATUS (indent.model.js) in its own order.
@@ -154,9 +161,8 @@ const GridFooter = ({ page, pageSize, total, pageSizeOptions, onPageChange, onPa
   );
 };
 
-// A barely-there tint on alternate rows — enough to track a long row across
-// 13 columns, not enough to read as a second surface colour.
-const ALT_ROW_BG = '#fbfcfe';
+// Light row colour per approval state (the thin edge on the left of a row).
+const APPROVAL_TONE = { DRAFT: 'slate', PENDING_APPROVAL: 'amber', APPROVED: 'green', REJECTED: 'red' };
 
 
 const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
@@ -223,6 +229,7 @@ const IndentList = () => {
 
   // Row action menu
   const [quickIndent, setQuickIndent] = useState(null); // row whose quick view is open
+  const [approvalViewIndent, setApprovalViewIndent] = useState(null); // row whose approval details are open
   const menuRef = useRef(null); // the ⋮ menu — RowActionsMenu owns its open state
 
   const queryArgs = {
@@ -241,6 +248,9 @@ const IndentList = () => {
   const anyFilterActive = Boolean(search || approvalStatus || overallStatus || department || requestType || from || to);
   const { data: statsRes } = useGetIndentStatsQuery();
   const stats = statsRes?.data || {};
+  // Overdue card: every indent whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/indents', tag: 'Indent' });
+  const toFirstPage = () => setPaginationModel((m) => ({ ...m, page: 0 }));
 
   const rows = useMemo(() => data?.data || [], [data]);
   // The filtered total, straight from the server. The header count used to read
@@ -406,10 +416,14 @@ const IndentList = () => {
       valueGetter: (_v, row) => row.quotationApprovalStep?.actualAt || '',
       renderCell: (p) => <Typography variant="body2" color="text.secondary">{p.value ? fmtDate(p.value) : '—'}</Typography> },
     ...stepTimingColumns(),
+    // Approval (Step 1.1A) beside the eye and ⋮: Approve opens the same
+    // Approve / Reject dialog as the ⋮ menu; a decided indent shows its approval.
     rowActionsColumn((p) => (
       <RowActionsCell rowId={p.row._id} label={p.row.indentNumber}
-        onQuickView={() => setQuickIndent(p.row)} onMenu={(e) => openMenu(e, p.row)} />
-    )),
+        onQuickView={() => setQuickIndent(p.row)} onMenu={(e) => openMenu(e, p.row)}>
+        <IndentApprovalButton indent={p.row} onApprove={onApprove} onView={setApprovalViewIndent} />
+      </RowActionsCell>
+    ), { width: rowActionsWidth(APPROVAL_BUTTON_WIDTH) }),
   ];
 
   // The summary row doubles as a status filter — clicking a tile applies the
@@ -462,10 +476,11 @@ const IndentList = () => {
             label={k.label}
             value={k.value}
             color={k.color}
-            active={k.active}
-            onClick={() => { k.apply(); setPaginationModel((m) => ({ ...m, page: 0 })); }}
+            active={k.active && !od.active}
+            onClick={() => { od.clear(); k.apply(); toFirstPage(); }}
           />
         ))}
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); toFirstPage(); }} />
       </Box>
 
       {/* Filters */}
@@ -612,19 +627,26 @@ const IndentList = () => {
         </MenuItem>
       </Menu>
 
+      {/* Overdue filter on → what the table shows; else the row colour key. */}
+      {od.active
+        ? <OverdueBanner od={od} noun="indents" onClear={() => { od.clear(); toFirstPage(); }} />
+        : <PfmsRowLegend sx={{ px: 0.5 }} tones={[{ tone: 'slate', label: 'Draft' }, { tone: 'amber', label: 'Pending approval' }, { tone: 'green', label: 'Approved' }, { tone: 'red', label: 'Rejected' }]} />}
+
       {/* Grid */}
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 360, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <DataGrid
-          rows={rows}
+          rows={od.active ? od.pageRows(paginationModel) : rows}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No indents yet' }) }}
+          loading={od.active ? od.isFetching && !od.rows.length : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue indents' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No indents yet' }) }}
           paginationMode="server"
-          rowCount={filteredTotal || 0}
+          rowCount={od.active ? od.total : filteredTotal || 0}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps}
+          // After rowNav (which sets its own row class): keep both.
+          getRowClassName={(p) => [rowNav.gridProps.getRowClassName?.(p), pfmsRowClassName(APPROVAL_TONE[p.row.approvalStatus], isStepOverdue(p.row))].filter(Boolean).join(' ')}
           {...rowActionsGridProps}
           pageSizeOptions={PAGE_SIZE_OPTIONS}
           checkboxSelection
@@ -641,21 +663,15 @@ const IndentList = () => {
             footer: {
               page: paginationModel.page,
               pageSize: paginationModel.pageSize,
-              total: filteredTotal || 0,
+              total: od.active ? od.total : filteredTotal || 0,
               pageSizeOptions: PAGE_SIZE_OPTIONS,
               onPageChange: (page) => setPaginationModel((m) => ({ ...m, page })),
               onPageSizeChange: (pageSize) => setPaginationModel({ page: 0, pageSize }),
             },
           }}
-          sx={[{
-            border: 0,
-            flexGrow: 1,
-            // Auto row height: keep cells vertically centred with a little padding
-            // so multi-item Product lists aren't cramped.
-            '& .MuiDataGrid-cell': { display: 'flex', alignItems: 'center', py: 0.5 },
-            '& .MuiDataGrid-row:nth-of-type(even)': { bgcolor: ALT_ROW_BG },
-            '& .MuiDataGrid-row:nth-of-type(even):hover': { bgcolor: PFMS.surfaceAlt },
-          }, rowNavigationGridSx, rowActionsGridSx]}
+          // Premium look (soft header, quiet zebra, status edge, overdue tint) —
+          // auto row height keeps multi-item Product lists uncramped.
+          sx={[pfmsPremiumGridSx, { flexGrow: 1 }, rowNavigationGridSx, rowActionsGridSx]}
         />
       </Paper>
 
@@ -672,6 +688,7 @@ const IndentList = () => {
         onReceiveQuote={(ind) => { setBulkOpen(false); setActiveIndent(ind); setComparativeOpen(true); }} />
       <PurchaseOrderFormDrawer open={poDrawerOpen} presetIndent={poPresetIndent} onClose={() => { setPoDrawerOpen(false); setPoPresetIndent(null); }} />
       <IndentQuickViewDialog indent={quickIndent} onClose={() => setQuickIndent(null)} />
+      <IndentApprovalViewDialog indent={approvalViewIndent} onClose={() => setApprovalViewIndent(null)} />
     </Box>
   );
 };

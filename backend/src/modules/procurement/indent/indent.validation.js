@@ -212,6 +212,8 @@ export const quoteComparativeSchema = Joi.object({
   vendors:    Joi.array().items(vendorQuote).default([]),
   actualAt:   Joi.date().allow('', null),
   remarks:    Joi.string().trim().max(1000).allow('', null),
+  // Items unticked in Receive Quote → the whole indent goes on Hold at Step 1.2.
+  heldItemIds: Joi.array().items(objectId).default([]),
 });
 
 // ── Step 1.3 — per-vendor approved line item ─────────────────

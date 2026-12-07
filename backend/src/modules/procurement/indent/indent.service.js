@@ -514,7 +514,7 @@ export const indentService = {
     });
     QUOTATION_FMS_STEPS.forEach((step) => {
       const c = stats.quotationSteps[step];
-      c.ALL = c.PENDING + c.DONE + c.NOT_REQUIRED;
+      c.ALL = c.PENDING + c.HOLD + c.DONE + c.NOT_REQUIRED;
     });
     return stats;
   },
@@ -969,6 +969,51 @@ export const indentService = {
       : [];
     // Who quoted: each file's vendor resolved against the Vendor Master.
     await tagQuotationVendors(indent, itemQuotations);
+
+    // HOLD — the doer unticked items: the WHOLE indent waits at Step 1.2. Saves
+    // which items are held and the quotation files given so far (a draft of the
+    // ticked items), and nothing else: statusDone stays null, the indent stays
+    // QUOTE_PENDING, its doer task stays open, nothing reaches Step 1.3 / PO.
+    // Ticking every item and submitting again runs the normal flow below, which
+    // clears the hold.
+    const heldItemIds = [...new Set((Array.isArray(data.heldItemIds) ? data.heldItemIds : [])
+      .map(String).filter((hid) => eligibleItemIds.has(hid)))];
+    if (heldItemIds.length) {
+      if (indent.overallStatus !== INDENT_OVERALL_STATUS.QUOTE_PENDING) {
+        throw new AppError(`Indent ${indent.indentNumber || ''} is past Receive Quote (${indent.overallStatus}) — its items can no longer be put on hold`.replace('  ', ' '), 400);
+      }
+      const prevStep = indent.quoteComparativeStep?.toObject?.() || indent.quoteComparativeStep || {};
+      const heldNames = heldItemIds.map((hid) => indent.items.id?.(hid)?.itemName || 'item');
+      indent.quoteComparativeStep = {
+        ...prevStep,
+        stepNo: 'Step 1.2',
+        stepName: 'Receive Quote & Make Comparative 1.02',
+        statusDone: null,
+        itemQuotations: itemQuotations.length ? itemQuotations : (prevStep.itemQuotations || []),
+        updatedBy: user?._id,
+        remarks: data.remarks ?? prevStep.remarks ?? '',
+        hold: true,
+        heldItemIds,
+        holdAt: new Date(),
+        holdBy: user?._id || null,
+      };
+      indent.updatedBy = user?._id;
+      indent.activityTimeline.push({
+        action: 'QUOTE_COMPARATIVE_HOLD',
+        description: `Step 1.2 on hold — ${heldItemIds.length} item${heldItemIds.length === 1 ? '' : 's'} held (${heldNames.join(', ')}); the indent waits at Receive Quote`,
+        actorId: user?._id,
+      });
+      indent.$where = { overallStatus: statusWhenRead };
+      try {
+        return await indent.save();
+      } catch (err) {
+        if (['DocumentNotFoundError', 'VersionError', 'ParallelSaveError'].includes(err?.name)) {
+          throw new AppError(`Indent ${indent.indentNumber || ''} was just updated by someone else — refresh and try again`.replace('  ', ' '), 409);
+        }
+        throw err;
+      }
+    }
+    const wasOnHold = !!indent.quoteComparativeStep?.hold;
     // "Quote Required? = No" items: the mandatory vendor, validated against the
     // item's purchase history.
     const notRequiredPicks = await resolveNotRequiredVendorPicks(indent, incomingItemQuotations, eligibleItemIds);
@@ -1102,7 +1147,7 @@ export const indentService = {
     indent.updatedBy = user?._id;
     indent.activityTimeline.push({
       action: 'QUOTE_COMPARATIVE',
-      description: `Step 1.2 — ${data.statusDone}${multiVendor ? ` (${vendors.length} vendor quote(s))` : ''}`,
+      description: `Step 1.2 — ${data.statusDone}${multiVendor ? ` (${vendors.length} vendor quote(s))` : ''}${wasOnHold ? ' · released from hold' : ''}`,
       actorId: user?._id,
     });
 

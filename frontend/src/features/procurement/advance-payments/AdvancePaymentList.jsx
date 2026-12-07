@@ -30,6 +30,8 @@ import { PaymentStatusChip, PAYMENT_STATUSES, PAYMENT_MODES, PI_PAYMENT_STATES, 
 import StatusChip from '../components/StatusChip';
 import { fileHref } from '../indents/indentMeta';
 import PfmsKpiCard from '../components/PfmsKpiCard';
+import useStepOverdue from '../components/useStepOverdue';
+import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
 import { listEmptyLabel } from '../components/useKpiFilter';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from '../pfmsTheme';
 
@@ -83,6 +85,8 @@ const AdvancePaymentList = () => {
   // getStats) — the list API takes those statuses as one comma list.
   const PAID_STATUSES = PAYMENT_STATUSES.filter((s) => s !== 'CANCELLED').join(',');
   const paidActive = statusFilter === PAID_STATUSES && !stateFilter;
+  // Overdue card: every advance payment whose step is past its planned time (whole list).
+  const od = useStepOverdue({ url: '/procurement/advance-payments', tag: 'AdvancePayment' });
 
   const queryArgs = {
     page: paginationModel.page + 1,
@@ -170,19 +174,20 @@ const AdvancePaymentList = () => {
             the Awaiting Advance tab (same findPayablePis source), so it opens
             that tab. Total Paid lists the non-cancelled payments it sums. */}
         <PfmsKpiCard icon={<Wallet size={20} />}           label="Total Advance Required" value={fmtINR(stats.totalAdvanceRequired)} color="#2563eb"
-          onClick={() => { setStateFilter(''); onFilterChange(setStatusFilter)(''); }} active={!stateFilter && !statusFilter} />
+          onClick={() => { od.clear(); setStateFilter(''); onFilterChange(setStatusFilter)(''); }} active={!stateFilter && !statusFilter && !od.active} />
         <PfmsKpiCard icon={<IndianRupee size={20} />}      label="Total Paid"             value={fmtINR(stats.totalPaid)}            color="#0f766e"
-          onClick={() => { setStateFilter(''); onFilterChange(setStatusFilter)(paidActive ? '' : PAID_STATUSES); }} active={paidActive} />
+          onClick={() => { od.clear(); setStateFilter(''); onFilterChange(setStatusFilter)(paidActive ? '' : PAID_STATUSES); }} active={paidActive && !od.active} />
         <PfmsKpiCard icon={<Hourglass size={20} />}        label="Remaining Advance"      value={fmtINR(stats.remainingAdvance)}     color="#b45309"
-          onClick={() => navigate('/purchase-fms/advance-payments?view=awaiting')} />
+          onClick={() => { od.clear(); navigate('/purchase-fms/advance-payments?view=awaiting'); }} />
         <PfmsKpiCard icon={<CircleDashed size={20} />}     label="Partially Paid POs/PIs" value={stats.partiallyPaidCount}           color="#c2410c"
-          onClick={() => onFilterChange(setStateFilter)(stateFilter === 'PARTIALLY_PAID' ? '' : 'PARTIALLY_PAID')} active={stateFilter === 'PARTIALLY_PAID'} />
+          onClick={() => { od.clear(); onFilterChange(setStateFilter)(stateFilter === 'PARTIALLY_PAID' ? '' : 'PARTIALLY_PAID'); }} active={stateFilter === 'PARTIALLY_PAID' && !od.active} />
         <PfmsKpiCard icon={<CircleCheck size={20} />}      label="Fully Paid POs/PIs"     value={stats.fullyPaidCount}               color="#15803d"
-          onClick={() => onFilterChange(setStateFilter)(stateFilter === 'FULLY_PAID' ? '' : 'FULLY_PAID')} active={stateFilter === 'FULLY_PAID'} />
+          onClick={() => { od.clear(); onFilterChange(setStateFilter)(stateFilter === 'FULLY_PAID' ? '' : 'FULLY_PAID'); }} active={stateFilter === 'FULLY_PAID' && !od.active} />
         <PfmsKpiCard icon={<AlertTriangle size={20} />}    label="Outstanding (Short)"    value={fmtINR(stats.outstandingAmount)}    color="#7e22ce"
-          onClick={() => onFilterChange(setStateFilter)(stateFilter === 'SHORT_CLOSED' ? '' : 'SHORT_CLOSED')} active={stateFilter === 'SHORT_CLOSED'} />
+          onClick={() => { od.clear(); onFilterChange(setStateFilter)(stateFilter === 'SHORT_CLOSED' ? '' : 'SHORT_CLOSED'); }} active={stateFilter === 'SHORT_CLOSED' && !od.active} />
         <PfmsKpiCard icon={<CircleSlash size={20} />}      label="Cancelled Entries"      value={stats.cancelled}                    color="#be123c"
-          onClick={() => onFilterChange(setStatusFilter)(statusFilter === 'CANCELLED' ? '' : 'CANCELLED')} active={statusFilter === 'CANCELLED'} />
+          onClick={() => { od.clear(); onFilterChange(setStatusFilter)(statusFilter === 'CANCELLED' ? '' : 'CANCELLED'); }} active={statusFilter === 'CANCELLED' && !od.active} />
+        <OverdueKpiCard od={od} onToggle={() => { od.toggle(); resetPage(); }} />
       </Box>
 
       {/* Filters — Search + Status stay visible; Vendor, Payment Mode and the
@@ -276,19 +281,21 @@ const AdvancePaymentList = () => {
         />
       </Paper>
 
+      <OverdueBanner od={od} noun="advance payments" onClear={() => { od.clear(); resetPage(); }} />
+
       {/* Grid */}
       <Paper sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden' }}>
         <DataGrid
-          rows={data?.data || []}
+          rows={od.active ? od.pageRows(paginationModel) : data?.data || []}
           columns={columns}
           getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
-          localeText={{ noRowsLabel: listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No advance payments yet' }) }}
+          loading={od.active ? (od.isFetching && !od.rows.length) : isLoading || isFetching}
+          localeText={{ noRowsLabel: od.active ? 'No overdue advance payments' : listEmptyLabel({ isError, filtered: anyFilterActive, empty: 'No advance payments yet' }) }}
           paginationMode="server"
           sortingMode="server"
           sortModel={sortModel}
           onSortModelChange={(m) => { setSortModel(m); resetPage(); }}
-          rowCount={data?.meta?.total || 0}
+          rowCount={od.active ? od.total : data?.meta?.total || 0}
           paginationModel={paginationModel}
           onPaginationModelChange={setPaginationModel}
           {...rowNav.gridProps} {...rowActionsGridProps}
