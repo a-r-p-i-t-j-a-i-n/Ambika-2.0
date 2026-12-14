@@ -3,7 +3,7 @@ import { serialColumn } from '../components/serialNumber';
 import { stepTimingColumns } from '../components/stepTimingColumns';
 import {
   Box, Typography, Paper, TextField, InputAdornment, Button, MenuItem, Tooltip,
-  Autocomplete, Chip,
+  Autocomplete, Chip, Checkbox,
 } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
 import {
@@ -80,7 +80,7 @@ const nextGrnStep = (r) => {
 const GrnList = () => {
   const navigate = useNavigate();
   // A waiting PO's row opens the PO (it has no GRN page yet).
-  const rowNav = useRowNavigation({ to: (r) => (r.__pending ? `/procurement/purchase-orders/${r.poId}` : `/procurement/grns/${r._id}`) });
+  const rowNav = useRowNavigation({ to: (r) => (r.__pending ? `/procurement/purchase-orders/${r.poId}?step=1.08` : `/procurement/grns/${r._id}?step=1.08`) });
   const { enqueueSnackbar } = useSnackbar();
 
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
@@ -128,6 +128,7 @@ const GrnList = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [editGrn, setEditGrn] = useState(null);
   const [presetPo, setPresetPo] = useState(null); // a waiting PO's Create GRN
+  const [presetPos, setPresetPos] = useState(null); // several ticked waiting POs → one GRN
   const [qcGrn, setQcGrn] = useState(null); // a completed GRN opened for its QC (Do QC)
   const menuRef = useRef(null); // the ⋮ menu — RowActionsMenu owns its open state
   const [quickRow, setQuickRow] = useState(null); // row whose quick view is open
@@ -178,7 +179,7 @@ const GrnList = () => {
   const openMenu = (e, row) => { e.stopPropagation(); menuRef.current?.open(e.currentTarget, row); };
   const closeMenu = () => menuRef.current?.close();
 
-  const onView = (r) => { navigate(`/procurement/grns/${r._id}`); closeMenu(); };
+  const onView = (r) => { navigate(`/procurement/grns/${r._id}?step=1.08`); closeMenu(); };
   const onEdit = (r) => { setEditGrn(r); setFormOpen(true); closeMenu(); };
   const onPdf = (r) => { window.open(resolveFileUrl(r.grnPdfUrl), '_blank'); closeMenu(); };
   const onCancel = async (r) => {
@@ -188,7 +189,31 @@ const GrnList = () => {
   };
 
   const onDelete = (r) => { setDeleteTarget(r); closeMenu(); };
-  const onCreateGrn = (r) => { setEditGrn(null); setPresetPo(r.record); setFormOpen(true); closeMenu(); };
+  const onCreateGrn = (r) => { setEditGrn(null); setPresetPos(null); setPresetPo(r.record); setFormOpen(true); closeMenu(); };
+
+  // Tick boxes on waiting rows that show "Create GRN". One GRN holds POs of ONE
+  // vendor only (grn.service create() refuses mixed vendors), so once a row is
+  // ticked, other vendors' rows can't be ticked. Ticked rows that leave the
+  // list (filtered out / GRN made) simply drop out of the selection.
+  const [selectedPoIds, setSelectedPoIds] = useState(() => new Set());
+  const vendorKeyOf = (r) => String(r.record?.vendorId || r.vendorName || '');
+  const tickableRows = showPending ? pendingRows.filter((r) => r.canCreate) : []; // only waiting rows on screen
+  const selectedRows = tickableRows.filter((r) => selectedPoIds.has(String(r.poId)));
+  const selectedVendorKey = selectedRows.length ? vendorKeyOf(selectedRows[0]) : null;
+  const canTick = (r) => !selectedVendorKey || vendorKeyOf(r) === selectedVendorKey;
+  const toggleSelectPo = (id) => setSelectedPoIds((cur) => {
+    const next = new Set(cur); const k = String(id);
+    if (next.has(k)) next.delete(k); else next.add(k);
+    return next;
+  });
+  const clearSelectedPos = () => setSelectedPoIds(new Set());
+  const onCreateForSelected = () => {
+    if (!selectedRows.length) return;
+    setEditGrn(null);
+    if (selectedRows.length === 1) { setPresetPos(null); setPresetPo(selectedRows[0].record); }
+    else { setPresetPo(null); setPresetPos(selectedRows.map((r) => r.record)); }
+    setFormOpen(true);
+  };
   const onViewPo = (r) => { navigate(`/procurement/purchase-orders/${r.poId}`); closeMenu(); };
   const runNext = (r, key) => {
     if (key === 'create') onCreateGrn(r);
@@ -223,7 +248,26 @@ const GrnList = () => {
     return a;
   };
 
+  const selectColumn = {
+    field: '__select', headerName: '', width: 52, sortable: false, filterable: false, disableColumnMenu: true,
+    renderCell: (p) => {
+      const r = p.row;
+      if (!r.__pending || !r.canCreate) return null;
+      const blocked = !canTick(r);
+      const box = (
+        <Checkbox size="small" checked={selectedPoIds.has(String(r.poId))} disabled={blocked}
+          onClick={(e) => e.stopPropagation()}
+          onChange={() => toggleSelectPo(r.poId)}
+          inputProps={{ 'aria-label': `Select ${r.poNumber} for GRN`, 'data-testid': 'grn-pending-select' }} />
+      );
+      return blocked
+        ? <Tooltip title="One GRN is for one vendor — clear the selection to pick another vendor"><span>{box}</span></Tooltip>
+        : box;
+    },
+  };
+
   const columns = [
+    ...(tickableRows.length ? [selectColumn] : []),
     serialColumn(),
     { field: 'grnNumber', headerName: 'GRN NUMBER', width: 150,
       renderCell: (p) => (p.row.__pending
@@ -449,12 +493,32 @@ const GrnList = () => {
         />
       </Paper>
 
+      {/* Ticked waiting POs: how many, and one Create GRN for all of them. */}
+      {selectedRows.length > 0 && (
+        <Paper elevation={8} data-testid="grn-pending-bulk-bar"
+          sx={{
+            position: 'sticky', bottom: 12, zIndex: 6, alignSelf: 'center', maxWidth: '100%',
+            display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap',
+            px: 2, py: 1.1, borderRadius: '12px', border: '1px solid #bfdbfe', bgcolor: '#fff',
+          }}>
+          <Chip color="primary" label={`${selectedRows.length} PO${selectedRows.length === 1 ? '' : 's'} selected`} sx={{ fontWeight: 800 }} data-testid="grn-pending-selected-count" />
+          <Typography variant="body2" color="text.secondary">
+            {selectedRows[0].vendorName || '1 vendor'} · one GRN
+          </Typography>
+          <Button variant="contained" startIcon={<Plus size={16} />} onClick={onCreateForSelected} data-testid="grn-pending-create-selected">
+            Create GRN for {selectedRows.length} PO{selectedRows.length === 1 ? '' : 's'}
+          </Button>
+          <Button size="small" onClick={clearSelectedPos} data-testid="grn-pending-clear">Clear</Button>
+        </Paper>
+      )}
+
       {/* Row actions */}
       <RowActionsMenu ref={menuRef} actionsFor={actionsFor} />
 
       {/* Form + dialogs */}
-      <GrnFormDialog open={formOpen} grn={editGrn} presetPo={editGrn ? null : presetPo} correct={isGrnCompleted(editGrn)} onClose={(_saved, created) => {
-        setFormOpen(false); setEditGrn(null); setPresetPo(null);
+      <GrnFormDialog open={formOpen} grn={editGrn} presetPo={editGrn ? null : presetPo} presetPos={editGrn ? null : presetPos} correct={isGrnCompleted(editGrn)} onClose={(_saved, created) => {
+        setFormOpen(false); setEditGrn(null); setPresetPo(null); setPresetPos(null);
+        if (created?._id) clearSelectedPos();
         // A new GRN opens on its page, where Complete, MD approval and the QC section sit together.
         if (created?._id && !editGrn) navigate(`/procurement/grns/${created._id}`);
       }} />

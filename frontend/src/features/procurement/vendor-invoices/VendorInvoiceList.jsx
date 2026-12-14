@@ -84,7 +84,7 @@ const WORKFLOW_CHIPS = [
 
 const VendorInvoiceList = () => {
   const navigate = useNavigate();
-  const rowNav = useRowNavigation({ to: (r) => `/procurement/vendor-invoices/${r._id}` });
+  const rowNav = useRowNavigation({ to: (r) => `/procurement/vendor-invoices/${r._id}?step=1.10` });
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
   const [searchInput, setSearchInput, search, resetSearch] = useDebouncedSearch('');
   const [vendorFilter, setVendorFilter] = useState(null);
@@ -158,7 +158,7 @@ const VendorInvoiceList = () => {
 
   const openMenu = (e, row) => { e.stopPropagation(); menuRef.current?.open(e.currentTarget, row); };
   const closeMenu = () => menuRef.current?.close();
-  const onView = (r) => { navigate(`/procurement/vendor-invoices/${r._id}`); closeMenu(); };
+  const onView = (r) => { navigate(`/procurement/vendor-invoices/${r._id}?step=1.10`); closeMenu(); };
   const onEdit = (r) => { setEditInv(r); setFormOpen(true); closeMenu(); };
   const onApprove = (r) => { setActiveInv(r); setApprovalOpen(true); closeMenu(); };
   const onDoc = (r) => { window.open(resolveFileUrl(r.invoiceDocument), '_blank', 'noopener,noreferrer'); closeMenu(); };

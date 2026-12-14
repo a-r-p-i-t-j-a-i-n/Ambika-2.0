@@ -12,9 +12,14 @@ import { pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx } from '../pfmsTheme';
  * record preset (e.g. FollowUpFormDrawer presetPo). Without `action` (or for a
  * row with no action) the row only opens its record. `label` / `icon` may
  * also be functions of the row (e.g. "MD Approve" on a PI waiting for the MD).
+ *
+ * `bulk` (optional) = StepQueueGrid's bulk options minus onCreate, plus
+ * props(rows) → the same Dialog's props for all ticked rows at once.
  */
-const StepQueuePanel = ({ queue, title, subtitle, total, action, gridProps }) => {
+const StepQueuePanel = ({ queue, title, subtitle, total, action, gridProps, bulk }) => {
   const [activeRow, setActiveRow] = useState(null);
+  // Ticked rows opened together: { props, clear } — clear() unticks after a save.
+  const [bulkOpen, setBulkOpen] = useState(null);
   const Dialog = action?.Dialog;
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25, ...pfmsPageSx }}>
@@ -30,10 +35,15 @@ const StepQueuePanel = ({ queue, title, subtitle, total, action, gridProps }) =>
           icon: typeof action.icon === 'function' ? action.icon(row) : action.icon,
           onClick: setActiveRow,
         } : null)}
+        bulk={bulk && Dialog ? { ...bulk, onCreate: (rows, clear) => setBulkOpen({ props: bulk.props(rows), clear }) } : undefined}
       />
       {Dialog && (
         <Suspense fallback={null}>
           <Dialog open={Boolean(activeRow)} onClose={() => setActiveRow(null)} {...(activeRow ? action.props(activeRow) : {})} />
+          {bulk && (
+            <Dialog open={Boolean(bulkOpen)} {...(bulkOpen?.props || {})}
+              onClose={(saved) => { if (saved) bulkOpen?.clear?.(); setBulkOpen(null); }} />
+          )}
         </Suspense>
       )}
     </Box>

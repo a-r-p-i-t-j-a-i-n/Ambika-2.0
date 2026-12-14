@@ -1,15 +1,14 @@
 import React, { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useSmartBack } from '../../../hooks/useSmartBack';
 import {
-  Box, Typography, Paper, Grid, Button, IconButton, CircularProgress, Chip,
-  Table, TableHead, TableBody, TableRow, TableCell, TableContainer, Divider,
+  Box, Typography, Button, CircularProgress, Chip,
+  Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
 } from '@mui/material';
 import {
-  ArrowLeft, Pencil, CheckCircle2, Ban, ReceiptText, Building2, FileText,
+  ArrowLeft, Pencil, CheckCircle2, Ban, ReceiptText, FileText,
   ShoppingBag, Wallet, FileDown, Upload,
 } from 'lucide-react';
-import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import {
   useGetProformaInvoiceByIdQuery,
@@ -23,28 +22,21 @@ import ProformaInvoicePdfPreview from './ProformaInvoicePdfPreview';
 import { PaymentStatusChip, modeLabel } from '../advance-payments/apMeta';
 import AdvancePaymentFormDialog from '../advance-payments/AdvancePaymentFormDialog';
 import NextStepBanner from '../components/NextStepBanner';
-import { PFMS, pfmsPageSx, pfmsCardSx } from '../pfmsTheme';
+import { pfmsPageSx } from '../pfmsTheme';
+import PfmsDetailHeader from '../components/PfmsDetailHeader';
+import PfmsDetailsCard, { PfmsDetailsSection } from '../components/PfmsDetailsCard';
+import PfmsActivityHistory from '../components/PfmsActivityHistory';
+import { usePfmsViewingStep, useGoToPfmsStep } from '../components/usePfmsViewingStep';
 import FmsDoerCard from '../../fms-doers/FmsDoerCard';
 import { useSelector } from 'react-redux';
 import MdApprovalCard from '../approvals/MdApprovalCard';
 import PdfViewerModal from '../common/PdfViewerModal';
 import { isMdUser } from '../approvals/mdApprovalMeta';
 
-const Field = ({ label, value }) => (
-  <Box sx={{ minWidth: 0 }}>
-    <Typography sx={{ fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', color: 'text.secondary', mb: 0.25 }}>{label}</Typography>
-    <Typography sx={{ fontWeight: 600, color: 'text.primary', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{value ?? '—'}</Typography>
-  </Box>
-);
-
-const SectionCard = ({ icon, title, children }) => (
-  <Paper sx={{ ...pfmsCardSx, p: 3 }}>
-    <Typography sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, fontWeight: 700, color: 'primary.main' }}>
-      {icon} {title}
-    </Typography>
-    {children}
-  </Paper>
-);
+// The PI page covers 1.06 (the PI) and 1.07 (its advance payment): a PI sent
+// on to Advance Payment is at 1.07.
+const PI_RANGE = [6, 7];
+const piOwnStep = (pi) => (['READY_FOR_ADVANCE_PAYMENT', 'PAYMENT_COMPLETED'].includes(pi?.piStatus) ? 7 : 6);
 
 const ProformaInvoiceDetail = () => {
   const { id } = useParams();
@@ -67,6 +59,12 @@ const ProformaInvoiceDetail = () => {
   const piPayable = ['READY_FOR_ADVANCE_PAYMENT', 'PAYMENT_COMPLETED'].includes(data?.data?.piStatus);
   const { data: payRes } = useGetAdvancePaymentsByPiQuery(id, { skip: !piPayable });
   const payments = payRes?.data || [];
+  // The step this page shows: the step list the user came from (?step=), else where the PI is now.
+  const viewStep = usePfmsViewingStep(PI_RANGE, piOwnStep(pi));
+  const goToStep = useGoToPfmsStep();
+  // Opened from an FMS task (My FMS Tasks adds ?fmsTask=).
+  const [searchParams] = useSearchParams();
+  const fromTask = searchParams.get('fmsTask');
 
   if (isLoading) return <Box sx={{ display: 'grid', placeItems: 'center', height: '70vh' }}><CircularProgress /></Box>;
   if (!pi) {
@@ -113,7 +111,7 @@ const ProformaInvoiceDetail = () => {
           ? 'The Managing Director must approve this PI before any advance is paid.'
           : 'This PI has not been sent to the MD yet — it is sent automatically the first time a payment is attempted.',
         primary: pi.mdApprovalStatus === 'READY_FOR_MD_APPROVAL'
-          ? { label: 'Go to MD Approval', icon: <CheckCircle2 size={16} />, onClick: () => document.getElementById('pi-md-approval')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
+          ? { label: 'Go to MD Approval', icon: <CheckCircle2 size={16} />, onClick: () => goToStep(7, 'pi-md-approval') }
           : { label: 'Record Advance Payment', icon: <Wallet size={16} />, onClick: () => setPaymentOpen(true) } };
     }
     if (pi.piStatus === 'READY_FOR_ADVANCE_PAYMENT') {
@@ -129,88 +127,121 @@ const ProformaInvoiceDetail = () => {
     return null;
   })();
 
+  // Whether the viewed step is finished (for the history's step status):
+  // 1.06 once the PI is sent on to Advance Payment, 1.07 once it is paid.
+  const viewDone = viewStep === 7
+    ? pi.piStatus === 'PAYMENT_COMPLETED'
+    : ['READY_FOR_ADVANCE_PAYMENT', 'PAYMENT_COMPLETED'].includes(pi.piStatus);
+
   return (
     <Box sx={{ ...pfmsPageSx, p: { xs: 1.5, md: 2.5 } }}>
-      {/* Hero */}
-      <Box sx={{ mb: 2.5, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-        <IconButton onClick={goBack} sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}` }}>
-          <ArrowLeft size={20} />
-        </IconButton>
-        <Box sx={{ width: 46, height: 46, borderRadius: '10px', display: 'grid', placeItems: 'center', bgcolor: alpha('#2563eb', 0.1), color: 'primary.main' }}>
-          <ReceiptText size={24} />
-        </Box>
-        <Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-            <Typography sx={{ fontSize: '1.15rem', fontWeight: 800, color: PFMS.ink }}>{pi.piNumber}</Typography>
+      {/* Header — number, status pills, the step being viewed, and the PI's actions. */}
+      <PfmsDetailHeader
+        onBack={goBack}
+        icon={<ReceiptText size={20} />}
+        title={pi.piNumber}
+        subject={pi.vendorName}
+        step={viewStep}
+        chips={(
+          <>
             <Chip size="small" label={pi.uniqueCode} variant="outlined" sx={{ fontWeight: 700 }} />
             <PiStatusChip status={pi.piStatus} />
             {pi.approvalStatus === 'REJECTED' && <PiApprovalChip status={pi.approvalStatus} />}
-          </Box>
-          <Typography variant="body2" color="text.secondary">
-            {pi.vendorName} · PO {pi.poNumber || '—'} · {fmtDate(pi.piDate)}
-          </Typography>
-        </Box>
-        <Box sx={{ flexGrow: 1 }} />
-        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-          {pi.poId && (
-            <Button variant="outlined" startIcon={<ShoppingBag size={16} />}
-              onClick={() => navigate(`/procurement/purchase-orders/${pi.poId}`)}>
-              View PO
-            </Button>
-          )}
-          {editable && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
-          {editable && hasDocument && (
-            <Button variant="contained" startIcon={<Wallet size={16} />} onClick={() => setApprovalOpen(true)} data-testid="pi-detail-send">
-              Send to Advance Payment
-            </Button>
-          )}
-          {pi.piStatus === 'READY_FOR_ADVANCE_PAYMENT' && (
-            <Button variant="contained" startIcon={<Wallet size={16} />} onClick={() => setPaymentOpen(true)}>
-              Record Advance Payment
-            </Button>
-          )}
-          {pi.piDocument?.fileUrl && <Button variant="outlined" startIcon={<FileDown size={16} />} onClick={() => setPdfOpen(true)}>PI Document</Button>}
-          {cancellable && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={handleCancel}>Cancel</Button>}
-        </Box>
-      </Box>
+          </>
+        )}
+        actions={(
+          <>
+            {pi.poId && (
+              <Button variant="outlined" startIcon={<ShoppingBag size={16} />}
+                onClick={() => navigate(`/procurement/purchase-orders/${pi.poId}`)}>
+                View PO
+              </Button>
+            )}
+            {editable && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
+            {editable && hasDocument && (
+              <Button variant="contained" startIcon={<Wallet size={16} />} onClick={() => setApprovalOpen(true)} data-testid="pi-detail-send">
+                Send to Advance Payment
+              </Button>
+            )}
+            {pi.piStatus === 'READY_FOR_ADVANCE_PAYMENT' && (
+              <Button variant="contained" startIcon={<Wallet size={16} />} onClick={() => setPaymentOpen(true)}>
+                Record Advance Payment
+              </Button>
+            )}
+            {pi.piDocument?.fileUrl && <Button variant="outlined" startIcon={<FileDown size={16} />} onClick={() => setPdfOpen(true)}>PI Document</Button>}
+            {cancellable && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={handleCancel}>Cancel</Button>}
+          </>
+        )}
+      />
 
-      <NextStepBanner step={nextStep} />
-
-      <FmsDoerCard entityType="PI" entityId={id} />
-      <Grid container spacing={3}>
-        {/* PI + PO info */}
-        <Grid item xs={12} md={6}>
-          <SectionCard icon={<FileText size={18} />} title="PI Information">
-            <Grid container spacing={2}>
-              <Grid item xs={6} sm={4}><Field label="PI Number" value={pi.piNumber} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Unique Code" value={pi.uniqueCode} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="PI Date" value={fmtDate(pi.piDate)} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="PO Number" value={pi.poNumber || '—'} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Indent Number" value={pi.indentNumber || '—'} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Received At" value={fmtDate(pi.receivedAt)} /></Grid>
-              {pi.remarks ? <Grid item xs={12}><Field label="Remarks" value={pi.remarks} /></Grid> : null}
-            </Grid>
-          </SectionCard>
-        </Grid>
-
-        {/* Vendor */}
-        <Grid item xs={12} md={6}>
-          <SectionCard icon={<Building2 size={18} />} title="Vendor Information">
-            <Grid container spacing={2}>
-              <Grid item xs={6} sm={4}><Field label="Vendor" value={pi.vendorName || '—'} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="GST" value={pi.vendorGST || '—'} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="PAN" value={pi.vendorPAN || '—'} /></Grid>
-              <Grid item xs={12} sm={4}><Field label="Address" value={pi.vendorAddress || '—'} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Phone" value={pi.vendorPhone || '—'} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Email" value={pi.vendorEmail || '—'} /></Grid>
-            </Grid>
-          </SectionCard>
-        </Grid>
-
-        {/* Items */}
-        <Grid item xs={12}>
-          <SectionCard icon={<ReceiptText size={18} />} title={`Items (${pi.items?.length || 0})`}>
-            <TableContainer>
+      {/* Only two cards (client request): PI details → Activity history.
+          Items, the PI document, advance payments and the MD approval are
+          sections inside the details card — same content and buttons. */}
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <PfmsDetailsCard
+          icon={<FileText size={18} />}
+          title="PI details"
+          sections={[{
+            key: 'pi',
+            groups: [
+              {
+                key: 'pi', label: 'PI', tone: 'blue', tiles: [
+                  { label: 'PI Number', value: pi.piNumber },
+                  { label: 'Unique Code', value: pi.uniqueCode },
+                  { label: 'PI Date', value: fmtDate(pi.piDate) },
+                  { label: 'PO Number', value: pi.poNumber || '—' },
+                  { label: 'Indent Number', value: pi.indentNumber || '—' },
+                  { label: 'Received At', value: fmtDate(pi.receivedAt) },
+                  ...(pi.remarks ? [{ label: 'Remarks', value: pi.remarks, wide: true }] : []),
+                ],
+              },
+              {
+                key: 'vendor', label: 'Vendor', tone: 'teal', tiles: [
+                  { label: 'Vendor', value: pi.vendorName || '—' },
+                  { label: 'GST', value: pi.vendorGST || '—' },
+                  { label: 'PAN', value: pi.vendorPAN || '—' },
+                  { label: 'Address', value: pi.vendorAddress || '—', wide: true },
+                  { label: 'Phone', value: pi.vendorPhone || '—' },
+                  { label: 'Email', value: pi.vendorEmail || '—' },
+                ],
+              },
+              {
+                key: 'sent', label: 'Sent to Advance Payment', tone: 'purple', tiles: [
+                  {
+                    label: 'Status', value: pi.approvalStatus === 'APPROVED' ? 'Sent to Advance Payment'
+                      : pi.approvalStatus === 'REJECTED' ? <PiApprovalChip status={pi.approvalStatus} />
+                        : (hasDocument ? 'Not sent yet' : 'Waiting for the PI document'),
+                  },
+                  ...(pi.approvedBy ? [
+                    { label: 'Sent By', value: pi.approvedBy },
+                    { label: 'Sent At', value: fmtDate(pi.approvedAt) },
+                    ...(pi.approvalRemarks ? [{ label: 'Remarks', value: pi.approvalRemarks, wide: true }] : []),
+                  ] : []),
+                  ...(pi.rejectedBy ? [
+                    { label: 'Rejected By', value: pi.rejectedBy },
+                    { label: 'Rejected At', value: fmtDate(pi.rejectedAt) },
+                    ...(pi.rejectionRemarks ? [{ label: 'Rejection Remarks', value: pi.rejectionRemarks, wide: true }] : []),
+                  ] : []),
+                ],
+              },
+              {
+                key: 'amounts', label: 'Amounts', tone: 'green', step: 'both', tiles: [
+                  { label: 'Total Value', value: fmtINR(pi.totalValue) },
+                  ...(viewStep === 7 ? [
+                    { label: 'Paid Amount', value: <Box component="span" sx={{ color: '#0f766e' }}>{fmtINR(pi.paidAmount)}</Box> },
+                    { label: 'Balance Amount', value: <Box component="span" sx={{ color: '#b45309' }}>{fmtINR(pi.balanceAmount)}</Box> },
+                  ] : []),
+                ],
+              },
+            // Only the viewed step: 1.06 = the PI (details, vendor, sending it
+            // on); 1.07 = the advance payment (amounts, payments, MD approval).
+            ].filter((g) => g.step === 'both' || viewStep === 6),
+          }]}
+        >
+          {/* Items — Step 1.06 */}
+          {viewStep === 6 && (
+          <PfmsDetailsSection icon={<ReceiptText size={16} />} title={`Items (${pi.items?.length || 0})`} testId="pi-items-section">
+            <TableContainer sx={{ overflowX: 'auto' }}>
               <Table size="small">
                 <TableHead>
                   <TableRow>
@@ -244,56 +275,12 @@ const ProformaInvoiceDetail = () => {
                 </TableBody>
               </Table>
             </TableContainer>
-            <Divider sx={{ my: 2 }} />
-            {/* Financial summary */}
-            <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 4, flexWrap: 'wrap' }}>
-              <Box sx={{ textAlign: 'right' }}>
-                <Typography variant="caption" color="text.secondary" fontWeight={700}>TOTAL VALUE</Typography>
-                <Typography variant="h6" fontWeight={800} color="primary.dark">{fmtINR(pi.totalValue)}</Typography>
-              </Box>
-              <Box sx={{ textAlign: 'right' }}>
-                <Typography variant="caption" color="text.secondary" fontWeight={700}>PAID AMOUNT</Typography>
-                <Typography fontWeight={700} sx={{ color: '#0f766e' }}>{fmtINR(pi.paidAmount)}</Typography>
-              </Box>
-              <Box sx={{ textAlign: 'right' }}>
-                <Typography variant="caption" sx={{ color: '#b45309' }} fontWeight={700}>BALANCE AMOUNT</Typography>
-                <Typography fontWeight={800} sx={{ color: '#b45309' }}>{fmtINR(pi.balanceAmount)}</Typography>
-              </Box>
-            </Box>
-          </SectionCard>
-        </Grid>
+          </PfmsDetailsSection>
+          )}
 
-        {/* Approval history */}
-        <Grid item xs={12} md={6}>
-          {/* No PI approval any more: approvedBy/At record who sent it to Advance Payment. */}
-          <SectionCard icon={<CheckCircle2 size={18} />} title="Sent to Advance Payment">
-            <Grid container spacing={2}>
-              <Grid item xs={6} sm={4}><Field label="Status" value={
-                pi.approvalStatus === 'APPROVED' ? 'Sent to Advance Payment'
-                  : pi.approvalStatus === 'REJECTED' ? <PiApprovalChip status={pi.approvalStatus} />
-                    : (hasDocument ? 'Not sent yet' : 'Waiting for the PI document')
-              } /></Grid>
-              {pi.approvedBy ? (
-                <>
-                  <Grid item xs={6} sm={4}><Field label="Sent By" value={pi.approvedBy} /></Grid>
-                  <Grid item xs={6} sm={4}><Field label="Sent At" value={fmtDate(pi.approvedAt)} /></Grid>
-                  {pi.approvalRemarks ? <Grid item xs={12}><Field label="Remarks" value={pi.approvalRemarks} /></Grid> : null}
-                </>
-              ) : null}
-              {pi.rejectedBy ? (
-                <>
-                  <Grid item xs={6} sm={4}><Field label="Rejected By" value={pi.rejectedBy} /></Grid>
-                  <Grid item xs={6} sm={4}><Field label="Rejected At" value={fmtDate(pi.rejectedAt)} /></Grid>
-                  {pi.rejectionRemarks ? <Grid item xs={12}><Field label="Rejection Remarks" value={pi.rejectionRemarks} /></Grid> : null}
-                </>
-              ) : null}
-            </Grid>
-          </SectionCard>
-        </Grid>
-
-        {/* Document */}
-        <Grid item xs={12} md={6}>
-          <SectionCard icon={<Wallet size={18} />} title="PI Document">
+          {/* Document — Step 1.06 */}
+          {viewStep === 6 && (
+          <PfmsDetailsSection icon={<Wallet size={16} />} title="PI Document" testId="pi-document-section">
             {pi.piDocument?.fileUrl ? (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                 <FileText size={20} />
@@ -308,15 +295,14 @@ const ProformaInvoiceDetail = () => {
                 No document uploaded yet — once it is uploaded the PI goes to Advance Payment (Step 1.07).
               </Typography>
             )}
-          </SectionCard>
-        </Grid>
+          </PfmsDetailsSection>
+          )}
 
-        {/* Step 1.7 — Advance payment history */}
-        {piPayable && (
-          <Grid item xs={12}>
-            <SectionCard icon={<Wallet size={18} />} title={`Advance Payments (${payments.length})`}>
+          {/* Step 1.7 — Advance payment history */}
+          {viewStep === 7 && piPayable && (
+            <PfmsDetailsSection icon={<Wallet size={16} />} title={`Advance Payments (${payments.length})`} testId="pi-advance-payments-section">
               {payments.length ? (
-                <TableContainer>
+                <TableContainer sx={{ overflowX: 'auto' }}>
                   <Table size="small">
                     <TableHead>
                       <TableRow>
@@ -349,41 +335,45 @@ const ProformaInvoiceDetail = () => {
               ) : (
                 <Typography variant="body2" color="text.disabled">No payments recorded yet.</Typography>
               )}
-            </SectionCard>
-          </Grid>
-        )}
+            </PfmsDetailsSection>
+          )}
 
-        {/* MD approval of the advance payment (Digital Approval & Signature) */}
-        {pi.mdApprovalStatus && pi.mdApprovalStatus !== 'NOT_REQUIRED' && (
-          <Grid item xs={12} id="pi-md-approval" sx={{ scrollMarginTop: 80 }}>
-            <MdApprovalCard
-              documentType="PROFORMA_INVOICE"
-              documentId={pi._id}
-              documentTitle={pi.piNumber}
-              isMd={isMd}
-              onPreviewPdf={pi.mdApprovalPdfUrl ? () => setMdPdfOpen(true) : undefined}
-            />
-          </Grid>
-        )}
+          {/* MD approval of the advance payment (Digital Approval & Signature) */}
+          {/* Step 1.07 — and always while it waits for the MD, so the decision
+              is never hidden. */}
+          {pi.mdApprovalStatus && pi.mdApprovalStatus !== 'NOT_REQUIRED'
+            && (viewStep === 7 || pi.mdApprovalStatus === 'READY_FOR_MD_APPROVAL') && (
+            <Box id="pi-md-approval" sx={{ scrollMarginTop: 80 }}>
+              <PfmsDetailsSection>
+                <MdApprovalCard
+                  documentType="PROFORMA_INVOICE"
+                  documentId={pi._id}
+                  documentTitle={pi.piNumber}
+                  isMd={isMd}
+                  onPreviewPdf={pi.mdApprovalPdfUrl ? () => setMdPdfOpen(true) : undefined}
+                />
+              </PfmsDetailsSection>
+            </Box>
+          )}
 
-        {/* Timeline */}
-        {pi.activityTimeline?.length ? (
-          <Grid item xs={12}>
-            <SectionCard icon={<FileText size={18} />} title="Timeline">
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                {[...pi.activityTimeline].reverse().map((ev, i) => (
-                  <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                    <Chip size="small" label={ev.action} sx={{ fontWeight: 700, minWidth: 100 }} />
-                    <Typography variant="body2" color="text.secondary">{ev.description}</Typography>
-                    <Box sx={{ flexGrow: 1 }} />
-                    <Typography variant="caption" color="text.disabled">{fmtDate(ev.timestamp)}</Typography>
-                  </Box>
-                ))}
-              </Box>
-            </SectionCard>
-          </Grid>
-        ) : null}
-      </Grid>
+          {/* Opened from an FMS task: that task's context + the way back to
+              My FMS Tasks (unchanged component, only in that case). */}
+          {fromTask ? (
+            <PfmsDetailsSection>
+              <FmsDoerCard entityType="PI" entityId={id} />
+            </PfmsDetailsSection>
+          ) : null}
+        </PfmsDetailsCard>
+
+        <PfmsActivityHistory
+          entityType="PI" taskEntityType="PI" entityId={id} record={pi}
+          upTo={viewStep} viewDone={viewDone}
+        />
+      </Box>
+
+      {/* Next Step card — at the BOTTOM of the page, after every section, and
+          pinned to the bottom of the screen while scrolling (client request). */}
+      <NextStepBanner step={nextStep} />
 
       {/* Form + dialogs */}
       <ProformaInvoiceFormDrawer open={formOpen} pi={pi} onClose={() => setFormOpen(false)} />

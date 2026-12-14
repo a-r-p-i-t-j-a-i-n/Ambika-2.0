@@ -131,7 +131,8 @@ const FollowUpList = () => {
   const [presetPo, setPresetPo] = useState(null); // a waiting PO's Update Follow-up
   // A waiting PO's row opens the PO (it has no follow-up page yet).
   const rowNav = useRowNavigation({
-    to: (r) => (r.__pending ? `/procurement/purchase-orders/${r.poId}` : `/procurement/follow-ups/${r._id}`),
+    // A PO still waiting for its follow-up opens on Step 1.05 of the PO page.
+    to: (r) => (r.__pending ? `/procurement/purchase-orders/${r.poId}?step=1.05` : `/procurement/follow-ups/${r._id}`),
   });
   const menuRef = useRef(null); // the ⋮ menu — RowActionsMenu owns its open state
   const [quickRow, setQuickRow] = useState(null); // row whose quick view is open

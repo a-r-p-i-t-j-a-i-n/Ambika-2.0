@@ -77,8 +77,12 @@ const canReleaseRow = (r) => r?.approvalStatus === 'APPROVED' && r?.poStatus ===
 
 const PurchaseOrderList = () => {
   const navigate = useNavigate();
-  // Pending-for-PO rows (no PO yet) open nothing on click — their button creates the PO.
-  const rowNav = useRowNavigation({ to: (r) => `/procurement/purchase-orders/${r._id}`, isRowClickable: (r) => !r.__pending });
+  // A PO row opens the PO. A pending-for-PO row (no PO yet) opens its indent on
+  // Step 1.03 — the approved quotation, with "Create Vendor PO" in its Next
+  // Step card; the row's own Create PO button and tick box work as before.
+  const rowNav = useRowNavigation({
+    to: (r) => (r.__pending ? (r.indentId ? `/procurement/indents/${r.indentId}?step=1.03` : null) : `/procurement/purchase-orders/${r._id}`),
+  });
   const { enqueueSnackbar } = useSnackbar();
 
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });

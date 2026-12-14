@@ -33,6 +33,9 @@ const TallyEntryCompleteDialog = ({ open, onClose, entry }) => {
   const allChecked = CHECKLIST_ITEMS.every((i) => checklist[i.key]);
   const canComplete = statusDone === 'YES' ? allChecked : remarks.trim().length > 0;
   const toggle = (k) => (e) => setChecklist((c) => ({ ...c, [k]: e.target.checked }));
+  // "Select all" is a user action only — nothing is pre-ticked.
+  const checkedCount = CHECKLIST_ITEMS.filter((i) => checklist[i.key]).length;
+  const toggleAll = (e) => setChecklist((c) => CHECKLIST_ITEMS.reduce((a, i) => ({ ...a, [i.key]: e.target.checked }), { ...c }));
 
   const submit = async () => {
     if (statusDone === 'YES' && !allChecked) return enqueueSnackbar('Tick every checklist item to complete', { variant: 'warning' });
@@ -76,6 +79,11 @@ const TallyEntryCompleteDialog = ({ open, onClose, entry }) => {
 
         <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', display: 'block', mt: 2, mb: 0.5 }}>INVOICE CHECKLIST</Typography>
         <Grid container>
+          <Grid item xs={12}>
+            <FormControlLabel
+              control={<Checkbox size="small" checked={allChecked} indeterminate={checkedCount > 0 && !allChecked} onChange={toggleAll} inputProps={{ 'data-testid': 'tally-checklist-select-all' }} />}
+              label={<Typography variant="body2" fontWeight={700}>Select all ({checkedCount}/{CHECKLIST_ITEMS.length})</Typography>} />
+          </Grid>
           {CHECKLIST_ITEMS.map((i) => (
             <Grid item xs={12} key={i.key}>
               <FormControlLabel control={<Checkbox size="small" checked={!!checklist[i.key]} onChange={toggle(i.key)} />}

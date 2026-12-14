@@ -36,7 +36,16 @@ export { STATUS_TOKENS };
 // always taller than the window by the height of the hub chrome, which is what
 // produced the permanent vertical scrollbar and the big empty canvas band under
 // every table.
+// The Next Step card (components/NextStepBanner) sticks to the bottom of the
+// screen while the page scrolls under it; above page content, below app
+// bars / drawers / dialogs. Its wrapper carries the class NEXT_STEP_CLASS.
+export const NEXT_STEP_CLASS = 'pfms-next-step';
+export const pfmsNextStepStickySx = { position: 'sticky', bottom: { xs: 8, md: 12 }, zIndex: 10 };
 export const pfmsPageSx = {
+  // Only on a page that holds the Next Step card: a column, so the card's
+  // `margin-top: auto` puts it at the screen bottom on a SHORT page too. On a
+  // long page there is no free space and the layout is exactly as before.
+  [`&:has(> .${NEXT_STEP_CLASS})`]: { display: 'flex', flexDirection: 'column' },
   p: { xs: 1.5, md: 2 },
   minHeight: 'calc(100vh - var(--pfms-chrome, 0px))',
   bgcolor: PFMS.canvas,

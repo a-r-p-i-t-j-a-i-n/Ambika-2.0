@@ -45,7 +45,9 @@ const fmtLogDate = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: '2-dig
  * `presetPo` — a released PO still waiting for its first follow-up (a row of
  * the Follow-ups list): already picked, so the first call is logged straight away.
  */
-const FollowUpDoneDialog = ({ open, onClose, followUp, presetPo = null }) => {
+// `title` — optional heading for the form (e.g. "Start Material Follow-up" from
+// the Awaiting First Follow-up tab); the form itself is the same.
+const FollowUpDoneDialog = ({ open, onClose, followUp, presetPo = null, title }) => {
   const { enqueueSnackbar } = useSnackbar();
   const [pickedPo, setPickedPo] = useState(null);
   const [actualAt, setActualAt] = useState(todayStr());
@@ -148,7 +150,7 @@ const FollowUpDoneDialog = ({ open, onClose, followUp, presetPo = null }) => {
   return (
     <Dialog open={open} onClose={() => onClose?.(false)} maxWidth="md" fullWidth>
       <DialogTitle sx={{ fontWeight: 800 }}>
-        {readOnly ? 'Follow-up History' : 'Update Follow-up'}
+        {readOnly ? 'Follow-up History' : (title || 'Update Follow-up')}
         {target?.followUpNumber && <Typography component="span" sx={{ ml: 1, color: 'text.secondary', fontWeight: 600, fontSize: '0.85rem' }}>{target.followUpNumber}</Typography>}
       </DialogTitle>
       <DialogContent dividers>

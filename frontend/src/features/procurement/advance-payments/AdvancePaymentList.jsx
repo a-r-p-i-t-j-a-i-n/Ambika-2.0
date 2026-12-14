@@ -38,7 +38,7 @@ import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLab
 const AdvancePaymentList = () => {
   // No standalone advance-payment detail page — a row opens its PI, and rows
   // without one are not clickable.
-  const rowNav = useRowNavigation({ to: (r) => (r.piId ? `/procurement/proforma-invoices/${r.piId}` : null) });
+  const rowNav = useRowNavigation({ to: (r) => (r.piId ? `/procurement/proforma-invoices/${r.piId}?step=1.07` : null) });
   const navigate = useNavigate();
 
   // ⋮: its PI, and Delete (procurement.deleteAdvancePayment — MD has it). The
@@ -52,7 +52,7 @@ const AdvancePaymentList = () => {
   });
   const pdf = useAdvancePaymentPdf();
   const actionsFor = (r) => [
-    ...(r.piId ? [{ key: 'pi', label: 'View PI', icon: <FileText size={16} />, fn: () => navigate(`/procurement/proforma-invoices/${r.piId}`) }] : []),
+    ...(r.piId ? [{ key: 'pi', label: 'View PI', icon: <FileText size={16} />, fn: () => navigate(`/procurement/proforma-invoices/${r.piId}?step=1.07`) }] : []),
     ...(r.proofDocument?.fileUrl ? [{ key: 'proof', label: 'View Proof', icon: <Paperclip size={16} />, fn: () => window.open(fileHref(r.proofDocument.fileUrl), '_blank') }] : []),
     ...(canDeleteAdvance ? [del.action(r, { divider: true })] : []),
     { key: 'pdf', label: 'Preview PDF', icon: <FileDown size={16} />, fn: () => pdf.preview(r), divider: !canDeleteAdvance },

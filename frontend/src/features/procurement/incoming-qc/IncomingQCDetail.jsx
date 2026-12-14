@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useSmartBack } from '../../../hooks/useSmartBack';
 import {
-  Box, Typography, Paper, Grid, Button, IconButton, CircularProgress, Chip,
+  Box, Typography, Button, CircularProgress, Chip,
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
 } from '@mui/material';
 import {
-  ArrowLeft, Pencil, ClipboardCheck, Ban, Boxes, Building2, FileText, PackageCheck, FileDown,
+  ArrowLeft, Pencil, ClipboardCheck, Ban, Boxes, FileText, PackageCheck, FileDown,
 } from 'lucide-react';
-import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import {
   useGetIncomingQcByIdQuery,
@@ -23,26 +22,17 @@ import IncomingQCCompleteDialog from './IncomingQCCompleteDialog';
 import IncomingQCPdfPreview from './IncomingQCPdfPreview';
 import VendorInvoiceFormDialog from '../vendor-invoices/VendorInvoiceFormDialog';
 import { ReceiptText } from 'lucide-react';
-import WorkflowStepper from '../components/WorkflowStepper';
-import { resolveWorkflowSteps } from '../components/purchaseFmsWorkflow';
 import NextStepBanner from '../components/NextStepBanner';
-import { PFMS, pfmsPageSx, pfmsCardSx } from '../pfmsTheme';
+import { pfmsPageSx } from '../pfmsTheme';
 import FmsDoerCard from '../../fms-doers/FmsDoerCard';
+import PfmsDetailHeader from '../components/PfmsDetailHeader';
+import PfmsDetailsCard, { PfmsDetailsSection } from '../components/PfmsDetailsCard';
+import PfmsActivityHistory from '../components/PfmsActivityHistory';
+import { usePfmsViewingStep } from '../components/usePfmsViewingStep';
 import { frozenRule, frozenStockText } from '../../../utils/unitConversion';
 
-const Field = ({ label, value }) => (
-  <Box sx={{ minWidth: 0 }}>
-    <Typography sx={{ fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', color: 'text.secondary', mb: 0.25 }}>{label}</Typography>
-    <Typography sx={{ fontWeight: 600, color: 'text.primary', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{value ?? '—'}</Typography>
-  </Box>
-);
-
-const SectionCard = ({ icon, title, children }) => (
-  <Paper sx={{ ...pfmsCardSx, p: 3 }}>
-    <Typography sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, fontWeight: 700, color: 'primary.main' }}>{icon} {title}</Typography>
-    {children}
-  </Paper>
-);
+// The Incoming QC page is step 1.09.
+const QC_RANGE = [9, 9];
 
 const IncomingQCDetail = () => {
   const { id } = useParams();
@@ -52,7 +42,6 @@ const IncomingQCDetail = () => {
 
   const { data, isLoading } = useGetIncomingQcByIdQuery(id);
   const qc = data?.data;
-  const wfSteps = resolveWorkflowSteps({ qc });
   const [cancelQc] = useCancelIncomingQcMutation();
 
   const isCompleted = qc && ['PASSED', 'FAILED', 'PARTIAL'].includes(qc.qcStatus);
@@ -68,6 +57,10 @@ const IncomingQCDetail = () => {
   const qcPassed = qc && ['PASSED', 'PARTIAL'].includes(qc.qcStatus);
   const { data: invByQcRes } = useGetVendorInvoicesByQcQuery(id, { skip: !qcPassed });
   const existingInvoice = (invByQcRes?.data || [])[0] || null;
+  const viewStep = usePfmsViewingStep(QC_RANGE, 9);
+  // Opened from an FMS task (?fmsTask=…) — only then show the task's doer card.
+  const [searchParams] = useSearchParams();
+  const fromTask = searchParams.get('fmsTask');
 
   if (isLoading) return <Box sx={{ display: 'grid', placeItems: 'center', height: '70vh' }}><CircularProgress /></Box>;
   if (!qc) {
@@ -80,6 +73,8 @@ const IncomingQCDetail = () => {
   }
 
   const editable = ['DRAFT', 'IN_PROGRESS'].includes(qc.qcStatus);
+  // Step 1.09 is done once the QC is completed (passed / partial / failed).
+  const viewDone = Boolean(isCompleted);
   const handleCancel = async () => {
     try { await cancelQc({ id: qc._id }).unwrap(); enqueueSnackbar('QC cancelled', { variant: 'info' }); }
     catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to cancel', { variant: 'error' }); }
@@ -133,218 +128,208 @@ const IncomingQCDetail = () => {
 
   return (
     <Box sx={{ ...pfmsPageSx, p: { xs: 1.5, md: 2.5 } }}>
-      <Box sx={{ mb: 2.5, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-        <IconButton onClick={goBack} sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}` }}><ArrowLeft size={20} /></IconButton>
-        <Box sx={{ width: 46, height: 46, borderRadius: '10px', display: 'grid', placeItems: 'center', bgcolor: alpha('#2563eb', 0.1), color: 'primary.main' }}><ClipboardCheck size={24} /></Box>
-        <Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-            <Typography sx={{ fontSize: '1.15rem', fontWeight: 800, color: PFMS.ink }}>{qc.qcNumber}</Typography>
+      {/* Header — number, status pills, the step being viewed, and the QC's actions. */}
+      <PfmsDetailHeader
+        onBack={goBack}
+        icon={<ClipboardCheck size={20} />}
+        title={qc.qcNumber}
+        subject={qc.vendorName}
+        step={viewStep}
+        chips={(
+          <>
             <QcStatusChip status={qc.qcStatus} />
             <QcResultChip result={qc.overallResult} />
-          </Box>
-          <Typography variant="body2" color="text.secondary">{qc.vendorName} · {isService ? `Indent ${qc.indentNumber || '—'}` : `GRN ${qc.grnNumber || '—'}`} · {fmtDate(qc.qcDate)}</Typography>
-        </Box>
-        <Box sx={{ flexGrow: 1 }} />
-        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-          {qc.grnId && <Button variant="outlined" startIcon={<PackageCheck size={16} />} onClick={() => navigate(`/procurement/grns/${qc.grnId}`)}>View GRN</Button>}
-          {onGrnPage && <Button variant="contained" startIcon={<ClipboardCheck size={16} />} onClick={openGrnQc}>Open GRN &amp; QC</Button>}
-          {editable && !onGrnPage && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
-          {editable && !onGrnPage && <Button variant="contained" color="success" startIcon={<ClipboardCheck size={16} />} onClick={() => setCompleteOpen(true)}>Complete QC</Button>}
-          {qc.qcPdfUrl && <Button variant="outlined" startIcon={<FileDown size={16} />} onClick={() => setPdfOpen(true)}>QC Report</Button>}
-          {qcPassed && existingInvoice && <Button variant="outlined" startIcon={<ReceiptText size={16} />} onClick={() => navigate(`/procurement/vendor-invoices/${existingInvoice._id}`)}>View Invoice</Button>}
-          {qcPassed && !existingInvoice && !(qc.grnId && !qc.poId) && <Button variant="contained" startIcon={<ReceiptText size={16} />} onClick={() => setInvoiceOpen(true)}>Create Invoice</Button>}
-          {editable && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={handleCancel}>Cancel</Button>}
-        </Box>
-      </Box>
+          </>
+        )}
+        actions={(
+          <>
+            {qc.grnId && <Button variant="outlined" startIcon={<PackageCheck size={16} />} onClick={() => navigate(`/procurement/grns/${qc.grnId}`)}>View GRN</Button>}
+            {onGrnPage && <Button variant="contained" startIcon={<ClipboardCheck size={16} />} onClick={openGrnQc}>Open GRN &amp; QC</Button>}
+            {editable && !onGrnPage && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
+            {editable && !onGrnPage && <Button variant="contained" color="success" startIcon={<ClipboardCheck size={16} />} onClick={() => setCompleteOpen(true)}>Complete QC</Button>}
+            {qc.qcPdfUrl && <Button variant="outlined" startIcon={<FileDown size={16} />} onClick={() => setPdfOpen(true)}>QC Report</Button>}
+            {qcPassed && existingInvoice && <Button variant="outlined" startIcon={<ReceiptText size={16} />} onClick={() => navigate(`/procurement/vendor-invoices/${existingInvoice._id}`)}>View Invoice</Button>}
+            {qcPassed && !existingInvoice && !(qc.grnId && !qc.poId) && <Button variant="contained" startIcon={<ReceiptText size={16} />} onClick={() => setInvoiceOpen(true)}>Create Invoice</Button>}
+            {editable && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={handleCancel}>Cancel</Button>}
+          </>
+        )}
+      />
 
-      <NextStepBanner step={nextStep} />
-
-      <FmsDoerCard entityType="QC" entityId={id} />
-      <WorkflowStepper steps={wfSteps} sx={{ mb: 3 }} />
-      <Grid container spacing={3}>
-        <Grid item xs={12} md={6}>
-          <SectionCard icon={<FileText size={18} />} title="QC Information">
-            <Grid container spacing={2}>
-              <Grid item xs={6} sm={4}><Field label="QC Date" value={fmtDate(qc.qcDate)} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Result" value={<QcResultChip result={qc.overallResult} />} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Completed At" value={fmtDate(qc.completedAt)} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Checked By" value={qc.checkedByName || '—'} /></Grid>
-              <Grid item xs={6} sm={4}><Field label="Prepared By" value={qc.preparedBy || '—'} /></Grid>
-              {isService
-                ? <Grid item xs={6} sm={4}><Field label="Source" value="Service" /></Grid>
-                : <Grid item xs={6} sm={4}><Field label="Warehouse" value={qc.warehouse || 'MAIN'} /></Grid>}
-              {qc.remarks ? <Grid item xs={12}><Field label="Remarks" value={qc.remarks} /></Grid> : null}
-            </Grid>
-          </SectionCard>
-        </Grid>
-
-        <Grid item xs={12} md={6}>
-          {isService ? (
-            <SectionCard icon={<Building2 size={18} />} title="Service · Indent · Vendor">
-              <Grid container spacing={2}>
-                <Grid item xs={6} sm={4}><Field label="Vendor / Provider" value={qc.vendorName || '—'} /></Grid>
-                {/* Legacy QCs raised through the retired Service Completion step */}
-                {qc.serviceCompletionNumber ? <Grid item xs={6} sm={4}><Field label="Service Completion" value={qc.serviceCompletionNumber} /></Grid> : null}
-                <Grid item xs={6} sm={4}>
-                  <Field label="Indent" value={qc.indentId
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {/* QC details as coloured tiles: QC · Linkage (GRN / PO / PI / Indent,
+            or Service / Indent) · Vendor · Quantities — with every section of
+            this step inside the same card. */}
+        <PfmsDetailsCard
+          icon={<FileText size={18} />}
+          title="QC details"
+          sections={[{
+            key: 'qc',
+            groups: [
+              {
+                key: 'qc', label: 'QC', tone: 'blue', tiles: [
+                  { label: 'QC Date', value: fmtDate(qc.qcDate) },
+                  { label: 'Result', value: <QcResultChip result={qc.overallResult} /> },
+                  { label: 'Completed At', value: fmtDate(qc.completedAt) },
+                  { label: 'Checked By', value: qc.checkedByName || '—' },
+                  { label: 'Prepared By', value: qc.preparedBy || '—' },
+                  isService ? { label: 'Source', value: 'Service' } : { label: 'Warehouse', value: qc.warehouse || 'MAIN' },
+                  ...(qc.remarks ? [{ label: 'Remarks', value: qc.remarks, wide: true }] : []),
+                ],
+              },
+              {
+                key: 'vendor', label: 'Vendor', tone: 'teal', tiles: [
+                  { label: isService ? 'Vendor / Provider' : 'Vendor', value: qc.vendorName || '—' },
+                ],
+              },
+              isService ? {
+                key: 'link', label: 'Service · Indent', tone: 'purple', tiles: [
+                  // Legacy QCs raised through the retired Service Completion step
+                  ...(qc.serviceCompletionNumber ? [{ label: 'Service Completion', value: qc.serviceCompletionNumber }] : []),
+                  { label: 'Indent', value: qc.indentId
                     ? <Box component="span" sx={{ color: 'primary.main', cursor: 'pointer', fontWeight: 700 }} onClick={() => navigate(`/procurement/indents/${qc.indentId}`)}>{qc.indentNumber || 'View'}</Box>
-                    : (qc.indentNumber || '—')} />
-                </Grid>
-                {qc.qcReportDocument?.fileUrl ? (
-                  <Grid item xs={6} sm={4}>
-                    <Field label="Service Report" value={<Box component="a" href={fileHref(qc.qcReportDocument.fileUrl)} target="_blank" rel="noopener" sx={{ color: 'primary.main', fontWeight: 700 }}>{qc.qcReportDocument.fileName || 'View'}</Box>} />
-                  </Grid>
-                ) : null}
-                <Grid item xs={6} sm={4}><Field label="Requested / Accepted / Rejected" value={`${qc.totalReceived} / ${qc.totalAccepted} / ${qc.totalRejected}`} /></Grid>
-              </Grid>
-            </SectionCard>
-          ) : (
-            <SectionCard icon={<Building2 size={18} />} title="GRN · PO · PI · Vendor">
-              <Grid container spacing={2}>
-                <Grid item xs={6} sm={4}><Field label="Vendor" value={qc.vendorName || '—'} /></Grid>
-                <Grid item xs={6} sm={4}><Field label="GRN" value={qc.grnNumber || '—'} /></Grid>
-                <Grid item xs={6} sm={4}><Field label="PO" value={qc.grnId && !qc.poId ? 'Without PO' : (qc.poNumber || '—')} /></Grid>
-                <Grid item xs={6} sm={4}>
-                  <Field label="PI" value={qc.piId
+                    : (qc.indentNumber || '—') },
+                  ...(qc.qcReportDocument?.fileUrl ? [{ label: 'Service Report', value: <Box component="a" href={fileHref(qc.qcReportDocument.fileUrl)} target="_blank" rel="noopener" sx={{ color: 'primary.main', fontWeight: 700 }}>{qc.qcReportDocument.fileName || 'View'}</Box> }] : []),
+                ],
+              } : {
+                key: 'link', label: 'GRN · PO · PI · Indent', tone: 'purple', tiles: [
+                  { label: 'GRN', value: qc.grnNumber || '—' },
+                  { label: 'PO', value: qc.grnId && !qc.poId ? 'Without PO' : (qc.poNumber || '—') },
+                  { label: 'PI', value: qc.piId
                     ? <Box component="span" sx={{ color: 'primary.main', cursor: 'pointer', fontWeight: 700 }} onClick={() => navigate(`/procurement/proforma-invoices/${qc.piId}`)}>{qc.piNumber || 'View'}</Box>
-                    : (qc.piNumber || '—')} />
-                </Grid>
-                <Grid item xs={6} sm={4}><Field label="Indent" value={qc.indentNumber || '—'} /></Grid>
-                <Grid item xs={6} sm={4}><Field label="Received / Accepted / Rejected" value={`${qc.totalReceived} / ${qc.totalAccepted} / ${qc.totalRejected}`} /></Grid>
-                {qc.totalRework > 0 ? <Grid item xs={6} sm={4}><Field label="Rework (earlier form)" value={qc.totalRework} /></Grid> : null}
-                {qc.qcReportDocument?.fileUrl ? (
-                  <Grid item xs={6} sm={4}>
-                    <Field label="QC Report / Photo" value={<Box component="a" href={fileHref(qc.qcReportDocument.fileUrl)} target="_blank" rel="noopener" sx={{ color: 'primary.main', fontWeight: 700 }}>{qc.qcReportDocument.fileName || 'View'}</Box>} />
-                  </Grid>
-                ) : null}
-              </Grid>
-            </SectionCard>
-          )}
-        </Grid>
-
+                    : (qc.piNumber || '—') },
+                  { label: 'Indent', value: qc.indentNumber || '—' },
+                  ...(qc.qcReportDocument?.fileUrl ? [{ label: 'QC Report / Photo', value: <Box component="a" href={fileHref(qc.qcReportDocument.fileUrl)} target="_blank" rel="noopener" sx={{ color: 'primary.main', fontWeight: 700 }}>{qc.qcReportDocument.fileName || 'View'}</Box> }] : []),
+                ],
+              },
+              {
+                key: 'qty', label: 'Quantities', tone: 'green', tiles: [
+                  { label: isService ? 'Requested / Accepted / Rejected' : 'Received / Accepted / Rejected', value: [qc.totalReceived, qc.totalAccepted, qc.totalRejected].map((n) => (n ?? '—')).join(' / '), wide: true },
+                  ...(!isService && qc.totalRework > 0 ? [{ label: 'Rework (earlier form)', value: qc.totalRework }] : []),
+                ],
+              },
+            ],
+          }]}
+        >
         {/* QC item table */}
-        <Grid item xs={12}>
-          <SectionCard icon={<ClipboardCheck size={18} />} title={`Inspection (${qc.items?.length || 0})`}>
-            <TableContainer>
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>#</TableCell>
-                    <TableCell>Item</TableCell>
-                    <TableCell>SKU</TableCell>
-                    <TableCell align="right">{isService ? 'Requested' : 'Received'}</TableCell>
-                    <TableCell align="right">Accepted</TableCell>
-                    <TableCell align="right">Rejected</TableCell>
-                    <TableCell align="right">Rework</TableCell>
+        <PfmsDetailsSection icon={<ClipboardCheck size={16} />} title={`Inspection (${qc.items?.length || 0})`} testId="qc-inspection-section">
+          <TableContainer>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>#</TableCell>
+                  <TableCell>Item</TableCell>
+                  <TableCell>SKU</TableCell>
+                  <TableCell align="right">{isService ? 'Requested' : 'Received'}</TableCell>
+                  <TableCell align="right">Accepted</TableCell>
+                  <TableCell align="right">Rejected</TableCell>
+                  <TableCell align="right">Rework</TableCell>
+                  {isService ? (
+                    <TableCell>Remarks</TableCell>
+                  ) : (
+                    <>
+                      <TableCell>Remark</TableCell>
+                      <TableCell>Defect</TableCell>
+                      <TableCell>Severity</TableCell>
+                      <TableCell>Stock Movement</TableCell>
+                    </>
+                  )}
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {(qc.items || []).map((it, i) => (
+                  <TableRow key={it._id || i} hover>
+                    <TableCell>{i + 1}</TableCell>
+                    <TableCell sx={{ fontWeight: 600 }}>
+                      {it.itemName}{!isService && it.batchNo ? <Typography variant="caption" color="text.disabled" sx={{ display: 'block' }}>Batch {it.batchNo}</Typography> : null}
+                      {/* Received in the purchase unit — the frozen rule and the stock it became. */}
+                      {frozenRule(it) ? (
+                        <Typography variant="caption" data-testid="qc-line-conversion" sx={{ display: 'block', fontWeight: 700, color: '#0f766e' }}>
+                          {frozenRule(it)} · accepted {it.acceptedQty} {it.unit} {it.stockInQty != null ? `= ${it.stockInQty} ${it.stockUnit}` : frozenStockText(it, it.acceptedQty)}
+                        </Typography>
+                      ) : null}
+                    </TableCell>
+                    <TableCell><Typography variant="body2" color="primary.main" fontWeight={700}>{it.skuCode || '—'}</Typography></TableCell>
+                    <TableCell align="right">{it.receivedQty}</TableCell>
+                    <TableCell align="right" sx={{ color: '#0f766e', fontWeight: 700 }}>{it.acceptedQty}</TableCell>
+                    <TableCell align="right" sx={{ color: it.rejectedQty > 0 ? '#be123c' : 'text.secondary', fontWeight: it.rejectedQty > 0 ? 700 : 400 }}>{it.rejectedQty}</TableCell>
+                    <TableCell align="right" sx={{ color: it.reworkQty > 0 ? '#b45309' : 'text.secondary' }}>{it.reworkQty}</TableCell>
                     {isService ? (
-                      <TableCell>Remarks</TableCell>
+                      <TableCell><Typography variant="body2" color="text.secondary">{it.qcRemarks || '—'}</Typography></TableCell>
                     ) : (
                       <>
-                        <TableCell>Remark</TableCell>
-                        <TableCell>Defect</TableCell>
-                        <TableCell>Severity</TableCell>
-                        <TableCell>Stock Movement</TableCell>
+                        <TableCell><Typography variant="body2" color="text.secondary">{it.qcRemarks || '—'}</Typography></TableCell>
+                        <TableCell>{it.defectType || '—'}</TableCell>
+                        <TableCell>{it.defectSeverity ? <Chip size="small" variant="outlined" label={it.defectSeverity} /> : '—'}</TableCell>
+                        {/* IN = this QC posted the accepted qty (QC-gated GRN); OUT = it moved the
+                            rejected qty back out (GRN completed before QC-gated posting). */}
+                        <TableCell data-testid="qc-line-movement"><Typography variant="body2" color="text.secondary">
+                          {it.stockInMovementNumber ? `IN ${it.stockInMovementNumber}` : it.inventoryMovementNumber ? `OUT ${it.inventoryMovementNumber}` : '—'}
+                        </Typography></TableCell>
                       </>
                     )}
                   </TableRow>
-                </TableHead>
-                <TableBody>
-                  {(qc.items || []).map((it, i) => (
-                    <TableRow key={it._id || i} hover>
-                      <TableCell>{i + 1}</TableCell>
-                      <TableCell sx={{ fontWeight: 600 }}>
-                        {it.itemName}{!isService && it.batchNo ? <Typography variant="caption" color="text.disabled" sx={{ display: 'block' }}>Batch {it.batchNo}</Typography> : null}
-                        {/* Received in the purchase unit — the frozen rule and the stock it became. */}
-                        {frozenRule(it) ? (
-                          <Typography variant="caption" data-testid="qc-line-conversion" sx={{ display: 'block', fontWeight: 700, color: '#0f766e' }}>
-                            {frozenRule(it)} · accepted {it.acceptedQty} {it.unit} {it.stockInQty != null ? `= ${it.stockInQty} ${it.stockUnit}` : frozenStockText(it, it.acceptedQty)}
-                          </Typography>
-                        ) : null}
-                      </TableCell>
-                      <TableCell><Typography variant="body2" color="primary.main" fontWeight={700}>{it.skuCode || '—'}</Typography></TableCell>
-                      <TableCell align="right">{it.receivedQty}</TableCell>
-                      <TableCell align="right" sx={{ color: '#0f766e', fontWeight: 700 }}>{it.acceptedQty}</TableCell>
-                      <TableCell align="right" sx={{ color: it.rejectedQty > 0 ? '#be123c' : 'text.secondary', fontWeight: it.rejectedQty > 0 ? 700 : 400 }}>{it.rejectedQty}</TableCell>
-                      <TableCell align="right" sx={{ color: it.reworkQty > 0 ? '#b45309' : 'text.secondary' }}>{it.reworkQty}</TableCell>
-                      {isService ? (
-                        <TableCell><Typography variant="body2" color="text.secondary">{it.qcRemarks || '—'}</Typography></TableCell>
-                      ) : (
-                        <>
-                          <TableCell><Typography variant="body2" color="text.secondary">{it.qcRemarks || '—'}</Typography></TableCell>
-                          <TableCell>{it.defectType || '—'}</TableCell>
-                          <TableCell>{it.defectSeverity ? <Chip size="small" variant="outlined" label={it.defectSeverity} /> : '—'}</TableCell>
-                          {/* IN = this QC posted the accepted qty (QC-gated GRN); OUT = it moved the
-                              rejected qty back out (GRN completed before QC-gated posting). */}
-                          <TableCell data-testid="qc-line-movement"><Typography variant="body2" color="text.secondary">
-                            {it.stockInMovementNumber ? `IN ${it.stockInMovementNumber}` : it.inventoryMovementNumber ? `OUT ${it.inventoryMovementNumber}` : '—'}
-                          </Typography></TableCell>
-                        </>
-                      )}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          </SectionCard>
-        </Grid>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </PfmsDetailsSection>
 
         {/* Inventory movements for rejected qty */}
         {isCompleted && (
-          <Grid item xs={12}>
-            <SectionCard icon={<Boxes size={18} />} title={`Inventory Movements — Rejected Qty (${movements.length})`}>
-              {movements.length ? (
-                <TableContainer>
-                  <Table size="small">
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>Movement No</TableCell>
-                        <TableCell>SKU</TableCell>
-                        <TableCell>Txn</TableCell>
-                        <TableCell align="right">Qty Out</TableCell>
-                        <TableCell align="right">Balance After</TableCell>
-                        <TableCell>Warehouse</TableCell>
-                        <TableCell>Batch</TableCell>
+          <PfmsDetailsSection icon={<Boxes size={16} />} title={`Inventory Movements — Rejected Qty (${movements.length})`} testId="qc-rejected-movements-section">
+            {movements.length ? (
+              <TableContainer>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Movement No</TableCell>
+                      <TableCell>SKU</TableCell>
+                      <TableCell>Txn</TableCell>
+                      <TableCell align="right">Qty Out</TableCell>
+                      <TableCell align="right">Balance After</TableCell>
+                      <TableCell>Warehouse</TableCell>
+                      <TableCell>Batch</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {movements.map((m) => (
+                      <TableRow key={m._id} hover>
+                        <TableCell><Typography variant="body2" fontWeight={700} color="primary.main">{m.movementNumber}</Typography></TableCell>
+                        <TableCell>{m.skuCode || m.skuName || '—'}</TableCell>
+                        <TableCell><Chip size="small" color="error" variant="outlined" label={m.txnType} sx={{ fontWeight: 700 }} /></TableCell>
+                        <TableCell align="right" sx={{ color: '#be123c', fontWeight: 700 }}>-{m.quantity}</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700 }}>{m.balanceAfter}</TableCell>
+                        <TableCell>{m.warehouse}</TableCell>
+                        <TableCell>{m.batchNo || '—'}</TableCell>
                       </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {movements.map((m) => (
-                        <TableRow key={m._id} hover>
-                          <TableCell><Typography variant="body2" fontWeight={700} color="primary.main">{m.movementNumber}</Typography></TableCell>
-                          <TableCell>{m.skuCode || m.skuName || '—'}</TableCell>
-                          <TableCell><Chip size="small" color="error" variant="outlined" label={m.txnType} sx={{ fontWeight: 700 }} /></TableCell>
-                          <TableCell align="right" sx={{ color: '#be123c', fontWeight: 700 }}>-{m.quantity}</TableCell>
-                          <TableCell align="right" sx={{ fontWeight: 700 }}>{m.balanceAfter}</TableCell>
-                          <TableCell>{m.warehouse}</TableCell>
-                          <TableCell>{m.batchNo || '—'}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              ) : (
-                <Typography variant="body2" color="text.disabled">No rejected-qty stock-out — nothing was rejected, or (on a QC-gated GRN) rejected quantities never entered stock.</Typography>
-              )}
-            </SectionCard>
-          </Grid>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            ) : (
+              <Typography variant="body2" color="text.disabled">No rejected-qty stock-out — nothing was rejected, or (on a QC-gated GRN) rejected quantities never entered stock.</Typography>
+            )}
+          </PfmsDetailsSection>
         )}
 
-        {qc.activityTimeline?.length ? (
-          <Grid item xs={12}>
-            <SectionCard icon={<FileText size={18} />} title="Timeline">
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                {[...qc.activityTimeline].reverse().map((ev, i) => (
-                  <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                    <Chip size="small" label={ev.action} sx={{ fontWeight: 700, minWidth: 100 }} />
-                    <Typography variant="body2" color="text.secondary">{ev.description}</Typography>
-                    <Box sx={{ flexGrow: 1 }} />
-                    <Typography variant="caption" color="text.disabled">{fmtDate(ev.timestamp)}</Typography>
-                  </Box>
-                ))}
-              </Box>
-            </SectionCard>
-          </Grid>
+        {/* Opened from an FMS task: that task's context + the way back to
+            My FMS Tasks (unchanged component, only in that case). */}
+        {fromTask ? (
+          <PfmsDetailsSection>
+            <FmsDoerCard entityType="QC" entityId={id} />
+          </PfmsDetailsSection>
         ) : null}
-      </Grid>
+        </PfmsDetailsCard>
+
+        <PfmsActivityHistory
+          entityType="QC" taskEntityType="QC" entityId={id} record={qc}
+          upTo={viewStep} viewDone={viewDone}
+        />
+      </Box>
+
+      {/* Next Step card — at the BOTTOM of the page, after every section, and
+          pinned to the bottom of the screen while scrolling (client request). */}
+      <NextStepBanner step={nextStep} />
 
       <IncomingQCFormDialog open={formOpen} qc={qc} onClose={() => setFormOpen(false)} />
       <IncomingQCCompleteDialog open={completeOpen} qc={qc} onClose={() => setCompleteOpen(false)} />
