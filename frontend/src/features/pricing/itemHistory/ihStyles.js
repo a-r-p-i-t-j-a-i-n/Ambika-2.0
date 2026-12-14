@@ -146,6 +146,16 @@ export const IHM_CSS = `
 .ihm .dhero .btn.ghost{background:#fff;border-color:#e8d9b8!important;color:#5b4a2a;box-shadow:none}
 .ihm .dhero .btn.ghost:hover{background:#fffaf0}
 .ihm .dhero .btn.pri{background:#2563eb;color:#fff;border-color:#2563eb!important}
+.ihm .tgl{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 10px 0 8px;border-radius:10px;font-weight:700;font-size:12.5px;white-space:nowrap;background:#fff;border:1px solid #e8d9b8!important;color:#5b4a2a;cursor:pointer;transition:background .15s,border-color .15s}
+.ihm .tgl:hover{background:#fffaf0}
+.ihm .tgl .trk{position:relative;width:34px;height:20px;border-radius:999px;background:#cbd5e1;flex:none;transition:background .15s}
+.ihm .tgl .trk::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(15,31,77,.3);transition:transform .15s}
+.ihm .tgl .st{font-size:10.5px;font-weight:800;letter-spacing:.04em;color:#94a3b8;min-width:24px}
+.ihm .tgl.on{background:#eff6ff;border-color:#93b4f5!important;color:#1d4ed8}
+.ihm .tgl.on .trk{background:#2563eb}
+.ihm .tgl.on .trk::after{transform:translateX(14px)}
+.ihm .tgl.on .st{color:#2563eb}
+.ihm .tgl:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
 .ihm .chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;color:#6b5a3a;background:#fff;border:1px solid #ecdcb9;border-radius:999px;padding:2px 10px;white-space:nowrap}
 .ihm .chip.t{background:#fef3c7;color:#92400e;border-color:#fcd34d}
 .ihm .minis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:14px}
@@ -179,6 +189,7 @@ export const IHM_CSS = `
 
 .ihm .sec-title{display:flex;align-items:center;gap:10px;margin:22px 0 12px;font-size:12px;font-weight:800;color:#475569;text-transform:uppercase;letter-spacing:.06em}
 .ihm .sec-title::after{content:"";flex:1;height:1px;background:#dbe3ef}
+.ihm .sec-title .btn{height:28px;padding:0 10px;font-size:11.5px;text-transform:none;letter-spacing:0;order:2}
 .ihm td.sn{color:#64748b;font-weight:700;width:54px}
 .ihm .unit{display:inline-block;font-size:11px;font-weight:800;color:#475569;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:7px;padding:2px 8px}
 .ihm b.cur{color:#1e3a8a;font-weight:800}

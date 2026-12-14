@@ -1,14 +1,14 @@
 import React, { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import { useSmartBack } from '../../../hooks/useSmartBack';
 import {
-  Box, Typography, Paper, Button, IconButton, CircularProgress, Chip, Tooltip,
+  Box, Typography, Button, CircularProgress, Chip,
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
 } from '@mui/material';
 import {
   ArrowLeft, Pencil, CheckCircle2, Send, FileDown, Ban, ShoppingBag,
-  Building2, FileText, Truck, PhoneCall, PackageCheck, Eye, CircleSlash,
+  Hash, FileText, PhoneCall, PackageCheck, Eye, CircleSlash,
   RotateCcw, GitBranch, AlertTriangle, ClipboardCheck, Wallet,
 } from 'lucide-react';
 import { alpha } from '@mui/material/styles';
@@ -28,7 +28,7 @@ import {
 
 } from '../../../store/api/procurementApi';
 import { PoStatusChip, PoReleaseChip, fmtDate, poDisplayNumber } from './poMeta';
-import { PFMS, pfmsPageSx, pfmsCardSx, pfmsTableHeadSx } from '../pfmsTheme';
+import { PFMS, pfmsPageSx, pfmsTableHeadSx } from '../pfmsTheme';
 import useRowNavigation, { rowNavigationTableSx } from '../common/useRowNavigation';
 import StatusChip from '../components/StatusChip';
 import NextStepBanner from '../components/NextStepBanner';
@@ -58,72 +58,17 @@ import { usePermissions } from '../../../hooks/usePermission';
 import { GrnStatusChip } from '../grn/grnMeta';
 import GrnFormDialog from '../grn/GrnFormDialog';
 import FmsDoerCard from '../../fms-doers/FmsDoerCard';
+import PfmsDetailHeader from '../components/PfmsDetailHeader';
+import PfmsDetailsCard, { PfmsDetailsSection } from '../components/PfmsDetailsCard';
+import PfmsActivityHistory from '../components/PfmsActivityHistory';
+import { usePfmsViewingStep } from '../components/usePfmsViewingStep';
+import { stepCode } from '../components/pfmsDetailModel';
 
-// ── Page-wide design tokens — same spacing/typography scale as Indent Detail
-// (SECTION_GAP/CARD_PAD/Field/FieldGrid/SectionCard), so the two most-used
-// Purchase FMS detail pages read as one system. ──
+// Vertical rhythm between header → details card → history.
 const SECTION_GAP = 2;
-const CARD_PAD = 2;
 
-const Field = ({ label, value }) => (
-  <Box sx={{ minWidth: 0 }}>
-    <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.03em', color: PFMS.sub, mb: 0.4 }}>{label}</Typography>
-    {/* div, not p: some values are chips (block elements), which may not sit inside a <p> */}
-    <Typography component="div" sx={{ fontSize: '0.86rem', fontWeight: 600, color: PFMS.ink, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{value ?? '—'}</Typography>
-  </Box>
-);
-
-// A row of Fields that aligns to common columns and reflows at any width
-// without hand-picked breakpoints — one grid rule instead of a different
-// xs/sm split per section.
-const FieldGrid = ({ children, sx }) => (
-  <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 210px))', gap: 2, ...sx }}>
-    {children}
-  </Box>
-);
-
-// Every section is a full-width card, stacked in one column. A paired md=6
-// layout (the previous Vendor/Terms and Approval/Remarks arrangement) leaves
-// half a row blank the moment its partner is short or absent — on real data
-// that happened constantly (no Remarks, a short Approval card) — and a wide
-// table forced into half the content width wraps cells it doesn't need to.
-// Full width removes both failure modes at the root.
-// Action rows on this page carry several chips/buttons at once (unlike a
-// single lone button), so the title needs more room than Indent Detail's
-// sm breakpoint gives before pairing side-by-side — at sm a longer title
-// ("Vendor Delivery Follow-ups") wraps and squeezes the action row instead
-// of sitting cleanly above it.
-const SectionCard = ({ icon, title, action, children }) => (
-  <Paper sx={{ ...pfmsCardSx, p: CARD_PAD }}>
-    <Box sx={{
-      display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: { xs: 'stretch', md: 'center' },
-      justifyContent: 'space-between', gap: 1.25, mb: 1.5,
-    }}>
-      <Typography sx={{ display: 'flex', alignItems: 'center', gap: 1, fontWeight: 700, fontSize: '0.92rem', color: 'primary.main' }}>
-        {icon} {title}
-      </Typography>
-      {action && (
-        <Box sx={{ width: { xs: '100%', md: 'auto' }, display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', '& .MuiButtonBase-root': { width: { xs: '100%', sm: 'auto' } } }}>
-          {action}
-        </Box>
-      )}
-    </Box>
-    {children}
-  </Paper>
-);
-
-// Monospace badge for tax identifiers (GST / PAN).
-const TaxBadge = ({ label, value }) => (
-  <Box sx={{
-    display: 'inline-flex', alignItems: 'center', gap: 0.75, px: 1.25, py: 0.6, borderRadius: '9px',
-    bgcolor: (t) => alpha(t.palette.primary.main, 0.06), border: '1px solid', borderColor: (t) => alpha(t.palette.primary.main, 0.16),
-  }}>
-    <Typography component="span" sx={{ fontSize: '0.6rem', fontWeight: 800, letterSpacing: '.05em', color: 'primary.main' }}>{label}</Typography>
-    <Typography component="span" sx={{ fontSize: '0.8rem', fontWeight: 700, fontFamily: 'ui-monospace, monospace', letterSpacing: '.02em', color: value ? 'text.primary' : 'text.disabled' }}>
-      {value || '—'}
-    </Typography>
-  </Box>
-);
+// Tax identifiers (GST / PAN) in monospace, inside their tiles.
+const MONO_SX = { fontFamily: 'ui-monospace, monospace', letterSpacing: '.02em' };
 
 // tel:/mailto: link styled as a plain Field value (no icon avatar).
 const LinkValue = ({ text, href }) => {
@@ -134,19 +79,6 @@ const LinkValue = ({ text, href }) => {
       {text}
     </Typography>
   );
-};
-
-// Activity event type → semantic tone, reusing StatusChip's own tone set
-// (not a new color vocabulary) so failures stand out without the whole
-// timeline looking alarming.
-const activityTone = (action) => {
-  const a = String(action || '').toUpperCase();
-  if (a.includes('FAIL')) return 'red';
-  if (a.includes('CANCEL') || a.includes('REJECT')) return 'red';
-  if (a.includes('APPROVE')) return 'green';
-  if (a.includes('RELEASE')) return 'teal';
-  if (a.includes('CREATE')) return 'blue';
-  return 'neutral';
 };
 
 const PurchaseOrderDetail = () => {
@@ -266,6 +198,16 @@ const PurchaseOrderDetail = () => {
   // in progress and no GRN yet (server enforces the same rules + permission).
   const canMarkPiNotRequired = data?.data?.poStatus === 'RELEASED_TO_VENDOR'
     && data?.data?.piStatus === 'NOT_RECEIVED' && !livePi && grns.length === 0;
+
+  // Purchase orders are Step 1.04. The PO page is also where its follow-ups
+  // (1.05), PI (1.06) and goods receipt (1.08) are started, so the step lists
+  // of those steps open it on their step (?step=1.05 / 1.06 / 1.08) — the page
+  // then shows only that step's part (client request).
+  const viewStep = usePfmsViewingStep([4, 8], 4);
+  const showStep = (n) => (n === 6 ? viewStep === 6 || viewStep === 7 : viewStep === n);
+  // Opened from an FMS task (My FMS Tasks adds ?fmsTask=).
+  const [searchParams] = useSearchParams();
+  const fromTask = searchParams.get('fmsTask');
 
 
   if (isLoading) return <Box sx={{ display: 'grid', placeItems: 'center', height: '70vh' }}><CircularProgress /></Box>;
@@ -545,127 +487,179 @@ const PurchaseOrderDetail = () => {
 
   return (
     <Box sx={{ ...pfmsPageSx }}>
-      {/* Hero — status + identity only; the workflow action lives in the Next
-          Action banner below, not duplicated up here. */}
-      <Box sx={{ mb: SECTION_GAP, display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-        <Tooltip title="Back">
-          <IconButton onClick={goBack} sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}`, width: 38, height: 38 }}>
-            <ArrowLeft size={18} />
-          </IconButton>
-        </Tooltip>
-        <Box sx={{ width: 38, height: 38, borderRadius: '8px', display: 'grid', placeItems: 'center', bgcolor: alpha('#2563eb', 0.1), color: 'primary.main', flexShrink: 0 }}>
-          <ShoppingBag size={20} />
-        </Box>
-        <Box sx={{ minWidth: 0 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-            <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: PFMS.ink }}>{poDisplayNumber(po)}</Typography>
+      {/* Header — number, status pills, the step being viewed, and the same
+          actions as before (Edit / PDF / Cancel / Revise). The workflow
+          action lives in the Next Step card at the bottom. */}
+      <PfmsDetailHeader
+        onBack={goBack}
+        icon={<ShoppingBag size={20} />}
+        title={poDisplayNumber(po)}
+        subject={po.vendorName}
+        step={viewStep}
+        chips={(
+          <>
             <PoStatusChip status={po.poStatus} />
             <PoApprovalStateChip po={po} />
             <PoReleaseChip status={po.releaseStatus} />
-          </Box>
-          <Typography variant="body2" sx={{ color: PFMS.sub }}>
-            {po.vendorName} · Indent {po.indentNumber || '—'} · {fmtDate(po.poDate)}
-          </Typography>
-        </Box>
-        <Box sx={{ flexGrow: 1 }} />
-        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-          {isDraft && <Button variant="outlined" size="small" startIcon={<Pencil size={15} />} onClick={() => setFormOpen(true)}>Edit</Button>}
-          <Button variant="outlined" size="small" startIcon={pdfGenerating ? <CircularProgress size={15} /> : <FileDown size={15} />} onClick={doPreviewPdf} disabled={pdfGenerating}>
-            {po.poPdfUrl ? 'PO PDF' : 'Preview PDF'}
-          </Button>
-          {canCancel && <Button variant="outlined" size="small" color="error" startIcon={<Ban size={15} />} onClick={handleCancel}>Cancel</Button>}
-          {po.poStatus === 'CANCELLED' && (
-            <Button variant="contained" size="small" startIcon={<RotateCcw size={15} />} onClick={() => setReviseOpen(true)}>Revise PO</Button>
-          )}
-        </Box>
-      </Box>
-
-      {/* Next Action — the one guided call-to-action (Follow-up → PI → GRN),
-          shared presentation with every other Purchase FMS detail page. */}
-      <NextStepBanner step={nextAction ? {
-        tone: nextAction.tone === 'warning' ? 'warn' : nextAction.tone,
-        title: nextAction.text,
-        primary: nextAction.primary,
-        secondary: nextAction.secondary,
-      } : null} />
-
-      {/* Quick actions — a single compact row, never repeating whatever the
-          Next Action banner already offers. */}
-      {quickActions.length > 0 && (
-        <Box sx={{ mb: SECTION_GAP, mt: -1, display: 'flex', gap: 0.5, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Typography variant="caption" sx={{ fontWeight: 700, color: PFMS.sub, mr: 0.5 }}>Quick actions:</Typography>
-          {quickActions.map((a) => (
-            <Button key={a.key} size="small" variant="text" color={a.color} startIcon={a.icon} onClick={a.onClick} disabled={a.disabled}>
-              {a.label}
+          </>
+        )}
+        actions={(
+          <>
+            {isDraft && <Button variant="outlined" size="small" startIcon={<Pencil size={15} />} onClick={() => setFormOpen(true)}>Edit</Button>}
+            <Button variant="outlined" size="small" startIcon={pdfGenerating ? <CircularProgress size={15} /> : <FileDown size={15} />} onClick={doPreviewPdf} disabled={pdfGenerating}>
+              {po.poPdfUrl ? 'PO PDF' : 'Preview PDF'}
             </Button>
-          ))}
-        </Box>
-      )}
+            {canCancel && <Button variant="outlined" size="small" color="error" startIcon={<Ban size={15} />} onClick={handleCancel}>Cancel</Button>}
+            {po.poStatus === 'CANCELLED' && (
+              <Button variant="contained" size="small" startIcon={<RotateCcw size={15} />} onClick={() => setReviseOpen(true)}>Revise PO</Button>
+            )}
+            {/* Quick actions (were a row under the header) — never repeating
+                whatever the Next Step card at the bottom already offers. */}
+            {quickActions.map((a) => (
+              <Button key={a.key} size="small" variant="text" color={a.color} startIcon={a.icon} onClick={a.onClick} disabled={a.disabled}
+                data-testid={`po-quick-${a.key}`}>
+                {a.label}
+              </Button>
+            ))}
+          </>
+        )}
+      />
 
-      {/* Revision linkage badges */}
-      {(po.revisedFromPoId || po.revisedToPoNumber) && (
-        <Box sx={{ mb: SECTION_GAP, display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
-          {po.revisedFromPoId && (
-            <Chip icon={<GitBranch size={14} />} variant="outlined" color="primary"
-              label={`Revised from ${po.revisedFromPoNumber || 'previous PO'}${po.revisionNo ? ` · revision ${po.revisionNo}` : ''}`}
-              onClick={po.revisedFromPoId ? () => navigate(`/procurement/purchase-orders/${po.revisedFromPoId}`) : undefined}
-              sx={{ fontWeight: 700 }} />
-          )}
-          {po.revisedToPoNumber && (
-            <Chip icon={<RotateCcw size={14} />} variant="outlined" color="success"
-              label={`Revised as ${po.revisedToPoNumber}`}
-              onClick={po.revisedToPoId ? () => navigate(`/procurement/purchase-orders/${po.revisedToPoId}`) : undefined}
-              sx={{ fontWeight: 700 }} />
-          )}
-        </Box>
-      )}
-
-      <FmsDoerCard entityType="PO" entityId={id} />
-
-      {/* Every remaining section is a full-width card in one vertical stack
-          — see the comment on SectionCard for why. */}
+      {/* Only two cards (client request): Purchase order details — tiles, then
+          follow-ups / PI / GRN / items / terms as sections inside the card,
+          each with its own actions — → Activity history. */}
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: SECTION_GAP }}>
-        <SectionCard icon={<Building2 size={18} />} title="Vendor / Supplier">
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Box>
-              <Typography sx={{ fontSize: '1.05rem', fontWeight: 800, lineHeight: 1.25, color: PFMS.ink }}>
-                {po.vendorName || '—'}
-              </Typography>
-              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1 }}>
-                <TaxBadge label="GST" value={po.vendorGST} />
-                <TaxBadge label="PAN" value={po.vendorPAN} />
-              </Box>
-            </Box>
-            <FieldGrid>
-              <Field label="Address" value={po.vendorAddress} />
-              <Field label="Phone" value={<LinkValue text={po.vendorPhone} href={po.vendorPhone ? `tel:${po.vendorPhone}` : undefined} />} />
-              <Field label="Email" value={<LinkValue text={po.vendorEmail} href={po.vendorEmail ? `mailto:${po.vendorEmail}` : undefined} />} />
-            </FieldGrid>
-          </Box>
-        </SectionCard>
-
-        <SectionCard icon={<Truck size={18} />} title="Terms & Release">
-          <FieldGrid>
-            <Field label="Delivery Terms" value={po.deliveryTerms} />
-            <Field label="Payment Terms" value={po.paymentTerms} />
-            <Field label="Lead Time" value={po.leadTime} />
-            <Field label="Credit Period" value={po.creditPeriod ? `${po.creditPeriod} days` : null} />
-            <Field label="Released By" value={po.releasedBy} />
-            <Field label="Released At" value={po.releasedAt ? fmtDate(po.releasedAt) : null} />
-          </FieldGrid>
-          {po.supplierEmailSent ? (
-            <Box sx={{ mt: 2 }}>
-              <StatusChip tone="blue" label={`Supplier email sent · ${fmtDate(po.supplierEmailSentAt)}`} />
-            </Box>
+        <PfmsDetailsCard
+          icon={<Hash size={18} />}
+          title="Purchase order details"
+          sections={[{
+            key: 'po',
+            groups: [
+              {
+                key: 'order', label: 'Order', tone: 'blue', tiles: [
+                  { label: 'PO Number', value: poDisplayNumber(po), testId: 'tile-po-number' },
+                  { label: 'PO Date', value: fmtDate(po.poDate) },
+                  { label: 'Indent Number', value: po.indentNumber || '—' },
+                  ...((po.revisedFromPoId || po.revisedToPoNumber) ? [{
+                    label: 'Revision', wide: true, testId: 'tile-po-revision', value: (
+                      <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                        {po.revisedFromPoId && (
+                          <Chip size="small" icon={<GitBranch size={14} />} variant="outlined" color="primary"
+                            label={`Revised from ${po.revisedFromPoNumber || 'previous PO'}${po.revisionNo ? ` · revision ${po.revisionNo}` : ''}`}
+                            onClick={po.revisedFromPoId ? () => navigate(`/procurement/purchase-orders/${po.revisedFromPoId}`) : undefined}
+                            sx={{ fontWeight: 700 }} />
+                        )}
+                        {po.revisedToPoNumber && (
+                          <Chip size="small" icon={<RotateCcw size={14} />} variant="outlined" color="success"
+                            label={`Revised as ${po.revisedToPoNumber}`}
+                            onClick={po.revisedToPoId ? () => navigate(`/procurement/purchase-orders/${po.revisedToPoId}`) : undefined}
+                            sx={{ fontWeight: 700 }} />
+                        )}
+                      </Box>
+                    ),
+                  }] : []),
+                ],
+              },
+              {
+                // Step 1.8 — goods receipt against this PO.
+                key: 'receipt', label: 'Goods receipt', tone: 'green', step: 8,
+                tiles: grnRelevant ? [
+                  { label: 'Receipt Status', value: <PoStatusChip status={po.poStatus} /> },
+                  { label: 'Ordered Qty', value: totalOrdered },
+                  { label: 'Received Qty', value: totalReceived },
+                  { label: 'Pending Qty', value: Math.max(0, totalOrdered - totalReceived) },
+                ] : [],
+              },
+              {
+                key: 'vendor', label: 'Vendor', tone: 'teal', tiles: [
+                  { label: 'Vendor', value: po.vendorName || '—', testId: 'tile-vendor' },
+                  { label: 'GST', value: po.vendorGST ? <Box component="span" sx={MONO_SX}>{po.vendorGST}</Box> : '—' },
+                  { label: 'PAN', value: po.vendorPAN ? <Box component="span" sx={MONO_SX}>{po.vendorPAN}</Box> : '—' },
+                  { label: 'Phone', value: <LinkValue text={po.vendorPhone} href={po.vendorPhone ? `tel:${po.vendorPhone}` : undefined} /> },
+                  { label: 'Email', value: <LinkValue text={po.vendorEmail} href={po.vendorEmail ? `mailto:${po.vendorEmail}` : undefined} /> },
+                  { label: 'Address', value: po.vendorAddress || '—', wide: !!po.vendorAddress },
+                ],
+              },
+              {
+                key: 'terms', label: 'Terms', tone: 'amber', tiles: [
+                  { label: 'Delivery Terms', value: po.deliveryTerms || '—' },
+                  { label: 'Payment Terms', value: po.paymentTerms || '—' },
+                  { label: 'Lead Time', value: po.leadTime || '—' },
+                  { label: 'Credit Period', value: po.creditPeriod ? `${po.creditPeriod} days` : '—' },
+                ],
+              },
+              {
+                key: 'release', label: 'Release', tone: 'green', tiles: [
+                  { label: 'Released By', value: po.releasedBy || '—' },
+                  { label: 'Released At', value: po.releasedAt ? fmtDate(po.releasedAt) : '—' },
+                  ...(po.supplierEmailSent ? [{ label: 'Supplier Email', value: <StatusChip tone="blue" label={`Sent · ${fmtDate(po.supplierEmailSentAt)}`} /> }] : []),
+                ],
+              },
+              {
+                key: 'approval', label: 'Approval', tone: 'purple', tiles: [
+                  { label: 'Approval', value: <PoApprovalStateChip po={po} /> },
+                  ...(po.submittedAt ? [{ label: 'Submitted', value: `${fmtDate(po.submittedAt)}${po.submittedBy ? ` · ${po.submittedBy}` : ''}` }] : []),
+                  { label: 'Decided By', value: po.approval?.decidedBy || '—' },
+                  { label: 'Decided At', value: fmtDate(po.approval?.decidedAt) },
+                  ...(po.approval?.remarks ? [{ label: 'Approval Remarks', value: po.approval.remarks, wide: true }] : []),
+                ],
+              },
+              {
+                key: 'remarks', label: 'Remarks', tone: 'pink', tiles: po.remarks
+                  ? [{ label: 'PO Remarks', value: po.remarks, wide: true }] : [],
+              },
+              {
+                // Step 1.5 — delivery follow-up fields (were the Follow-ups card's fields).
+                key: 'followup', label: 'Follow-up', tone: 'aqua', step: 5,
+                tiles: (po.poStatus === 'RELEASED_TO_VENDOR' || po.followUpStatus !== 'NOT_STARTED') ? [
+                  { label: 'Follow-up Status', value: <PoFollowUpChip status={po.followUpStatus} /> },
+                  { label: 'Original Expected', value: fmtFuDate(po.expectedDeliveryDate) },
+                  { label: 'Revised / Next Expected', value: nextFollowUpDate ? fmtFuDate(nextFollowUpDate) : 'Not revised' },
+                  { label: 'Final Committed', value: po.finalMaterialDate ? fmtFuDate(po.finalMaterialDate) : 'Not committed yet' },
+                  { label: 'Last Follow-up', value: lastFollowUp
+                    ? <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}><FuStatusChip status={lastFollowUp.followUpStatus} /><Typography variant="caption" color="text.secondary">{fmtFuDate(lastFollowUp.actualAt || lastFollowUp.plannedAt)}</Typography></Box>
+                    : null },
+                  { label: 'Next Scheduled', value: activeFollowUp?.plannedAt ? fmtFuDate(activeFollowUp.plannedAt) : null },
+                ] : [],
+              },
+              {
+                // Step 1.6 — PI fields (were the Proforma Invoice card's fields).
+                key: 'pi', label: 'Proforma invoice', tone: 'peach', step: 6,
+                tiles: !(po.poStatus === 'RELEASED_TO_VENDOR' || po.piStatus !== 'NOT_RECEIVED') ? [] : isPiNotRequired ? [
+                  { label: 'PI Status', value: <PoPiChip status={po.piStatus} /> },
+                  { label: 'Reason', value: po.piNotRequiredReason },
+                  { label: 'PI Remarks', value: po.piNotRequiredRemarks },
+                  { label: 'Marked By', value: po.piNotRequiredByName },
+                  { label: 'Marked Date', value: fmtDate(po.piNotRequiredAt) },
+                ] : [
+                  { label: 'PI Status', value: <PoPiChip status={po.piStatus} /> },
+                  { label: 'PI Number', value: po.piNumber || livePi?.piNumber },
+                  { label: 'PI Date', value: fmtFuDate(livePi?.piDate || po.piReceivedAt) },
+                  { label: 'Paid Amount', value: livePi ? fmtPiINR(livePi.paidAmount) : null },
+                  { label: 'Balance Amount', value: livePi ? fmtPiINR(livePi.balanceAmount) : null },
+                ],
+              },
+            // Only the viewed step's groups: 1.04 = the PO itself; 1.05 / 1.06 /
+            // 1.08 = that step's group (tagged `step`).
+            ].filter((g) => showStep(g.step || 4)),
+          }]}
+        >
+        {/* A step with nothing recorded on this PO yet. */}
+        {viewStep !== 4 && !(showStep(5) && (po.poStatus === 'RELEASED_TO_VENDOR' || po.followUpStatus !== 'NOT_STARTED'))
+          && !(showStep(6) && (po.poStatus === 'RELEASED_TO_VENDOR' || po.piStatus !== 'NOT_RECEIVED'))
+          && !(showStep(8) && grnRelevant) ? (
+            <Typography variant="body2" color="text.disabled" data-testid="po-step-empty">
+              Nothing recorded for Step {stepCode(viewStep)} on this purchase order yet.
+            </Typography>
           ) : null}
-        </SectionCard>
 
         {/* Step 1.5 — Vendor Delivery Follow-ups (only meaningful for released POs).
             This replaces the former standalone "Material Follow-ups" hub step —
             PO detail is now the primary place to record and review them. */}
-        {(po.poStatus === 'RELEASED_TO_VENDOR' || po.followUpStatus !== 'NOT_STARTED') && (
-          <SectionCard
-            icon={<PhoneCall size={18} />}
+        {showStep(5) && (po.poStatus === 'RELEASED_TO_VENDOR' || po.followUpStatus !== 'NOT_STARTED') && (
+          <PfmsDetailsSection
+            icon={<PhoneCall size={15} />}
+            testId="po-section-followups"
             title="Vendor Delivery Follow-ups"
             action={(
               <>
@@ -686,17 +680,6 @@ const PurchaseOrderDetail = () => {
               </>
             )}
           >
-            <FieldGrid sx={{ mb: followUps.length ? 2 : 0 }}>
-              <Field label="Follow-up Status" value={<PoFollowUpChip status={po.followUpStatus} />} />
-              <Field label="Original Expected" value={fmtFuDate(po.expectedDeliveryDate)} />
-              <Field label="Revised / Next Expected" value={nextFollowUpDate ? fmtFuDate(nextFollowUpDate) : 'Not revised'} />
-              <Field label="Final Committed" value={po.finalMaterialDate ? fmtFuDate(po.finalMaterialDate) : 'Not committed yet'} />
-              <Field label="Last Follow-up" value={lastFollowUp
-                ? <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}><FuStatusChip status={lastFollowUp.followUpStatus} /><Typography variant="caption" color="text.secondary">{fmtFuDate(lastFollowUp.actualAt || lastFollowUp.plannedAt)}</Typography></Box>
-                : null} />
-              <Field label="Next Scheduled" value={activeFollowUp?.plannedAt ? fmtFuDate(activeFollowUp.plannedAt) : null} />
-            </FieldGrid>
-
             {/* Full delivery commitment history — every follow-up cycle recorded
                 against this PO, newest first (already sorted -createdAt by the API). */}
             {followUps.length > 0 && (
@@ -732,13 +715,14 @@ const PurchaseOrderDetail = () => {
                 </Table>
               </TableContainer>
             )}
-          </SectionCard>
+          </PfmsDetailsSection>
         )}
 
         {/* Step 1.6 — Proforma Invoice */}
-        {(po.poStatus === 'RELEASED_TO_VENDOR' || po.piStatus !== 'NOT_RECEIVED') && (
-          <SectionCard
-            icon={<FileText size={18} />}
+        {showStep(6) && (po.poStatus === 'RELEASED_TO_VENDOR' || po.piStatus !== 'NOT_RECEIVED') && (
+          <PfmsDetailsSection
+            icon={<FileText size={15} />}
+            testId="po-section-pi"
             title="Proforma Invoice"
             action={(
               <>
@@ -756,31 +740,14 @@ const PurchaseOrderDetail = () => {
                 )}
               </>
             )}
-          >
-            {isPiNotRequired ? (
-              <FieldGrid>
-                <Field label="PI Status" value={<PoPiChip status={po.piStatus} />} />
-                <Field label="Reason" value={po.piNotRequiredReason} />
-                <Field label="Remarks" value={po.piNotRequiredRemarks} />
-                <Field label="Marked By" value={po.piNotRequiredByName} />
-                <Field label="Marked Date" value={fmtDate(po.piNotRequiredAt)} />
-              </FieldGrid>
-            ) : (
-              <FieldGrid>
-                <Field label="PI Status" value={<PoPiChip status={po.piStatus} />} />
-                <Field label="PI Number" value={po.piNumber || livePi?.piNumber} />
-                <Field label="PI Date" value={fmtFuDate(livePi?.piDate || po.piReceivedAt)} />
-                <Field label="Paid Amount" value={livePi ? fmtPiINR(livePi.paidAmount) : null} />
-                <Field label="Balance Amount" value={livePi ? fmtPiINR(livePi.balanceAmount) : null} />
-              </FieldGrid>
-            )}
-          </SectionCard>
+          />
         )}
 
         {/* Step 1.8 — Goods Receipt Notes */}
-        {grnRelevant && (
-          <SectionCard
-            icon={<PackageCheck size={18} />}
+        {showStep(8) && grnRelevant && (
+          <PfmsDetailsSection
+            icon={<PackageCheck size={15} />}
+            testId="po-section-grn"
             title={`Goods Receipt (${grns.length})`}
             action={(
               <>
@@ -809,16 +776,10 @@ const PurchaseOrderDetail = () => {
                 )}
               </Box>
             )}
-            <FieldGrid>
-              <Field label="Receipt Status" value={<PoStatusChip status={po.poStatus} />} />
-              <Field label="Ordered Qty" value={totalOrdered} />
-              <Field label="Received Qty" value={totalReceived} />
-              <Field label="Pending Qty" value={Math.max(0, totalOrdered - totalReceived)} />
-            </FieldGrid>
             {grns.length > 0 && (
               <Box sx={{ mt: 2, display: 'flex', flexWrap: 'wrap', gap: 1 }}>
                 {grns.map((g) => (
-                  <Box key={g._id} onClick={() => navigate(`/procurement/grns/${g._id}`)}
+                  <Box key={g._id} onClick={() => navigate(`/procurement/grns/${g._id}?step=1.08`)}
                     sx={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, borderRadius: '10px', border: '1px solid', borderColor: 'divider', '&:hover': { borderColor: 'primary.main' } }}>
                     <Typography variant="body2" fontWeight={700} color="primary.main">{g.grnNumber}</Typography>
                     <Typography variant="caption" color="text.secondary">qty {g.totalReceivedQty}</Typography>
@@ -827,11 +788,12 @@ const PurchaseOrderDetail = () => {
                 ))}
               </Box>
             )}
-          </SectionCard>
+          </PfmsDetailsSection>
         )}
 
         {/* Items + financial summary */}
-        <SectionCard icon={<FileText size={18} />} title={`Items (${po.items?.length || 0})`}>
+        {showStep(4) && (
+        <PfmsDetailsSection icon={<FileText size={15} />} title={`Items (${po.items?.length || 0})`} testId="po-section-items">
           {(() => {
             // Rate changes still waiting in Rate Change Approvals hold the PO's approval.
             const pendingRates = po.approvalStatus === 'DRAFT' ? (po.items || []).filter((it) => it.rateChangeStatus === 'PENDING') : [];
@@ -854,19 +816,11 @@ const PurchaseOrderDetail = () => {
           })()}
           <PoRateChangesPanel poId={po._id} />
           <PoItemsTable po={po} />
-        </SectionCard>
+        </PfmsDetailsSection>
+        )}
 
-        <SectionCard icon={<CheckCircle2 size={18} />} title="Approval">
-          <FieldGrid>
-            <Field label="Status" value={<PoApprovalStateChip po={po} />} />
-            {po.submittedAt ? <Field label="Submitted" value={`${fmtDate(po.submittedAt)}${po.submittedBy ? ` · ${po.submittedBy}` : ''}`} /> : null}
-            <Field label="Decided By" value={po.approval?.decidedBy} />
-            <Field label="Decided At" value={fmtDate(po.approval?.decidedAt)} />
-            {po.approval?.remarks ? <Field label="Remarks" value={po.approval.remarks} /> : null}
-          </FieldGrid>
-        </SectionCard>
-
-        <SectionCard icon={<FileText size={18} />} title="Terms & Conditions"
+        {showStep(4) && (
+        <PfmsDetailsSection icon={<FileText size={15} />} title="Terms & Conditions" testId="po-section-terms"
           action={canEditTerms ? (
             <Button variant="outlined" size="small" startIcon={<Pencil size={15} />} onClick={() => setTermsOpen(true)}
               data-testid="po-detail-edit-terms">
@@ -878,32 +832,36 @@ const PurchaseOrderDetail = () => {
           <Typography variant="body2" sx={{ color: PFMS.ink, whiteSpace: 'pre-line' }} data-testid="po-detail-terms">
             {poTerms || '—'}
           </Typography>
-        </SectionCard>
+        </PfmsDetailsSection>
+        )}
 
-        {po.remarks ? (
-          <SectionCard icon={<FileText size={18} />} title="Remarks">
-            <Typography variant="body2" sx={{ color: PFMS.ink }}>{po.remarks}</Typography>
-          </SectionCard>
-        ) : null}
+          {/* Opened from an FMS task: that task's context + the way back to
+              My FMS Tasks (unchanged component, only in that case). */}
+          {fromTask ? (
+            <PfmsDetailsSection>
+              <FmsDoerCard entityType="PO" entityId={id} />
+            </PfmsDetailsSection>
+          ) : null}
+        </PfmsDetailsCard>
 
-        {/* Activity */}
-        {po.activityTimeline?.length ? (
-          <SectionCard icon={<ShoppingBag size={18} />} title="Activity">
-            <Box sx={{ display: 'flex', flexDirection: 'column' }}>
-              {[...po.activityTimeline].reverse().map((ev, i, arr) => (
-                <Box key={i} sx={{
-                  display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, alignItems: { xs: 'flex-start', sm: 'center' },
-                  gap: { xs: 0.5, sm: 1.5 }, py: 1, borderBottom: i === arr.length - 1 ? 'none' : `1px solid ${PFMS.lineSoft}`,
-                }}>
-                  <Box sx={{ flexShrink: 0, minWidth: 108 }}><StatusChip tone={activityTone(ev.action)} label={ev.action.replace(/_/g, ' ')} /></Box>
-                  <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>{ev.description}</Typography>
-                  <Typography variant="caption" color="text.disabled" sx={{ flexShrink: 0 }}>{fmtDate(ev.timestamp)}</Typography>
-                </Box>
-              ))}
-            </Box>
-          </SectionCard>
-        ) : null}
+        <PfmsActivityHistory
+          entityType="PO" taskEntityType="PO" entityId={id} record={po}
+          upTo={viewStep}
+          viewDone={viewStep === 4 ? po.releaseStatus === 'RELEASED'
+            : viewStep === 5 ? (followUpPrimary.done || deliveryFollowUpsClosed || undefined)
+              : viewStep === 6 ? (isPiNotRequired || livePi?.approvalStatus === 'APPROVED' || undefined)
+                : undefined}
+        />
       </Box>
+
+      {/* Next Step card — at the BOTTOM of the page, after every section, and
+          pinned to the bottom of the screen while scrolling (client request). */}
+      <NextStepBanner step={nextAction ? {
+        tone: nextAction.tone === 'warning' ? 'warn' : nextAction.tone,
+        title: nextAction.text,
+        primary: nextAction.primary,
+        secondary: nextAction.secondary,
+      } : null} />
 
       {/* Drawer + dialogs */}
       <PurchaseOrderFormDrawer open={formOpen} po={po} onClose={() => setFormOpen(false)} />

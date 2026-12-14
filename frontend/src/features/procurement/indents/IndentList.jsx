@@ -3,7 +3,7 @@ import { serialColumn } from '../components/serialNumber';
 import { stepTimingColumns } from '../components/stepTimingColumns';
 import {
   Box, Typography, Paper, TextField, InputAdornment, Button, MenuItem, Menu, ListItemText,
-  Pagination, Select, Checkbox, Divider,
+  Pagination, Select, Checkbox, Divider, Tooltip, IconButton,
 } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
 import {
@@ -169,7 +169,7 @@ const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
 
 const IndentList = () => {
   const navigate = useNavigate();
-  const rowNav = useRowNavigation({ to: (r) => `/procurement/indents/${r._id}` });
+  const rowNav = useRowNavigation({ to: (r) => `/procurement/indents/${r._id}?step=1.01` });
   const { enqueueSnackbar } = useSnackbar();
 
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
@@ -211,9 +211,6 @@ const IndentList = () => {
       // Storage unavailable — the grid still works, the choice just won't persist.
     }
   }, [columnVisibilityModel]);
-
-  // Row selection — feeds the Bulk Approve dialog as a pre-selection.
-  const [rowSelectionModel, setRowSelectionModel] = useState([]);
 
   // Dialog / drawer state
   const [formOpen, setFormOpen] = useState(false);
@@ -269,7 +266,7 @@ const IndentList = () => {
   const onApprove = (row) => { setActiveIndent(row); setApprovalOpen(true); closeMenu(); };
   const onReceiveQuote = (row) => { setActiveIndent(row); setComparativeOpen(true); closeMenu(); };
   const onApproveQuotation = (row) => { setActiveIndent(row); setQuotationOpen(true); closeMenu(); };
-  const onView = (row) => { navigate(`/procurement/indents/${row._id}`); closeMenu(); };
+  const onView = (row) => { navigate(`/procurement/indents/${row._id}?step=1.01`); closeMenu(); };
 
   const onSubmit = async (row) => {
     closeMenu();
@@ -422,12 +419,27 @@ const IndentList = () => {
     ...stepTimingColumns(),
     // Approval (Step 1.1A) beside the eye and ⋮: Approve opens the same
     // Approve / Reject dialog as the ⋮ menu; a decided indent shows its approval.
-    rowActionsColumn((p) => (
-      <RowActionsCell rowId={p.row._id} label={p.row.indentNumber}
-        onQuickView={() => setQuickIndent(p.row)} onMenu={(e) => openMenu(e, p.row)}>
-        <IndentApprovalButton indent={p.row} onApprove={onApprove} onView={setApprovalViewIndent} />
-      </RowActionsCell>
-    ), { width: rowActionsWidth(APPROVAL_BUTTON_WIDTH) }),
+    rowActionsColumn((p) => {
+      // Edit — the server only accepts edits on a DRAFT indent, so it is
+      // active there and greyed (with the reason) once submitted.
+      const editable = p.row.approvalStatus === 'DRAFT';
+      return (
+        <RowActionsCell rowId={p.row._id} label={p.row.indentNumber}
+          onQuickView={() => setQuickIndent(p.row)} onMenu={(e) => openMenu(e, p.row)}>
+          <Tooltip title={editable ? 'Edit' : 'Only a draft indent can be edited'} disableFocusListener disableInteractive>
+            <span onClick={(e) => e.stopPropagation()}>
+              <IconButton size="small" disabled={!editable} data-testid="indent-row-edit"
+                aria-label={`Edit ${p.row.indentNumber}`}
+                onClick={(e) => { e.stopPropagation(); onEdit(p.row); }}
+                sx={{ width: 30, height: 30, borderRadius: '6px', color: 'primary.main', border: '1px solid', borderColor: editable ? 'primary.light' : 'divider' }}>
+                <Pencil size={15} />
+              </IconButton>
+            </span>
+          </Tooltip>
+          <IndentApprovalButton indent={p.row} onApprove={onApprove} onView={setApprovalViewIndent} />
+        </RowActionsCell>
+      );
+    }, { width: rowActionsWidth(APPROVAL_BUTTON_WIDTH + 30 + 4) }),
   ];
 
   // The summary row doubles as a status filter — clicking a tile applies the
@@ -653,11 +665,7 @@ const IndentList = () => {
           getRowClassName={(p) => [rowNav.gridProps.getRowClassName?.(p), pfmsRowClassName(APPROVAL_TONE[p.row.approvalStatus], isStepOverdue(p.row))].filter(Boolean).join(' ')}
           {...rowActionsGridProps}
           pageSizeOptions={PAGE_SIZE_OPTIONS}
-          checkboxSelection
-          keepNonExistentRowsSelected
           disableRowSelectionOnClick
-          rowSelectionModel={rowSelectionModel}
-          onRowSelectionModelChange={setRowSelectionModel}
           columnVisibilityModel={columnVisibilityModel}
           onColumnVisibilityModelChange={setColumnVisibilityModel}
           getRowHeight={() => 'auto'}
@@ -688,7 +696,7 @@ const IndentList = () => {
       <IndentApprovalDialog open={approvalOpen} indent={activeIndent} onClose={() => { setApprovalOpen(false); setActiveIndent(null); }} />
       <QuoteComparativeDialog open={comparativeOpen} indent={activeIndent} onClose={() => { setComparativeOpen(false); setActiveIndent(null); }} />
       <QuotationApprovalDialog open={quotationOpen} indent={activeIndent} onClose={() => { setQuotationOpen(false); setActiveIndent(null); }} />
-      <BulkIndentApprovalDialog open={bulkOpen} preselectedIds={rowSelectionModel} onClose={() => setBulkOpen(false)}
+      <BulkIndentApprovalDialog open={bulkOpen} onClose={() => setBulkOpen(false)}
         onReceiveQuote={(ind) => { setBulkOpen(false); setActiveIndent(ind); setComparativeOpen(true); }} />
       <PurchaseOrderFormDrawer open={poDrawerOpen} presetIndent={poPresetIndent} onClose={() => { setPoDrawerOpen(false); setPoPresetIndent(null); }} />
       <IndentQuickViewDialog indent={quickIndent} onClose={() => setQuickIndent(null)} />

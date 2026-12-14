@@ -54,7 +54,8 @@ const Chip = ({ color, bg, children }) => (
 const ScrapImsBoard = () => {
   const navigate = useNavigate();
   const { data, isLoading, isError, isFetching, refetch } = useGetScrapImsBoardQuery(undefined, {
-    pollingInterval: 60000, skipPollingIfUnfocused: true, refetchOnMountOrArgChange: true, refetchOnFocus: true,
+    // Re-opening within 60 s shows the cached board instead of re-reading everything.
+    pollingInterval: 60000, skipPollingIfUnfocused: true, refetchOnMountOrArgChange: 60, refetchOnFocus: true,
   });
   const now = useMemo(() => (data ? clock() : 0), [data]);
   const records = useMemo(() => data?.records || [], [data]);

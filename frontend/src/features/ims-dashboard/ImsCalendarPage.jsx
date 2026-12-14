@@ -51,8 +51,9 @@ const ImsCalendarPage = ({ module }) => {
   const cfg = scrap ? SCRAP_CFG : IMS_CONFIG[module];
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const stockQ = useGetStockImsBoardQuery(module, { skip: scrap, refetchOnMountOrArgChange: true });
-  const scrapQ = useGetScrapImsBoardQuery(undefined, { skip: !scrap, refetchOnMountOrArgChange: true });
+  // Same board data as the dashboard — reused if it was loaded in the last 60 s.
+  const stockQ = useGetStockImsBoardQuery(module, { skip: scrap, refetchOnMountOrArgChange: 60 });
+  const scrapQ = useGetScrapImsBoardQuery(undefined, { skip: !scrap, refetchOnMountOrArgChange: 60 });
   const { data, isLoading, isError, refetch } = scrap ? scrapQ : stockQ;
 
   const [cursor, setCursor] = useState(() => {

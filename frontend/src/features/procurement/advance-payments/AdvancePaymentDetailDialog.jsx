@@ -61,7 +61,7 @@ const AdvancePaymentDetailDialog = ({ row, onClose, pdf }) => {
       status={row ? <PaymentStatusChip status={p.paymentStatus} /> : null}
       subtitle={p.vendorName}
       fields={fields}
-      openFullLabel="Open PI" onOpenFull={p.piId ? () => navigate(`/procurement/proforma-invoices/${p.piId}`) : undefined}>
+      openFullLabel="Open PI" onOpenFull={p.piId ? () => navigate(`/procurement/proforma-invoices/${p.piId}?step=1.07`) : undefined}>
       <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 2 }}>
         <Button variant="outlined" size="small" startIcon={<FileText size={15} />} onClick={() => pdf.preview(p)} data-testid="ap-detail-preview">Preview PDF</Button>
         <Button variant="outlined" size="small" startIcon={<Download size={15} />} onClick={() => pdf.download(p)} data-testid="ap-detail-download">Download PDF</Button>

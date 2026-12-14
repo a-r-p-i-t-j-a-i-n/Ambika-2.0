@@ -56,6 +56,15 @@ const GrnQcStep = () => {
             title="Awaiting GRN — Step 1.08"
             subtitle="Released POs whose material is ready for goods receipt (follow-up marked Ready for GRN, PI settled)"
             action={{ label: 'Create GRN', icon: <PackageCheck size={14} />, Dialog: GrnFormDialog, props: (r) => ({ presetPo: r.record }) }}
+            // Tick several ready POs → ONE GRN for them (same vendor only — the server refuses mixed vendors).
+            bulk={{
+              noun: 'PO',
+              groupKey: (r) => r.record?.vendorId || r.vendorName,
+              groupLabel: (r) => `${r.vendorName || '1 vendor'} · one GRN`,
+              lockedHint: 'One GRN is for one vendor — clear the selection to pick another vendor',
+              buttonLabel: (n) => `Create GRN for ${n} PO${n === 1 ? '' : 's'}`,
+              props: (rows) => (rows.length === 1 ? { presetPo: rows[0].record } : { presetPos: rows.map((r) => r.record) }),
+            }}
             gridProps={{ numberHeader: 'PO No', dateHeader: 'Ready On', showDue: true, amountHeader: 'PO Value', emptyText: 'No PO is ready for GRN' }} />
         )}
         {view === 'grn' && (

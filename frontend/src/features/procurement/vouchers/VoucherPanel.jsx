@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { createPortal } from 'react-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useSmartBack } from '../../../hooks/useSmartBack';
 import { useSelector } from 'react-redux';
 import {
-  Box, Typography, Paper, Button, IconButton, CircularProgress, Chip, Link,
+  Box, Typography, Button, CircularProgress, Chip, Link,
   Dialog, DialogTitle, DialogContent, DialogActions, TextField,
   Table, TableHead, TableBody, TableRow, TableCell,
 } from '@mui/material';
@@ -24,26 +25,25 @@ import {
 import { VoucherStatusChip, VoucherTypeChip, fmtINR, fmtDate, expenseTypeOf, expenseTypeMeta } from './voucherMeta';
 import { resolveFileUrl } from '../../../utils/fileUrl';
 import StatusChip from '../components/StatusChip';
-import { PFMS, pfmsCardSx } from '../pfmsTheme';
+import { PFMS } from '../pfmsTheme';
 import VoucherFormDialog from './VoucherFormDialog';
 import VoucherPdfPreview from './VoucherPdfPreview';
 import TallyEntryFormDialog from '../tally-entry/TallyEntryFormDialog';
 import { TallyStatusChip, CHECKLIST_TOTAL, checklistProgress } from '../tally-entry/tallyMeta';
 import FinalPaymentFormDialog from '../final-payments/FinalPaymentFormDialog';
 import { PaymentStatusChip } from '../final-payments/paymentMeta';
-import WorkflowStepper from '../components/WorkflowStepper';
-import { resolveWorkflowSteps } from '../components/purchaseFmsWorkflow';
 import NextStepBanner from '../components/NextStepBanner';
 import MdApprovalCard from '../approvals/MdApprovalCard';
 import FmsDoerCard from '../../fms-doers/FmsDoerCard';
+import PfmsDetailHeader from '../components/PfmsDetailHeader';
+import PfmsDetailsCard, { PfmsDetailsSection } from '../components/PfmsDetailsCard';
+import PfmsActivityHistory from '../components/PfmsActivityHistory';
+import { usePfmsViewingStep, useGoToPfmsStep } from '../components/usePfmsViewingStep';
 
 const scrollToId = (elId) => document.getElementById(elId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-// ── Same spacing/typography scale as Indent, PO, GRN and Final Payment Detail
-// (SECTION_GAP/CARD_PAD/Field/FieldGrid/SectionCard), replacing the older
-// p:3 cards and the 7/5 Grid whose cards ended at different heights. ──
+// ── Same spacing/typography scale as the other Purchase FMS detail pages. ──
 const SECTION_GAP = 2;
-const CARD_PAD = 2;
 
 const Field = ({ label, value, sx }) => (
   <Box sx={{ minWidth: 0, ...sx }}>
@@ -65,15 +65,19 @@ const FieldGrid = ({ cols, children }) => (
 );
 const HALF_CARD_COLS = { xs: 2, md: 4, lg: 2, xl: 4 };
 const FULL_ROW = { gridColumn: '1 / -1' };
-const SPAN_2 = { gridColumn: 'span 2' };
 
-// Column flex + height 100%: cards sharing a grid row end on the same line.
-const SectionCard = ({ icon, title, children }) => (
-  <Paper sx={{ ...pfmsCardSx, p: CARD_PAD, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
-    <Typography sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, fontWeight: 700, fontSize: '0.92rem', color: 'primary.main' }}>{icon} {title}</Typography>
-    {children}
-  </Paper>
-);
+// The MD approval area inside the details card: drawn like a details
+// section, but hidden while the approval card renders nothing (:empty).
+const MD_SECTION_SX = {
+  mt: 2, pt: 1.75, borderTop: `1px dashed ${PFMS.line}`, minWidth: 0,
+  '&:empty': { display: 'none' },
+  '& > .MuiPaper-root': { border: 'none', boxShadow: 'none', p: 0, m: 0, bgcolor: 'transparent', borderRadius: 0 },
+};
+// Embedded (inside the Vendor Invoice details card / an FMS task dialog): the
+// voucher's own details card is drawn flat — no card inside a card.
+const EMBEDDED_FLAT_SX = {
+  '& [data-testid="voucher-details-card"]': { border: 'none', p: 0, bgcolor: 'transparent', borderRadius: 0 },
+};
 
 /**
  * All Voucher (Step 1.11) business logic and UI, as a standalone panel.
@@ -92,17 +96,25 @@ const VoucherPanel = ({
   voucherId,
   embedded = false,
   showBackButton = !embedded,
+  // Kept for callers; the step progress now lives in the Activity history.
+  // eslint-disable-next-line no-unused-vars
   showWorkflowStepper = !embedded,
   showInvoiceLink = !embedded,
   backTo = '/purchase-fms/payment-vouchers',
   notFoundMessage = 'Voucher not found',
+  // Where the Next Step card goes when this panel sits inside another page
+  // (Vendor Invoice): a sticky slot at the bottom of THAT page, so the card
+  // stays pinned to the screen bottom there too. Without a slot the card is
+  // rendered here, as before. `stickyNextStep={false}` keeps it in place
+  // (used when the host page shows its own Next Step card).
+  nextStepSlot = null,
+  stickyNextStep = true,
 }) => {
   const navigate = useNavigate();
   const goBack = useSmartBack(backTo);
   const { enqueueSnackbar } = useSnackbar();
   const { data, isLoading } = useGetVoucherByIdQuery(voucherId, { skip: !voucherId });
   const v = data?.data;
-  const wfSteps = resolveWorkflowSteps({ voucher: v });
   const isMd = useSelector((s) => s.auth.isRoot);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -130,6 +142,16 @@ const VoucherPanel = ({
   const payments = (payRes?.data || []).filter((x) => x.paymentStatus !== 'CANCELLED');
   const totalPaid = payments.reduce((s, x) => s + Number(x.paidAmount || 0), 0);
   const lastPayment = payments[0] || null;
+  // Step 1.11 — the voucher. Its Tally (1.12) and Final Payment (1.13) parts
+  // show only when the page is opened on those steps (?step=1.12 / 1.13);
+  // embedded (Vendor Invoice page) it is always 1.11.
+  const viewStep = usePfmsViewingStep(embedded ? [11, 11] : [11, 13], 11);
+  const goToStep = useGoToPfmsStep();
+  // The MD approval card is on 1.11 (and 1.13, which waits for it).
+  const goToMdApproval = () => (viewStep === 12 ? goToStep(11, 'voucher-md-approval') : scrollToId('voucher-md-approval'));
+  // Opened from an FMS task (My FMS Tasks adds ?fmsTask=).
+  const [searchParams] = useSearchParams();
+  const fromTask = searchParams.get('fmsTask');
 
   if (!voucherId) return null;
 
@@ -230,7 +252,7 @@ const VoucherPanel = ({
         desc: mdCleared ? 'MD approved. Record the purchase entry in Tally to enable Final Payment.'
           : 'MD approval is tracked separately and does not hold the Tally Entry back — only the Final Payment waits for it.',
         primary: { label: 'Create Tally Entry', icon: <FileSpreadsheet size={16} />, onClick: () => setTallyFormOpen(true) },
-        ...(mdRequired ? { secondary: { label: 'Go to MD Approval', onClick: () => scrollToId('voucher-md-approval') } } : {}) };
+        ...(mdRequired ? { secondary: { label: 'Go to MD Approval', onClick: goToMdApproval } } : {}) };
     }
     if (tallyEntry && tallyEntry.tallyEntryStatus === 'PENDING') {
       return { tone: 'info', title: 'Tally Entry raised — complete it to enable Final Payment',
@@ -244,7 +266,7 @@ const VoucherPanel = ({
     if (tallyCompleted && Number(v.balanceAmount) > 0 && !mdCleared) {
       return { tone: 'warn', title: 'Tally complete — payment waits for MD approval',
         desc: `Final Payment (1.13) is the one step that needs the Managing Director's approval. Balance of ${fmtINR(v.balanceAmount)} is pending.`,
-        primary: { label: 'Go to MD Approval', icon: <ArrowRight size={16} />, onClick: () => scrollToId('voucher-md-approval') } };
+        primary: { label: 'Go to MD Approval', icon: <ArrowRight size={16} />, onClick: goToMdApproval } };
     }
     if (tallyCompleted && Number(v.balanceAmount) > 0) {
       return { tone: 'success', title: 'Tally complete — next: record the Final Payment (Step 1.13)',
@@ -258,281 +280,284 @@ const VoucherPanel = ({
     return null;
   })();
 
+  // Paid / Balance — tiles in the Financials group (they were the totals band).
+  const paidTile = { label: 'Paid', value: <Box component="span" sx={{ color: '#16a34a' }}>{fmtINR(v.paidAmount)}</Box> };
+  const balanceTile = { label: 'Balance', value: <Box component="span" sx={{ color: v.balanceAmount > 0 ? '#b45309' : '#16a34a' }}>{fmtINR(v.balanceAmount)}</Box> };
+  const invoiceFileButton = v.invoiceDocument?.fileUrl ? (
+    <Button size="small" variant="outlined" startIcon={<FileText size={15} />} href={resolveFileUrl(v.invoiceDocument.fileUrl)} target="_blank" rel="noopener">View Invoice File</Button>
+  ) : null;
+
   return (
     <Box>
-      {/* Hero — same sizes as the other detail pages; the identity block has an
-          explicit flex basis so long names wrap inside it. */}
-      <Box sx={{ mb: SECTION_GAP, display: 'flex', alignItems: { xs: 'flex-start', sm: 'center' }, gap: 1.5, flexWrap: 'wrap' }}>
-        {showBackButton && (
-          <IconButton onClick={goBack} sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}`, width: 38, height: 38 }}><ArrowLeft size={18} /></IconButton>
-        )}
-        <Box sx={{ width: 38, height: 38, borderRadius: '8px', display: 'grid', placeItems: 'center', bgcolor: alpha('#2563eb', 0.1), color: 'primary.main', flexShrink: 0 }}><Banknote size={20} /></Box>
-        <Box sx={{ flex: { xs: '1 1 200px', md: '1 1 360px' }, minWidth: 0 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-            <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: PFMS.ink }}>{v.voucherNumber}</Typography>
+      {/* Header — number, type + status pills, the step being viewed (on its
+          own page), and every voucher action. Embedded (Vendor Invoice page,
+          FMS task) it has no back button and no "viewing Step" — the host
+          page already says where the user is. */}
+      <PfmsDetailHeader
+        onBack={showBackButton ? goBack : undefined}
+        icon={<Banknote size={20} />}
+        title={v.voucherNumber}
+        subject={isExpense ? (v.partyName || v.vendorName || '—') : (v.vendorName || '—')}
+        step={embedded ? undefined : viewStep}
+        chips={(
+          <>
             <VoucherTypeChip type={v.voucherType} />
             <VoucherStatusChip status={v.voucherStatus} />
-          </Box>
-          <Typography variant="body2" sx={{ color: PFMS.sub, overflowWrap: 'anywhere' }}>
-            {isExpense
-              ? `${v.expenseCategory || 'Expense'} · ${v.partyName || v.vendorName || '—'} · ${fmtDate(v.voucherDate)}`
-              : isDirect
-                ? `Direct Purchase · ${v.vendorName || '—'} · Invoice ${v.invoiceNumber || '—'} · ${fmtDate(v.voucherDate)}`
-                : `${v.vendorName} · Invoice ${v.invoiceNumber || '—'} · ${fmtDate(v.voucherDate)}`}
-          </Typography>
-        </Box>
-        <Box sx={{
-          display: 'flex', gap: 1, flexWrap: 'wrap', width: { xs: '100%', sm: 'auto' },
-          '& .MuiButtonBase-root': { flex: { xs: '1 1 auto', sm: '0 0 auto' } },
-        }}>
-          <Button variant="outlined" startIcon={pdfLoading ? <CircularProgress size={16} /> : <Eye size={16} />} onClick={doPreviewPdf} disabled={pdfLoading}>{isLocked ? 'View Signed PDF' : 'Preview PDF'}</Button>
-          <Button variant="outlined" startIcon={pdfLoading ? <CircularProgress size={16} /> : <Download size={16} />} onClick={doDownloadPdf} disabled={pdfLoading}>Download PDF</Button>
-          {showInvoiceLink && v.invoiceId && <Button variant="outlined" startIcon={<ReceiptText size={16} />} onClick={() => navigate(`/procurement/vendor-invoices/${v.invoiceId}`)}>View Invoice</Button>}
-          {isDraft && !isLocked && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
-          {isDraft && !isLocked && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={() => setCancelOpen(true)}>Cancel</Button>}
-          {isDraft && !isLocked && <Button variant="contained" color="success" startIcon={posting ? <CircularProgress size={16} color="inherit" /> : <Send size={16} />} onClick={doApprove} disabled={posting}>Review & Post Voucher</Button>}
-        </Box>
-      </Box>
+          </>
+        )}
+        actions={(
+          <>
+            <Button variant="outlined" startIcon={pdfLoading ? <CircularProgress size={16} /> : <Eye size={16} />} onClick={doPreviewPdf} disabled={pdfLoading}>{isLocked ? 'View Signed PDF' : 'Preview PDF'}</Button>
+            <Button variant="outlined" startIcon={pdfLoading ? <CircularProgress size={16} /> : <Download size={16} />} onClick={doDownloadPdf} disabled={pdfLoading}>Download PDF</Button>
+            {showInvoiceLink && v.invoiceId && <Button variant="outlined" startIcon={<ReceiptText size={16} />} onClick={() => navigate(`/procurement/vendor-invoices/${v.invoiceId}`)}>View Invoice</Button>}
+            {isDraft && !isLocked && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
+            {isDraft && !isLocked && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={() => setCancelOpen(true)}>Cancel</Button>}
+            {/* The voucher's later steps have their own pages. */}
+            {tallyEntry && <Button variant="outlined" startIcon={<FileSpreadsheet size={16} />} onClick={() => navigate(`/procurement/tally-entries/${tallyEntry._id}`)} data-testid="voucher-view-tally">Tally Entry (1.12)</Button>}
+            {payments.length > 0 && <Button variant="outlined" startIcon={<Wallet size={16} />} onClick={() => navigate(`/procurement/final-payments/${lastPayment._id}`)} data-testid="voucher-view-payments">Payments (1.13)</Button>}
+            {isDraft && !isLocked && <Button variant="contained" color="success" startIcon={posting ? <CircularProgress size={16} color="inherit" /> : <Send size={16} />} onClick={doApprove} disabled={posting}>Review & Post Voucher</Button>}
+          </>
+        )}
+      />
 
-      <NextStepBanner step={nextStep} />
-
-      <FmsDoerCard entityType="VOUCHER" entityId={voucherId} sx={{ mb: SECTION_GAP }} />
-      {showWorkflowStepper && <WorkflowStepper steps={wfSteps} sx={{ mb: SECTION_GAP }} />}
-      {/* One grid: two equal columns from lg (pairs share top and height),
-          full-width rows for Financials / MD Approval / Timeline. */}
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'repeat(2, minmax(0, 1fr))' }, gap: SECTION_GAP }}>
-        <SectionCard icon={<Wallet size={18} />} title="Payment Status">
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', mb: 1.5 }}>
-            {v.finalPaymentStatus && v.finalPaymentStatus !== 'PENDING'
-              ? <PaymentStatusChip status={v.finalPaymentStatus} />
-              : <StatusChip status="PENDING" label="Pending Final Payment" />}
-          </Box>
-          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, p: 1.5, borderRadius: '8px', bgcolor: alpha('#1d4ed8', 0.05) }}>
+      {/* Only two cards (client request): Voucher details → Activity history.
+          Purchased items, MD approval, Tally (1.12) and Final Payment (1.13)
+          are sections of the details card. Embedded (Vendor Invoice page /
+          FMS task) the details are drawn flat and there is no history here —
+          the host page's history already runs up to Step 1.11. */}
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: SECTION_GAP, ...(embedded ? EMBEDDED_FLAT_SX : {}) }}>
+        <PfmsDetailsCard
+          icon={<Building2 size={18} />}
+          title="Voucher details"
+          testId="voucher-details-card"
+          sections={[{
+            key: 'voucher',
+            groups: [
+              {
+                key: 'voucher', label: 'Voucher', tone: 'blue', tiles: [
+                  { label: 'Status', value: <VoucherStatusChip status={v.voucherStatus} /> },
+                  { label: 'Voucher Date', value: fmtDate(v.voucherDate) },
+                  {
+                    label: 'Payment Status',
+                    value: v.finalPaymentStatus && v.finalPaymentStatus !== 'PENDING'
+                      ? <PaymentStatusChip status={v.finalPaymentStatus} />
+                      : <StatusChip status="PENDING" label="Pending Final Payment" />,
+                  },
+                  ...(v.remarks ? [{ label: 'Remarks', value: v.remarks, wide: true }] : []),
+                ],
+              },
+              {
+                key: 'linkage', label: isExpense ? 'Expense & party' : isDirect ? 'Vendor & invoice' : 'Vendor & linkage', tone: 'teal',
+                tiles: isDirect ? [
+                  // No Indent / PO / GRN rows: none exist for a direct purchase.
+                  { label: 'Type', value: <Chip size="small" label="Direct Purchase — no Indent / PO / GRN" sx={{ fontWeight: 700, maxWidth: '100%' }} data-testid="voucher-direct-purchase" />, wide: true },
+                  { label: 'Vendor', value: v.vendorName || '—' },
+                  { label: 'Vendor Invoice No', value: v.invoiceNumber || '—' },
+                  { label: 'Invoice Date', value: fmtDate(v.invoiceDate) },
+                  { label: 'Payment Terms', value: v.paymentTerms || '—' },
+                  { label: 'Due Date', value: fmtDate(v.dueDate) },
+                  { label: 'Stock', value: 'Not posted (financial voucher)', wide: true },
+                  ...(v.invoiceDocument?.fileUrl ? [{ label: 'Invoice File', value: invoiceFileButton }] : []),
+                ] : isExpense ? [
+                  { label: 'Expense Type', value: <Chip size="small" label={expenseTypeMeta(expenseTypeOf(v)).label} sx={{ fontWeight: 700, maxWidth: '100%' }} data-testid="voucher-expense-type" />, wide: true },
+                  ...(expenseTypeOf(v) === 'AGAINST_PO' ? [{
+                    label: 'Purchase Order',
+                    value: v.poId
+                      ? <Link component="button" type="button" onClick={() => navigate(`/procurement/purchase-orders/${v.poId}`)} sx={{ fontWeight: 700 }}>{v.poNumber || '—'}</Link>
+                      : (v.poNumber || '—'),
+                  }] : []),
+                  ...(expenseTypeOf(v) === 'AGAINST_GRN' ? [{
+                    label: 'GRN',
+                    value: v.grnId
+                      ? <Link component="button" type="button" onClick={() => navigate(`/procurement/grns/${v.grnId}`)} sx={{ fontWeight: 700 }}>{(v.grnNumbers || []).join(', ') || '—'}</Link>
+                      : ((v.grnNumbers || []).join(', ') || '—'),
+                  }] : []),
+                  { label: 'Party', value: v.partyName || v.vendorName || '—' },
+                  ...(v.vendorId ? [{ label: 'Vendor (Master)', value: v.vendorName || '—' }] : []),
+                  { label: 'Category', value: v.expenseCategory || '—' },
+                  { label: 'Vendor Bill/Invoice No', value: v.expenseInvoiceNo || '—' },
+                  { label: 'Bill Date', value: fmtDate(v.expenseInvoiceDate) },
+                  { label: 'Payment Terms', value: v.paymentTerms || '—' },
+                  { label: 'Due Date', value: fmtDate(v.dueDate) },
+                  ...(v.invoiceDocument?.fileUrl ? [{ label: 'Invoice File', value: invoiceFileButton }] : []),
+                ] : [
+                  { label: 'Vendor', value: v.vendorName || '—' },
+                  { label: 'Invoice', value: v.invoiceNumber || '—' },
+                  { label: 'PO', value: v.poNumber || '—' },
+                  { label: `GRN${(v.grnNumbers || []).length > 1 ? 's' : ''}`, value: (v.grnNumbers || []).join(', ') || '—', wide: true },
+                ],
+              },
+              {
+                key: 'financials', label: 'Financials', tone: 'green',
+                tiles: isDirect ? [
+                  { label: 'Sub Total', value: fmtINR(v.grossAmount) },
+                  { label: 'Discount (−)', value: fmtINR(v.discountTotal) },
+                  { label: 'Taxable', value: fmtINR(v.taxableAmount) },
+                  { label: 'Total Tax', value: fmtINR(v.taxAmount) },
+                  { label: 'Grand Total', value: <Box component="span" data-testid="voucher-grand-total">{fmtINR(v.netPayableAmount)}</Box> },
+                  paidTile, balanceTile,
+                ] : isExpense ? [
+                  { label: 'Basic Value', value: fmtINR(v.basicValue) },
+                  { label: 'Freight', value: fmtINR(v.freightCharges) },
+                  { label: 'Packing & Fwd', value: fmtINR(v.packingForwardingCharges) },
+                  { label: 'Other Charges', value: fmtINR(v.otherCharges) },
+                  ...(v.gstRatePercent ? [
+                    { label: 'Taxable Amount', value: fmtINR(v.taxableAmount) },
+                    { label: `GST @ ${v.gstRatePercent}%`, value: fmtINR(v.taxAmount) },
+                  ] : [{ label: 'Tax Amount', value: fmtINR(v.taxAmount) }]),
+                  { label: 'TCS (+)', value: fmtINR(v.tcsAmount) },
+                  { label: 'TDS (−)', value: fmtINR(v.tdsAmount) },
+                  { label: 'Advance (−)', value: fmtINR(v.advanceAmount) },
+                  paidTile, balanceTile,
+                ] : [
+                  { label: 'Invoice Amount', value: fmtINR(v.invoiceAmount) },
+                  { label: 'Advance', value: fmtINR(v.advancePaid) },
+                  { label: 'Debit Note', value: fmtINR(v.debitNoteAmount) },
+                  { label: 'Net Payable', value: fmtINR(v.netPayableAmount) },
+                  paidTile, balanceTile,
+                ],
+              },
+            // Only the viewed step (client request).
+            ].filter(() => viewStep === 11),
+          }]}
+        >
+          {viewStep === 11 && (
+          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, p: 1.25, mt: 1.5, borderRadius: '8px', bgcolor: alpha('#1d4ed8', 0.05) }}>
             <Info size={16} color="#1d4ed8" style={{ marginTop: 2, flexShrink: 0 }} />
             <Typography variant="body2" color="text.secondary">
               This step only passes / approves the voucher — no payment is recorded here.
               The actual vendor payment will be recorded in <b>Step 1.13 — Final Payment</b>.
             </Typography>
           </Box>
-          {v.remarks ? <Box sx={{ mt: 1.5 }}><Field label="Remarks" value={v.remarks} /></Box> : null}
-        </SectionCard>
-
-        <SectionCard icon={<Building2 size={18} />} title={isExpense ? 'Expense & Party' : isDirect ? 'Vendor & Invoice' : 'Vendor & Linkage'}>
-          {isDirect ? (
-            // No Indent / PO / GRN rows: none exist for a direct purchase.
-            <FieldGrid cols={HALF_CARD_COLS}>
-              <Box sx={FULL_ROW}><Chip size="small" label="Direct Purchase — no Indent / PO / GRN" sx={{ fontWeight: 700 }} data-testid="voucher-direct-purchase" /></Box>
-              <Field label="Vendor" value={v.vendorName || '—'} />
-              <Field label="Vendor Invoice No" value={v.invoiceNumber || '—'} />
-              <Field label="Invoice Date" value={fmtDate(v.invoiceDate)} />
-              <Field label="Status" value={<VoucherStatusChip status={v.voucherStatus} />} />
-              <Field label="Payment Terms" value={v.paymentTerms || '—'} />
-              <Field label="Due Date" value={fmtDate(v.dueDate)} />
-              <Field label="Stock" value="Not posted (financial voucher)" sx={SPAN_2} />
-              {v.invoiceDocument?.fileUrl && (
-                <Box sx={FULL_ROW}>
-                  <Button size="small" variant="outlined" startIcon={<FileText size={15} />} href={resolveFileUrl(v.invoiceDocument.fileUrl)} target="_blank" rel="noopener">View Invoice File</Button>
-                </Box>
-              )}
-            </FieldGrid>
-          ) : isExpense ? (
-            <FieldGrid cols={HALF_CARD_COLS}>
-              <Box sx={FULL_ROW}><Chip size="small" label={expenseTypeMeta(expenseTypeOf(v)).label} sx={{ fontWeight: 700 }} data-testid="voucher-expense-type" /></Box>
-              {expenseTypeOf(v) === 'AGAINST_PO' && (
-                <Field label="Purchase Order" value={v.poId
-                  ? <Link component="button" type="button" onClick={() => navigate(`/procurement/purchase-orders/${v.poId}`)} sx={{ fontWeight: 700 }}>{v.poNumber || '—'}</Link>
-                  : (v.poNumber || '—')} />
-              )}
-              {expenseTypeOf(v) === 'AGAINST_GRN' && (
-                <Field label="GRN" value={v.grnId
-                  ? <Link component="button" type="button" onClick={() => navigate(`/procurement/grns/${v.grnId}`)} sx={{ fontWeight: 700 }}>{(v.grnNumbers || []).join(', ') || '—'}</Link>
-                  : ((v.grnNumbers || []).join(', ') || '—')} />
-              )}
-              <Field label="Party" value={v.partyName || v.vendorName || '—'} />
-              {v.vendorId && <Field label="Vendor (Master)" value={v.vendorName || '—'} />}
-              <Field label="Category" value={v.expenseCategory || '—'} />
-              <Field label="Vendor Bill/Invoice No" value={v.expenseInvoiceNo || '—'} />
-              <Field label="Bill Date" value={fmtDate(v.expenseInvoiceDate)} />
-              <Field label="Payment Terms" value={v.paymentTerms || '—'} />
-              <Field label="Due Date" value={fmtDate(v.dueDate)} />
-              {v.invoiceDocument?.fileUrl && (
-                <Box sx={FULL_ROW}>
-                  <Button size="small" variant="outlined" startIcon={<FileText size={15} />} href={resolveFileUrl(v.invoiceDocument.fileUrl)} target="_blank" rel="noopener">View Invoice File</Button>
-                </Box>
-              )}
-            </FieldGrid>
-          ) : (
-            // 3-up when there is room (Vendor · Invoice · PO / Status · GRNs),
-            // 2-up in a half-width card; GRNs always take two columns.
-            <FieldGrid cols={{ xs: 2, sm: 3, lg: 2, xl: 3 }}>
-              <Field label="Vendor" value={v.vendorName || '—'} />
-              <Field label="Invoice" value={v.invoiceNumber || '—'} />
-              <Field label="PO" value={v.poNumber || '—'} />
-              <Field label="Status" value={<VoucherStatusChip status={v.voucherStatus} />} />
-              <Field label={`GRN${(v.grnNumbers || []).length > 1 ? 's' : ''}`} value={(v.grnNumbers || []).join(', ') || '—'} sx={SPAN_2} />
-            </FieldGrid>
           )}
-        </SectionCard>
 
-        {isDirect && (
-          <Box sx={{ ...FULL_ROW, minWidth: 0 }}>
-            <SectionCard icon={<FileText size={18} />} title={`Purchased Items (${(v.items || []).length})`}>
-              <Box sx={{ overflowX: 'auto', border: `1px solid ${PFMS.line}`, borderRadius: '8px' }}>
-                <Table size="small" data-testid="voucher-items-table" sx={{ minWidth: 820 }}>
-                  <TableHead>
-                    <TableRow>
-                      {['#', 'Item', 'SKU Code', 'Description', 'Qty', 'Unit', 'Rate', 'Discount', 'GST %', 'Tax', 'Line Total'].map((h, i) => (
-                        <TableCell key={h} sx={{ fontWeight: 700, fontSize: '0.72rem' }} align={i >= 4 && i !== 5 ? 'right' : 'left'}>{h}</TableCell>
-                      ))}
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {(v.items || []).map((it, i) => (
-                      <TableRow key={it._id || i}>
-                        <TableCell sx={{ fontSize: '0.8rem' }}>{i + 1}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem', fontWeight: 600 }}>{it.itemName}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem' }}>{it.skuCode || '—'}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem', overflowWrap: 'anywhere' }}>{it.description || '—'}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem' }} align="right">{it.quantity}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem' }}>{it.unit || '—'}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem' }} align="right">{fmtINR(it.rate)}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem' }} align="right">{it.discountAmount ? fmtINR(it.discountAmount) : '—'}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem' }} align="right">{it.gstRate}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem' }} align="right">{fmtINR(it.taxAmount)}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem', fontWeight: 700 }} align="right">{fmtINR(it.lineTotal)}</TableCell>
-                      </TableRow>
+        {viewStep === 11 && isDirect && (
+          <PfmsDetailsSection icon={<FileText size={16} />} title={`Purchased Items (${(v.items || []).length})`}>
+            <Box sx={{ overflowX: 'auto', border: `1px solid ${PFMS.line}`, borderRadius: '8px' }}>
+              <Table size="small" data-testid="voucher-items-table" sx={{ minWidth: 820 }}>
+                <TableHead>
+                  <TableRow>
+                    {['#', 'Item', 'SKU Code', 'Description', 'Qty', 'Unit', 'Rate', 'Discount', 'GST %', 'Tax', 'Line Total'].map((h, i) => (
+                      <TableCell key={h} sx={{ fontWeight: 700, fontSize: '0.72rem' }} align={i >= 4 && i !== 5 ? 'right' : 'left'}>{h}</TableCell>
                     ))}
-                  </TableBody>
-                </Table>
-              </Box>
-            </SectionCard>
-          </Box>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {(v.items || []).map((it, i) => (
+                    <TableRow key={it._id || i}>
+                      <TableCell sx={{ fontSize: '0.8rem' }}>{i + 1}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem', fontWeight: 600 }}>{it.itemName}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem' }}>{it.skuCode || '—'}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem', overflowWrap: 'anywhere' }}>{it.description || '—'}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem' }} align="right">{it.quantity}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem' }}>{it.unit || '—'}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem' }} align="right">{fmtINR(it.rate)}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem' }} align="right">{it.discountAmount ? fmtINR(it.discountAmount) : '—'}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem' }} align="right">{it.gstRate}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem' }} align="right">{fmtINR(it.taxAmount)}</TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem', fontWeight: 700 }} align="right">{fmtINR(it.lineTotal)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </Box>
+          </PfmsDetailsSection>
         )}
 
-        {/* Financials — compact: the Paid/Balance totals sit beside the fields from
-            lg (fields 3-up there, one row of 6 from xl) instead of a full-width band. */}
-        <Box sx={{ ...FULL_ROW, minWidth: 0 }}>
-          <SectionCard icon={<ReceiptText size={18} />} title="Financials">
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) auto' }, gap: 2, alignItems: 'center' }}>
-              {isDirect ? (
-                <FieldGrid cols={{ xs: 2, sm: 3, xl: 5 }}>
-                  <Field label="Sub Total" value={fmtINR(v.grossAmount)} />
-                  <Field label="Discount (−)" value={fmtINR(v.discountTotal)} />
-                  <Field label="Taxable" value={fmtINR(v.taxableAmount)} />
-                  <Field label="Total Tax" value={fmtINR(v.taxAmount)} />
-                  <Field label="Grand Total" value={<Box component="span" data-testid="voucher-grand-total">{fmtINR(v.netPayableAmount)}</Box>} />
-                </FieldGrid>
-              ) : isExpense ? (
-                <FieldGrid cols={{ xs: 2, sm: 3, xl: 5 }}>
-                  <Field label="Basic Value" value={fmtINR(v.basicValue)} />
-                  <Field label="Freight" value={fmtINR(v.freightCharges)} />
-                  <Field label="Packing & Fwd" value={fmtINR(v.packingForwardingCharges)} />
-                  <Field label="Other Charges" value={fmtINR(v.otherCharges)} />
-                  {v.gstRatePercent ? (
-                    <>
-                      <Field label="Taxable Amount" value={fmtINR(v.taxableAmount)} />
-                      <Field label={`GST @ ${v.gstRatePercent}%`} value={fmtINR(v.taxAmount)} />
-                    </>
-                  ) : (
-                    <Field label="Tax Amount" value={fmtINR(v.taxAmount)} />
-                  )}
-                  <Field label="TCS (+)" value={fmtINR(v.tcsAmount)} />
-                  <Field label="TDS (−)" value={fmtINR(v.tdsAmount)} />
-                  <Field label="Advance (−)" value={fmtINR(v.advanceAmount)} />
-                </FieldGrid>
-              ) : (
-                <FieldGrid cols={{ xs: 2, sm: 3, xl: 6 }}>
-                  <Field label="Invoice Amount" value={fmtINR(v.invoiceAmount)} />
-                  <Field label="Advance" value={fmtINR(v.advancePaid)} />
-                  <Field label="Debit Note" value={fmtINR(v.debitNoteAmount)} />
-                  <Field label="Net Payable" value={fmtINR(v.netPayableAmount)} />
-                  <Field label="Paid" value={fmtINR(v.paidAmount)} />
-                  <Field label="Balance" value={fmtINR(v.balanceAmount)} />
-                </FieldGrid>
-              )}
-              <Box sx={{ px: 2, py: 1.25, borderRadius: '8px', bgcolor: alpha('#16a34a', 0.05), display: 'flex', justifyContent: 'flex-end', gap: 4, flexWrap: 'wrap' }}>
-                <Box sx={{ textAlign: 'right' }}><Typography variant="caption" color="text.secondary" fontWeight={700}>PAID</Typography><Typography variant="h6" fontWeight={800} sx={{ color: '#16a34a', lineHeight: 1.3 }}>{fmtINR(v.paidAmount)}</Typography></Box>
-                <Box sx={{ textAlign: 'right' }}><Typography variant="caption" color="text.secondary" fontWeight={700}>BALANCE</Typography><Typography variant="h6" fontWeight={800} sx={{ color: v.balanceAmount > 0 ? '#b45309' : '#16a34a', lineHeight: 1.3 }}>{fmtINR(v.balanceAmount)}</Typography></Box>
+          {/* MD Digital Approval & Signature. :empty — the card renders nothing
+              until the voucher is ready for MD approval; don't leave a gap. */}
+          {(viewStep === 11 || viewStep === 13) && (
+          <Box id="voucher-md-approval" sx={MD_SECTION_SX}>
+            <MdApprovalCard
+              documentType="VOUCHER"
+              documentId={v._id}
+              documentTitle={v.voucherNumber}
+              isMd={isMd}
+              onPreviewPdf={doPreviewPdf}
+              skip={v.approvalStatus === 'NOT_REQUIRED'}
+              dense
+              combinedSign
+            />
+          </Box>
+          )}
+
+        {/* Tally (1.12) / Final Payment (1.13) — each only on its own step
+            (their actions are also in the Next Step card on 1.11). */}
+        <Box>
+          {/* Step 1.12 — Purchase Entry in Tally */}
+          {viewStep === 12 && (
+          <PfmsDetailsSection icon={<FileSpreadsheet size={16} />} title="Purchase Entry in Tally (1.12)" testId="voucher-tally-section">
+            {tallyEntry ? (
+              <FieldGrid cols={HALF_CARD_COLS}>
+                <Field label="Entry No" value={tallyEntry.entryNumber} />
+                <Field label="Status" value={<TallyStatusChip status={tallyEntry.tallyEntryStatus} />} />
+                <Field label="Checklist" value={`${checklistProgress(tallyEntry.checklist)}/${CHECKLIST_TOTAL}`} />
+                <Field label="Actual Date" value={fmtDate(tallyEntry.actualAt)} />
+                <Box sx={FULL_ROW}>
+                  <Button size="small" variant="outlined" startIcon={<FileSpreadsheet size={15} />} onClick={() => navigate(`/procurement/tally-entries/${tallyEntry._id}`)}>View Tally Entry</Button>
+                </Box>
+              </FieldGrid>
+            ) : (
+              <Box>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                  {!posted ? 'Post the voucher first to enable a Tally Entry.'
+                    : 'No Tally Entry yet. Record the purchase entry to enable final payment.'}
+                </Typography>
+                <Button size="small" variant="contained" startIcon={<FileSpreadsheet size={15} />}
+                  disabled={!posted} onClick={() => setTallyFormOpen(true)}>Create Tally Entry</Button>
               </Box>
-            </Box>
-          </SectionCard>
-        </Box>
+            )}
+          </PfmsDetailsSection>
+          )}
 
-        {/* MD Digital Approval & Signature. :empty — the card renders nothing
-            until the voucher is ready for MD approval; don't leave a gap. */}
-        <Box id="voucher-md-approval" sx={{ ...FULL_ROW, minWidth: 0, '&:empty': { display: 'none' } }}>
-          <MdApprovalCard
-            documentType="VOUCHER"
-            documentId={v._id}
-            documentTitle={v.voucherNumber}
-            isMd={isMd}
-            onPreviewPdf={doPreviewPdf}
-            skip={v.approvalStatus === 'NOT_REQUIRED'}
-            dense
-            combinedSign
-          />
-        </Box>
-
-        {/* Step 1.12 — Purchase Entry in Tally */}
-        <SectionCard icon={<FileSpreadsheet size={18} />} title="Purchase Entry in Tally (1.12)">
-          {tallyEntry ? (
+          {/* Step 1.13 — Make Payment */}
+          {viewStep === 13 && (
+          <PfmsDetailsSection icon={<Wallet size={16} />} title="Final Payment (1.13)" testId="voucher-payment-section">
             <FieldGrid cols={HALF_CARD_COLS}>
-              <Field label="Entry No" value={tallyEntry.entryNumber} />
-              <Field label="Status" value={<TallyStatusChip status={tallyEntry.tallyEntryStatus} />} />
-              <Field label="Checklist" value={`${checklistProgress(tallyEntry.checklist)}/${CHECKLIST_TOTAL}`} />
-              <Field label="Actual Date" value={fmtDate(tallyEntry.actualAt)} />
+              <Field label="Payment Status" value={v.finalPaymentStatus && v.finalPaymentStatus !== 'PENDING' ? <PaymentStatusChip status={v.finalPaymentStatus} /> : 'Pending'} />
+              <Field label="Paid Amount" value={fmtINR(totalPaid)} />
+              <Field label="Pending Amount" value={fmtINR(v.balanceAmount)} />
+              <Field label="Last Payment" value={fmtDate(lastPayment?.paymentDate || v.lastPaymentDate)} />
               <Box sx={FULL_ROW}>
-                <Button size="small" variant="outlined" startIcon={<FileSpreadsheet size={15} />} onClick={() => navigate(`/procurement/tally-entries/${tallyEntry._id}`)}>View Tally Entry</Button>
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                  <Button size="small" variant="contained" color="success" startIcon={<Wallet size={15} />}
+                    disabled={!tallyCompleted || !mdCleared || Number(v.balanceAmount) <= 0} onClick={() => setPaymentFormOpen(true)}>Make Payment</Button>
+                  {payments.length > 0 && <Button size="small" variant="outlined" onClick={() => navigate(`/procurement/final-payments/${lastPayment._id}`)}>View Payments</Button>}
+                </Box>
+                {!tallyCompleted && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>Complete the Tally Entry before making payment.</Typography>}
+                {tallyCompleted && !mdCleared && Number(v.balanceAmount) > 0 && <Typography variant="caption" sx={{ display: 'block', mt: 1, color: 'warning.dark' }}>Payment unlocks once the MD approves this voucher.</Typography>}
               </Box>
             </FieldGrid>
-          ) : (
-            <Box>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                {!posted ? 'Post the voucher first to enable a Tally Entry.'
-                  : 'No Tally Entry yet. Record the purchase entry to enable final payment.'}
-              </Typography>
-              <Button size="small" variant="contained" startIcon={<FileSpreadsheet size={15} />}
-                disabled={!posted} onClick={() => setTallyFormOpen(true)}>Create Tally Entry</Button>
-            </Box>
+          </PfmsDetailsSection>
           )}
-        </SectionCard>
+        </Box>
 
-        {/* Step 1.13 — Make Payment */}
-        <SectionCard icon={<Wallet size={18} />} title="Final Payment (1.13)">
-          <FieldGrid cols={HALF_CARD_COLS}>
-            <Field label="Payment Status" value={v.finalPaymentStatus && v.finalPaymentStatus !== 'PENDING' ? <PaymentStatusChip status={v.finalPaymentStatus} /> : 'Pending'} />
-            <Field label="Paid Amount" value={fmtINR(totalPaid)} />
-            <Field label="Pending Amount" value={fmtINR(v.balanceAmount)} />
-            <Field label="Last Payment" value={fmtDate(lastPayment?.paymentDate || v.lastPaymentDate)} />
-            <Box sx={FULL_ROW}>
-              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                <Button size="small" variant="contained" color="success" startIcon={<Wallet size={15} />}
-                  disabled={!tallyCompleted || !mdCleared || Number(v.balanceAmount) <= 0} onClick={() => setPaymentFormOpen(true)}>Make Payment</Button>
-                {payments.length > 0 && <Button size="small" variant="outlined" onClick={() => navigate(`/procurement/final-payments/${lastPayment._id}`)}>View Payments</Button>}
-              </Box>
-              {!tallyCompleted && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>Complete the Tally Entry before making payment.</Typography>}
-              {tallyCompleted && !mdCleared && Number(v.balanceAmount) > 0 && <Typography variant="caption" sx={{ display: 'block', mt: 1, color: 'warning.dark' }}>Payment unlocks once the MD approves this voucher.</Typography>}
-            </Box>
-          </FieldGrid>
-        </SectionCard>
+        {/* Opened from an FMS task: that task's context + the way back to
+            My FMS Tasks (unchanged component, only in that case; not when
+            embedded — the host page handles it). */}
+        {fromTask && !embedded ? (
+          <PfmsDetailsSection>
+            <FmsDoerCard entityType="VOUCHER" entityId={voucherId} />
+          </PfmsDetailsSection>
+        ) : null}
+        </PfmsDetailsCard>
 
-        {v.activityTimeline?.length ? (
-          <Box sx={{ ...FULL_ROW, minWidth: 0 }}>
-            <SectionCard icon={<FileText size={18} />} title="Timeline">
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                {[...v.activityTimeline].reverse().map((ev, i) => (
-                  <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                    <Chip size="small" label={ev.action} sx={{ fontWeight: 700, minWidth: 90, flexShrink: 0 }} />
-                    {/* flex 1 + minWidth 0: long descriptions wrap, the date stays put */}
-                    <Typography variant="body2" color="text.secondary" sx={{ flex: '1 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}>{ev.description}</Typography>
-                    <Typography variant="caption" color="text.disabled" sx={{ flexShrink: 0 }}>{fmtDate(ev.timestamp)}</Typography>
-                  </Box>
-                ))}
-              </Box>
-            </SectionCard>
-          </Box>
+        {!embedded ? (
+          <PfmsActivityHistory
+            entityType="VOUCHER" taskEntityType="VOUCHER" entityId={v._id} record={v}
+            upTo={viewStep}
+            viewDone={viewStep === 11 ? !!posted : viewStep === 12 ? (tallyCompleted || undefined) : (['FULLY_PAID', 'SHORT_CLOSED'].includes(v.voucherStatus) || undefined)}
+          />
         ) : null}
       </Box>
+
+      {/* Next Step card — at the BOTTOM of the page, after every section, and
+          pinned to the bottom of the screen while scrolling (client request). */}
+      {/* The portal sits in a fragment: MUI Box's children prop-type does not
+          accept a bare portal object (dev-only warning). */}
+      {nextStepSlot
+        ? <>{createPortal(<NextStepBanner step={nextStep} sticky={false} />, nextStepSlot)}</>
+        : <NextStepBanner step={nextStep} sticky={stickyNextStep} />}
 
       <VoucherFormDialog open={formOpen} voucher={v} onClose={() => setFormOpen(false)} />
       <VoucherPdfPreview

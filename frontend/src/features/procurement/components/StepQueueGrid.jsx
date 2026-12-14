@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Box, Typography, Paper, TextField, InputAdornment, Button, MenuItem, Tooltip } from '@mui/material';
+import { Box, Typography, Paper, TextField, InputAdornment, Button, MenuItem, Tooltip, Checkbox, Chip } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
-import { Search, Hourglass, Loader, ShieldAlert, ListChecks, ExternalLink } from 'lucide-react';
+import { Search, Hourglass, Loader, ShieldAlert, ListChecks, ExternalLink, Plus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useGetStepQueueQuery } from '../../../store/api/procurementApi';
 import { serialColumn } from './serialNumber';
@@ -25,6 +25,13 @@ import { PFMS, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET, pfmsKpiRowSx } from
  * action, opened with the row's record preset. The server only marks a row
  * actionable when that step's guards would accept it (e.g. never while it is
  * waiting for the MD).
+ *
+ * `bulk` (optional — only steps that pass it get tick boxes) =
+ *   { noun, groupKey(row), groupLabel(row), lockedHint, buttonLabel(n), onCreate(rows, clear) }
+ * Rows the server marked actionable get a tick box; once one is ticked, only
+ * rows of the same group (e.g. the same vendor) can be ticked. A bar then shows
+ * "N selected", the step's create button for all of them, and Clear. Nothing is
+ * ticked by default and nothing is created here — onCreate opens the step's form.
  */
 
 // State tiles — also the filter. READY = actionable now; IN_PROGRESS = started;
@@ -62,7 +69,7 @@ const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-di
 const fmtINR = (n) => (n === null || n === undefined ? '—'
   : `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
 
-const StepQueueGrid = ({ queue, numberHeader = 'Ref No', dateHeader = 'Date', amountHeader = 'Amount', showDue = false, showAmount = true, extraColumns = [], actionFor, emptyText }) => {
+const StepQueueGrid = ({ queue, numberHeader = 'Ref No', dateHeader = 'Date', amountHeader = 'Amount', showDue = false, showAmount = true, extraColumns = [], actionFor, emptyText, bulk }) => {
   const navigate = useNavigate();
   const rowNav = useRowNavigation({ to: (r) => r.link });
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
@@ -96,7 +103,36 @@ const StepQueueGrid = ({ queue, numberHeader = 'Ref No', dateHeader = 'Date', am
   const total = data?.meta?.total || 0;
   const tiles = tilesFor(queue);
 
+  // Optional tick boxes (see `bulk` above). Only rows on screen count.
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const rowKey = (r) => `${r.entityType}-${r._id}`;
+  const tickable = bulk ? rows.filter((r) => r.action) : [];
+  const selectedRows = tickable.filter((r) => selectedIds.has(rowKey(r)));
+  const lockedGroup = selectedRows.length ? String(bulk.groupKey(selectedRows[0]) || '') : null;
+  const canTick = (r) => lockedGroup === null || String(bulk.groupKey(r) || '') === lockedGroup;
+  const toggleRow = (r) => setSelectedIds((cur) => {
+    const next = new Set(cur); const k = rowKey(r);
+    if (next.has(k)) next.delete(k); else next.add(k);
+    return next;
+  });
+  const clearSelection = () => setSelectedIds(new Set());
+  const selectColumn = {
+    field: '__select', headerName: '', width: 52, sortable: false, filterable: false, disableColumnMenu: true,
+    renderCell: (p) => {
+      if (!p.row.action) return null;
+      const blocked = !canTick(p.row);
+      const box = (
+        <Checkbox size="small" checked={selectedIds.has(rowKey(p.row))} disabled={blocked}
+          onClick={(e) => e.stopPropagation()}
+          onChange={() => toggleRow(p.row)}
+          inputProps={{ 'aria-label': `Select ${p.row.number}`, 'data-testid': 'queue-select' }} />
+      );
+      return blocked ? <Tooltip title={bulk.lockedHint || ''}><span>{box}</span></Tooltip> : box;
+    },
+  };
+
   const columns = [
+    ...(tickable.length ? [selectColumn] : []),
     serialColumn(),
     { field: 'number', headerName: numberHeader, width: 150, sortable: false,
       renderCell: (p) => <Typography variant="body2" fontWeight={700} color="primary.main" noWrap>{p.value || '—'}</Typography> },
@@ -213,6 +249,25 @@ const StepQueueGrid = ({ queue, numberHeader = 'Ref No', dateHeader = 'Date', am
           sx={[{ border: 0, flexGrow: 1 }, rowNavigationGridSx, rowActionsGridSx]}
         />
       </Paper>
+
+      {/* Ticked rows: how many, and the step's create for all of them. */}
+      {bulk && selectedRows.length > 0 && (
+        <Paper elevation={8} data-testid="queue-bulk-bar"
+          sx={{
+            position: 'sticky', bottom: 12, zIndex: 6, alignSelf: 'center', maxWidth: '100%',
+            display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap',
+            px: 2, py: 1.1, borderRadius: '12px', border: '1px solid #bfdbfe', bgcolor: '#fff',
+          }}>
+          <Chip color="primary" sx={{ fontWeight: 800 }} data-testid="queue-selected-count"
+            label={`${selectedRows.length} ${bulk.noun}${selectedRows.length === 1 ? '' : 's'} selected`} />
+          {bulk.groupLabel && <Typography variant="body2" color="text.secondary">{bulk.groupLabel(selectedRows[0])}</Typography>}
+          <Button variant="contained" startIcon={<Plus size={16} />} data-testid="queue-create-selected"
+            onClick={() => bulk.onCreate(selectedRows, clearSelection)}>
+            {bulk.buttonLabel(selectedRows.length)}
+          </Button>
+          <Button size="small" onClick={clearSelection} data-testid="queue-clear">Clear</Button>
+        </Paper>
+      )}
     </Box>
   );
 };

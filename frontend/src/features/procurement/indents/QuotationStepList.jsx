@@ -147,9 +147,11 @@ const quotationStepDone = (r, step) => {
 };
 
 const QuotationStepList = ({ step }) => {
+  // Indent Detail shows the step the user opened the indent from.
+  const viewStepParam = step === 'QUOTE_COMPARATIVE' ? '1.02' : '1.03';
   const cfg = STEPS[step];
   const navigate = useNavigate();
-  const rowNav = useRowNavigation({ to: (r) => `/procurement/indents/${r._id}` });
+  const rowNav = useRowNavigation({ to: (r) => `/procurement/indents/${r._id}?step=${viewStepParam}` });
 
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
   const [searchInput, setSearchInput, search] = useDebouncedSearch('');
@@ -191,7 +193,7 @@ const QuotationStepList = ({ step }) => {
     type: step, what: step === 'QUOTE_COMPARATIVE' ? 'Quote & Comparative' : 'Quotation Approval', numberOf: (r) => r.indentNumber,
   });
   const menuActionsFor = (r) => [
-    { key: 'view', label: 'View', icon: <Eye size={16} />, fn: () => navigate(`/procurement/indents/${r._id}`) },
+    { key: 'view', label: 'View', icon: <Eye size={16} />, fn: () => navigate(`/procurement/indents/${r._id}?step=${viewStepParam}`) },
     ...(canDeleteIndent && quotationStepDone(r, step) ? [stepDel.action(r, { key: 'delete-step' })] : []),
     ...(canDeleteIndent ? [del.action(r, { divider: !quotationStepDone(r, step) })] : []),
   ];

@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useSelector } from 'react-redux';
+import { useGetFmsTasksByEntityQuery } from '../../../store/api/fmsDoerApi';
+import { whoDid } from '../components/pfmsDetailModel';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useSmartBack } from '../../../hooks/useSmartBack';
 import {
-  Box, Typography, Paper, Button, IconButton, CircularProgress, Chip, Tooltip,
+  Box, Typography, Button, CircularProgress, Tooltip,
 } from '@mui/material';
 import {
   ArrowLeft, Pencil, Send, CheckCircle2, FileText, FileCheck2,
-  ClipboardList, User, Building2, Hash, ShoppingBag, PauseCircle,
+  ClipboardList, Hash, ShoppingBag, PauseCircle,
 } from 'lucide-react';
-import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import {
   useGetIndentQuery,
@@ -16,7 +18,7 @@ import {
 } from '../../../store/api/procurementApi';
 import { ApprovalChip, OverallChip, QuoteChip, QuotationChip, fileHref, itemRef } from './indentMeta';
 import StatusChip from '../components/StatusChip';
-import { PFMS, pfmsPageSx, pfmsCardSx } from '../pfmsTheme';
+import { pfmsPageSx } from '../pfmsTheme';
 import IndentFormDrawer from './IndentFormDrawer';
 import IndentApprovalDialog from './IndentApprovalDialog';
 import QuoteComparativeDialog from './QuoteComparativeDialog';
@@ -25,68 +27,15 @@ import { useStartServiceQc, canStartServiceQc } from './useStartServiceQc';
 import PurchaseOrderFormDrawer from '../purchase-orders/PurchaseOrderFormDrawer';
 import FmsDoerCard from '../../fms-doers/FmsDoerCard';
 import NextStepBanner from '../components/NextStepBanner';
+import PfmsDetailHeader from '../components/PfmsDetailHeader';
+import PfmsDetailsCard, { PfmsDetailsSection } from '../components/PfmsDetailsCard';
+import PfmsActivityHistory from '../components/PfmsActivityHistory';
+import { usePfmsViewingStep } from '../components/usePfmsViewingStep';
 
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 
-// ── Page-wide design tokens ──────────────────────────────────────────────────
-// One spacing/typography scale, reused by every section on this page, instead
-// of each section card picking its own padding/gap/icon-size. SECTION_GAP is
-// the single vertical rhythm between Hero → cards → cards (8/12/16/24px scale,
-// i.e. MUI units 1 / 1.5 / 2 / 3).
+// Vertical rhythm between header → details card → history.
 const SECTION_GAP = 2;
-const CARD_PAD = 2;
-const TABLE_HEAD_SX = {
-  fontWeight: 700, color: PFMS.sub, textTransform: 'uppercase',
-  fontSize: '0.64rem', letterSpacing: '0.04em', whiteSpace: 'nowrap',
-};
-
-const Field = ({ label, value }) => (
-  <Box sx={{ minWidth: 0 }}>
-    <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.03em', color: PFMS.sub, mb: 0.4 }}>{label}</Typography>
-    {/* div, not p: some values are chips (block elements), which may not sit inside a <p> */}
-    <Typography component="div" sx={{ fontSize: '0.86rem', fontWeight: 600, color: PFMS.ink, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{value ?? '—'}</Typography>
-  </Box>
-);
-
-// A row of Fields that aligns to common columns and reflows at any width
-// without hand-picked breakpoints. Each field is capped at a comfortable
-// reading width (not stretched to fill the card) so a short row of fields on
-// a full-width card reads as a tidy info strip, not as content straining to
-// occupy space it doesn't need.
-const FieldGrid = ({ children, sx }) => (
-  <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 210px))', gap: 2, ...sx }}>
-    {children}
-  </Box>
-);
-
-// Every section on the page is a full-width card. Earlier this page paired
-// Approval/Quote Step/Approved Quotation two-up (md=6 each); on real data that
-// produced two concrete defects, visible in a before/after comparison: (1)
-// whichever of the three landed alone in a row left roughly half the row as
-// blank page background, and (2) the Quote Step / Approved Quotation
-// item-wise file tables — six columns each — were squeezed into ~half the
-// content width, which is what was wrapping SKUs and cramping the file
-// buttons. Full-width cards fix both at the root: nothing is ever short a
-// partner to pair with, and a table gets the page's full width to lay out its
-// columns before falling back to its own horizontal scroll.
-const SectionCard = ({ icon, title, action, children }) => (
-  <Paper sx={{ ...pfmsCardSx, p: CARD_PAD }}>
-    <Box sx={{
-      display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, alignItems: { xs: 'stretch', sm: 'center' },
-      justifyContent: 'space-between', gap: 1.25, mb: 1.5,
-    }}>
-      <Typography sx={{ display: 'flex', alignItems: 'center', gap: 1, fontWeight: 700, fontSize: '0.92rem', color: 'primary.main' }}>
-        {icon} {title}
-      </Typography>
-      {action && (
-        <Box sx={{ width: { xs: '100%', sm: 'auto' }, '& .MuiButtonBase-root': { width: { xs: '100%', sm: 'auto' } } }}>
-          {action}
-        </Box>
-      )}
-    </Box>
-    {children}
-  </Paper>
-);
 
 // Indent items table — multi-item, with legacy single-product fallback.
 const itemsOf = (indent) => {
@@ -134,65 +83,90 @@ const FileChipRow = ({ docs }) => {
   );
 };
 
-// Fixed pixel/minmax column tracks (not fr-only) so the table never collapses
-// into an unlabeled stack on a narrow screen — on tablet/mobile the HEADER
-// stays visible and aligned with its data; the whole table scrolls sideways
-// inside its own container instead, which keeps every field reachable without
-// hiding any of them. This is also what fixes "wrapped SKU" — SKU keeps a
-// fixed 110px column regardless of viewport, it no longer gets squeezed.
-const ITEM_COLS = 'minmax(200px,1.6fr) 110px 80px 70px 90px 90px 140px minmax(170px,1fr) minmax(150px,1fr)';
-const ITEM_HEADERS = ['Product', 'SKU', 'Qty', 'Unit', 'Revised', 'Approved', 'Status', 'Vendor', 'Remarks'];
+// "Indent details" as coloured tiles (client design): Request · Item ·
+// Approval · Vendor. Every value the old items table showed is still here —
+// product + item ref, SKU, qty + unit, revised, approved, status (with "on
+// hold at 1.02" and the rejection reason), vendor + where it came from, item
+// remarks. One item: one row of tiles; several: the indent's Request /
+// Approval tiles, then one "Row n" per item.
 // Where the item's vendor came from (backend indent/itemVendor.js).
 const VENDOR_SOURCE_CAPTION = { APPROVED_QUOTATION: 'Approved quotation', PO_PREPARATION: 'Selected on Pending for PO' };
-const NUMERIC_ITEM_COLS = new Set(['Qty', 'Revised', 'Approved']);
 
-const ItemsTable = ({ items, indentNumber, heldIds = new Set() }) => (
-  <Box sx={{ overflowX: 'auto' }}>
-    <Box sx={{ display: 'grid', gridTemplateColumns: ITEM_COLS, gap: 1.5, px: 1, pb: 1, borderBottom: `1px solid ${PFMS.line}` }}>
-      {ITEM_HEADERS.map((h) => (
-        <Typography key={h} sx={{ ...TABLE_HEAD_SX, textAlign: NUMERIC_ITEM_COLS.has(h) ? 'right' : 'left' }}>{h}</Typography>
-      ))}
-    </Box>
-    {items.map((it, idx) => (
-      <Box key={it._id || idx} sx={{
-        display: 'grid', gridTemplateColumns: ITEM_COLS, gap: 1.5, alignItems: 'center',
-        px: 1, py: 1.25, borderBottom: idx === items.length - 1 ? 'none' : `1px solid ${PFMS.lineSoft}`,
-      }}>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="body2" fontWeight={600} noWrap>{it.itemName}</Typography>
-          <Typography variant="caption" sx={{ color: 'primary.main', fontWeight: 700 }}>{itemRef(indentNumber, it, idx)}</Typography>
-        </Box>
-        <Typography variant="body2" color="primary.main" fontWeight={700} noWrap>{it.skuCode || '—'}</Typography>
-        <Typography variant="body2" sx={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{it.quantity ?? '—'}</Typography>
-        <Typography variant="body2" color="text.secondary" noWrap>{it.unit || '—'}</Typography>
-        <Typography variant="body2" sx={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{it.revisedQuantity || '—'}</Typography>
-        <Typography variant="body2" sx={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#0f766e' }}>{it.approvedQuantity || '—'}</Typography>
-        <Box sx={{ minWidth: 0 }}>
-          <StatusChip status={it.approvalStatus || 'PENDING'} />
-          {heldIds.has(String(it._id)) ? (
-            <Box sx={{ mt: 0.5 }} data-testid="item-held-at-quote">
-              <StatusChip status="ON_HOLD" tone="purple" label="On hold · 1.02" />
-            </Box>
-          ) : null}
-          {it.approvalStatus === 'REJECTED' && it.rejectionReason ? (
-            <Tooltip title={it.rejectionReason}>
-              <Typography variant="caption" color="error.main" noWrap sx={{ display: 'block', mt: 0.25 }}>{it.rejectionReason}</Typography>
-            </Tooltip>
-          ) : null}
-        </Box>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="body2" fontWeight={it.vendorName ? 600 : 400} color={it.vendorName ? 'text.primary' : 'text.secondary'} noWrap title={it.vendorName || ''}>
-            {it.vendorName || '—'}
-          </Typography>
-          {it.vendorName && VENDOR_SOURCE_CAPTION[it.vendorSource] ? (
-            <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{VENDOR_SOURCE_CAPTION[it.vendorSource]}</Typography>
-          ) : null}
-        </Box>
-        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{it.remarks || '—'}</Typography>
+const itemStatusValue = (it, held) => (
+  <Box>
+    <StatusChip status={it.approvalStatus || 'PENDING'} />
+    {held ? (
+      <Box sx={{ mt: 0.5 }} data-testid="item-held-at-quote">
+        <StatusChip status="ON_HOLD" tone="purple" label="On hold · 1.02" />
       </Box>
-    ))}
+    ) : null}
+    {it.approvalStatus === 'REJECTED' && it.rejectionReason ? (
+      <Tooltip title={it.rejectionReason}>
+        <Typography variant="caption" color="error.main" noWrap sx={{ display: 'block', mt: 0.25 }}>{it.rejectionReason}</Typography>
+      </Tooltip>
+    ) : null}
   </Box>
 );
+
+const vendorStatusValue = (it) => {
+  if (it.procurementStatus === 'PO_CREATED' || it.poId) return <StatusChip status="PO_CREATED" label="PO created" tone="green" />;
+  if (it.vendorName) return <StatusChip status="SELECTED" label="Selected" tone="blue" />;
+  return <StatusChip status="PENDING" label="Not selected yet" tone="neutral" />;
+};
+
+// The tiles of ONE item for the step being viewed (client: a step's page
+// shows only what happens at that step):
+//   1.01 — the item as raised (product, SKU, qty, status, remarks);
+//   1.02 — which item + its quotation files (and "on hold at 1.02");
+//   1.03 — which item + the vendor chosen + its approved quotation files.
+const productTile = (it, idx, indentNumber) => ({ label: 'Product', value: it.itemName || '—', sub: itemRef(indentNumber, it, idx), testId: 'tile-product' });
+const qtyText = (it) => (it.quantity != null ? `${it.quantity}${it.unit ? ` ${it.unit}` : ''}` : '—');
+const itemGroups = (step, it, idx, indentNumber, heldIds, quoteRow, approvalRow) => {
+  if (step === 2) {
+    return [
+      {
+        key: 'item', label: 'Item', tone: 'green', tiles: [
+          productTile(it, idx, indentNumber),
+          { label: 'Qty', value: it.approvedQuantity || qtyText(it), testId: 'tile-qty' },
+          ...(heldIds.has(String(it._id)) ? [{ label: 'Item Status', value: itemStatusValue(it, true) }] : []),
+        ],
+      },
+      {
+        key: 'quotation', label: 'Quotation', tone: 'amber', tiles: quoteRow
+          ? [{ label: 'Quotation Files (1.02)', value: itemFilesValue(quoteRow, 'quotationDocuments', 'quote'), sub: itemFilesSub(quoteRow), wide: true, testId: 'tile-quotation-files' }]
+          : [],
+      },
+    ];
+  }
+  if (step === 3) {
+    return [
+      {
+        key: 'item', label: 'Item', tone: 'green', tiles: [
+          productTile(it, idx, indentNumber),
+          { label: 'Approved Qty', value: it.approvedQuantity || '—', testId: 'tile-approved-qty' },
+        ],
+      },
+      {
+        key: 'vendor', label: 'Vendor', tone: 'teal', tiles: [
+          { label: 'Vendor', value: it.vendorName || '—', sub: it.vendorName ? VENDOR_SOURCE_CAPTION[it.vendorSource] : undefined, testId: 'tile-vendor' },
+          { label: 'Vendor Status', value: vendorStatusValue(it), testId: 'tile-vendor-status' },
+          ...(approvalRow ? [{ label: 'Approved Quotation (1.03)', value: itemFilesValue(approvalRow, 'approvedQuotationDocuments', 'approval'), sub: itemFilesSub(approvalRow), wide: true, testId: 'tile-approved-quotation-files' }] : []),
+        ],
+      },
+    ];
+  }
+  return [{
+    key: 'item', label: 'Item', tone: 'green', tiles: [
+      productTile(it, idx, indentNumber),
+      { label: 'SKU', value: it.skuCode || '—', testId: 'tile-sku' },
+      { label: 'Qty', value: qtyText(it), testId: 'tile-qty' },
+      ...(it.revisedQuantity ? [{ label: 'Revised Qty', value: it.revisedQuantity }] : []),
+      { label: 'Approved Qty', value: it.approvedQuantity || '—', testId: 'tile-approved-qty' },
+      { label: 'Item Status', value: itemStatusValue(it, heldIds.has(String(it._id))) },
+      ...(it.remarks ? [{ label: 'Item Remarks', value: it.remarks, wide: true }] : []),
+    ],
+  }];
+};
 
 // Per-item status for the Quote Step vs. Approved Quotation file tables —
 // the SAME raw value (statusDone: 'YES') means two different things
@@ -213,49 +187,28 @@ const itemFileStatusChip = (statusDone, context) => {
   return <StatusChip status={statusDone || 'PENDING'} />;
 };
 
-// Item-wise uploaded-files table for Step 1.2 / 1.3 detail display.
-const FILE_COLS = 'minmax(190px,1.4fr) 100px 150px minmax(220px,1.6fr) 100px minmax(140px,1fr)';
-const FILE_HEADERS = ['Item', 'SKU', 'Status', 'Files', 'Actual Date', 'Remarks'];
-
-const ItemFilesTable = ({ rows, fileKey, context }) => {
-  if (!rows?.length) return null;
-  return (
-    <Box sx={{ mt: 1.5, overflowX: 'auto' }}>
-      <Box sx={{ display: 'grid', gridTemplateColumns: FILE_COLS, gap: 1.5, px: 1, pb: 1, borderBottom: `1px solid ${PFMS.line}` }}>
-        {FILE_HEADERS.map((h) => <Typography key={h} sx={TABLE_HEAD_SX}>{h}</Typography>)}
-      </Box>
-      {rows.map((row, idx) => {
-        const files = (row[fileKey] || []).filter((d) => d?.fileUrl);
-        return (
-          <Box key={row.itemId || idx} sx={{
-            display: 'grid', gridTemplateColumns: FILE_COLS, gap: 1.5, alignItems: 'center',
-            px: 1, py: 1.25, borderBottom: idx === rows.length - 1 ? 'none' : `1px solid ${PFMS.lineSoft}`,
-          }}>
-            <Box sx={{ minWidth: 0 }}>
-              <Typography variant="body2" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>{row.itemName || '—'}</Typography>
-              {row.itemDisplayNumber ? <Typography variant="caption" sx={{ color: 'primary.main', fontWeight: 700 }}>{row.itemDisplayNumber}</Typography> : null}
-            </Box>
-            <Typography variant="body2" color="primary.main" fontWeight={700} noWrap>{row.skuCode || '—'}</Typography>
-            <Box>{itemFileStatusChip(row.statusDone, context)}</Box>
-            <FileChipRow docs={files} />
-            <Typography variant="body2" color="text.secondary">{fmtDate(row.actualAt)}</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{row.remarks || '—'}</Typography>
-          </Box>
-        );
-      })}
-    </Box>
-  );
-};
-
-const StepBlock = ({ step }) => (
-  <FieldGrid>
-    <Field label="Status" value={<QuoteChip status={step?.status || 'PENDING'} />} />
-    <Field label="Planned" value={fmtDate(step?.plannedAt)} />
-    <Field label="Actual" value={fmtDate(step?.actualAt)} />
-    <Field label="Time Delay" value={step?.timeDelay || '—'} />
-    {step?.remarks ? <Field label="Remarks" value={step.remarks} /> : null}
-  </FieldGrid>
+// Item-wise quotation files (Step 1.2) / approved quotation files (Step 1.3)
+// as a tile value: the per-item status, the files (same buttons as before),
+// then the actual date and remarks of that row.
+const itemFilesValue = (row, fileKey, context) => (
+  <Box>
+    <Box sx={{ mb: 0.6 }}>{itemFileStatusChip(row.statusDone, context)}</Box>
+    <FileChipRow docs={(row[fileKey] || []).filter((d) => d?.fileUrl)} />
+  </Box>
 );
+const itemFilesSub = (row) => [row.actualAt ? fmtDate(row.actualAt) : '', row.remarks || ''].filter(Boolean).join(' · ') || undefined;
+
+// Rows of Step 1.2 / 1.3 that belong to one item.
+const rowFor = (rows, it, idx) => (rows || []).find((r) => r.itemId && it._id && String(r.itemId) === String(it._id))
+  || (!it._id && rows?.length === 1 && idx === 0 ? rows[0] : null);
+
+// The step an indent is at: 1.01 until approved, 1.02 until the quote is in,
+// then 1.03 (quotation approval — and after, the indent page's last step).
+const indentOwnStep = (indent) => {
+  if (!indent || indent.approvalStatus !== 'APPROVED') return 1;
+  if (!['RECEIVED', 'NOT_REQUIRED'].includes(indent.quoteStep?.status)) return 2;
+  return 3;
+};
 
 const IndentDetail = () => {
   const { id } = useParams();
@@ -273,6 +226,16 @@ const IndentDetail = () => {
   const [quotationOpen, setQuotationOpen] = useState(false);
   const [poDrawerOpen, setPoDrawerOpen] = useState(false);
   const { startServiceQc, starting: startingServiceQc } = useStartServiceQc();
+  // The step this page shows (1.01 – 1.03): the step list the user came from
+  // (?step=), else where the indent is now.
+  const viewStep = usePfmsViewingStep([1, 3], indentOwnStep(indent));
+  // Opened from an FMS task (My FMS Tasks adds ?fmsTask=).
+  const [searchParams] = useSearchParams();
+  const fromTask = searchParams.get('fmsTask');
+  // Who approved the quotation (1.03) — the same FMS tasks the history reads
+  // (shared RTK cache, no extra request) name the actor of its log entry.
+  const me = useSelector((s) => s.auth?.user || null);
+  const { data: tasksRes } = useGetFmsTasksByEntityQuery({ entityType: 'INDENT', entityId: id }, { skip: !id });
 
   if (isLoading) {
     return <Box sx={{ display: 'grid', placeItems: 'center', height: '70vh' }}><CircularProgress /></Box>;
@@ -383,21 +346,71 @@ const IndentDetail = () => {
       : (step?.approvedQuotation?.fileUrl ? [step.approvedQuotation] : []);
   })();
 
+  // Step 1.2 / 1.3 rows and files, folded into the details card.
+  const qcStep = indent.quoteComparativeStep;
+  const quoteRows = qcStep?.itemQuotations || [];
+  const approvalRows = indent.quotationApprovalStep?.itemApprovedQuotations || [];
+  const flatQuoteDocs = quoteRows.length ? [] : (qcStep?.quotationDocuments?.length
+    ? qcStep.quotationDocuments
+    : (qcStep?.quotationUploaded?.fileUrl ? [qcStep.quotationUploaded] : []));
+  const itemIds = new Set(detailItems.map((it) => String(it._id || '')));
+  // Item-wise rows whose item is no longer on the indent — still shown.
+  const orphanQuoteRows = quoteRows.filter((r) => !itemIds.has(String(r.itemId || '')) && !(detailItems.length === 1 && !detailItems[0]._id));
+  const orphanApprovalRows = approvalRows.filter((r) => !itemIds.has(String(r.itemId || '')) && !(detailItems.length === 1 && !detailItems[0]._id));
+  // Indent-level tiles of Step 1.02 (the quote) and Step 1.03 (the approved
+  // quotation) — each shown only on its own step.
+  const quoteGroup = {
+    key: 'quotation', label: 'Quotation', tone: 'amber', tiles: [
+      { label: 'Quote (1.02)', value: <QuoteChip status={indent.quoteStep?.status || 'PENDING'} />, testId: 'tile-quote-status' },
+      ...(indent.quoteStep?.remarks ? [{ label: 'Quote Remarks', value: indent.quoteStep.remarks, wide: true }] : []),
+      ...(flatQuoteDocs.length ? [{ label: `Quotation Uploaded (${flatQuoteDocs.length})`, value: <FileChipRow docs={flatQuoteDocs} />, wide: true }] : []),
+      ...(qcStep?.legacyQuotationDocuments?.length ? [{
+        label: `Earlier quotation files — not linked to an item (${qcStep.legacyQuotationDocuments.length})`,
+        value: <FileChipRow docs={qcStep.legacyQuotationDocuments} />, wide: true,
+      }] : []),
+      ...orphanQuoteRows.map((r, i) => ({ label: `Quotation Files — ${r.itemName || `item ${i + 1}`}`, value: itemFilesValue(r, 'quotationDocuments', 'quote'), sub: itemFilesSub(r), wide: true })),
+    ],
+  };
+  // The step-level file list is a copy of the item-wise files (backend keeps
+  // it for older screens) — show only files not already on an item's tile.
+  const itemApprovedUrls = new Set(approvalRows.flatMap((r) => (r.approvedQuotationDocuments || []).map((d) => d?.fileUrl)).filter(Boolean));
+  const extraApprovedDocs = approvedQuotationDocs.filter((d) => d?.fileUrl && !itemApprovedUrls.has(d.fileUrl));
+  const quotationApprover = whoDid({
+    timeline: indent.activityTimeline, actions: ['APPROVE_QUOTATION'], step: 3, me,
+    tasks: [...(tasksRes?.data?.open || []), ...(tasksRes?.data?.history || [])],
+  });
+  const approvedQuotationGroup = {
+    key: 'approved-quotation', label: 'Approved quotation', tone: 'amber', tiles: [
+      { label: 'Approved Quotation (1.03)', value: <QuotationChip status={indent.quotationApprovalStep?.statusDone || (quoteSkipped ? 'NOT_REQUIRED' : 'PENDING')} />, testId: 'tile-quotation-status' },
+      {
+        label: 'Approved By', testId: 'tile-quotation-approved-by',
+        value: quotationApprover.name || '—',
+        sub: (indent.quotationApprovalStep?.actualAt || quotationApprover.at) ? fmtDate(indent.quotationApprovalStep?.actualAt || quotationApprover.at) : undefined,
+      },
+      ...(extraApprovedDocs.length ? [{ label: `Approved Quotation File (${extraApprovedDocs.length})`, value: <FileChipRow docs={extraApprovedDocs} />, wide: true }] : []),
+      ...(indent.quotationApprovalStep?.remarks ? [{ label: 'Quotation Remarks', value: indent.quotationApprovalStep.remarks, wide: true }] : []),
+      ...orphanApprovalRows.map((r, i) => ({ label: `Approved Quotation — ${r.itemName || `item ${i + 1}`}`, value: itemFilesValue(r, 'approvedQuotationDocuments', 'approval'), sub: itemFilesSub(r), wide: true })),
+    ],
+  };
+  const groupsFor = (it, idx) => itemGroups(viewStep, it, idx, indent.indentNumber, heldAtQuote, rowFor(quoteRows, it, idx), rowFor(approvalRows, it, idx));
+
+  // Whether the viewed step is finished (for the history's step status).
+  const viewDone = viewStep === 1 ? isApproved
+    : viewStep === 2 ? quoteDone
+      : (quotationDone && !quotationPartial) || quoteSkipped;
+
   return (
     <Box sx={{ ...pfmsPageSx }}>
-      {/* Hero */}
-      <Box sx={{ mb: SECTION_GAP, display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-        <Tooltip title="Back">
-          <IconButton onClick={goBack} sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}`, width: 38, height: 38 }}>
-            <ArrowLeft size={18} />
-          </IconButton>
-        </Tooltip>
-        <Box sx={{ width: 38, height: 38, borderRadius: '8px', display: 'grid', placeItems: 'center', bgcolor: alpha('#2563eb', 0.1), color: 'primary.main', flexShrink: 0 }}>
-          <ClipboardList size={20} />
-        </Box>
-        <Box sx={{ minWidth: 0 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-            <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: PFMS.ink }}>{indent.indentNumber}</Typography>
+      {/* Header — number, status pills, the step being viewed, and the Quote
+          step's Edit / Resume buttons (they were on the Quote Step card). */}
+      <PfmsDetailHeader
+        onBack={goBack}
+        icon={<ClipboardList size={20} />}
+        title={indent.indentNumber}
+        subject={indent.productNameRevised || detailItems[0]?.itemName}
+        step={viewStep}
+        chips={(
+          <>
             <ApprovalChip status={indent.approvalStatus} />
             {quoteSkipped ? (
               <>
@@ -407,125 +420,97 @@ const IndentDetail = () => {
             ) : (
               <OverallChip status={indent.overallStatus} />
             )}
-          </Box>
-          <Typography variant="body2" sx={{ color: PFMS.sub }}>{indent.productNameRevised}</Typography>
-        </Box>
-      </Box>
-
-      {/* The workflow actions (Edit / Submit, Approve / Reject, Receive Quote,
-          Approved Quotation 1.03, Service QC, Create PO) live only in the Next
-          Step banner, which explains them — the hero no longer repeats them. */}
-      <NextStepBanner step={nextStep} />
-
-      <FmsDoerCard entityType="INDENT" entityId={id} />
-
-      {/* Every remaining section is a full-width card in one vertical stack —
-          see the comment on SectionCard for why this replaced the earlier
-          two-column (md=6) pairing. */}
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: SECTION_GAP }}>
-        <SectionCard icon={<Hash size={18} />} title="Indent Details">
-          <FieldGrid sx={{ mb: 2 }}>
-            <Field label="Raised On" value={fmtDate(indent.timestamp)} />
-            <Field label={<><User size={12} /> Raised By</>} value={indent.raisedBy || '—'} />
-            <Field label={<><Building2 size={12} /> Department</>} value={indent.department || '—'} />
-            <Field label="Remarks" value={indent.remarks || '—'} />
-          </FieldGrid>
-          <ItemsTable items={detailItems} indentNumber={indent.indentNumber} heldIds={heldAtQuote} />
-        </SectionCard>
-
-        <SectionCard icon={<CheckCircle2 size={18} />} title="Approval">
-          <FieldGrid>
-            <Field label="Status" value={<ApprovalChip status={indent.approvalStatus} />} />
-            <Field label="Approved By" value={indent.approval?.approvedBy || '—'} />
-            <Field label="Approved On" value={fmtDate(indent.approval?.approvedAt)} />
-            {indent.approval?.remarks ? <Field label="Remarks" value={indent.approval.remarks} /> : null}
-          </FieldGrid>
-        </SectionCard>
-
-        <SectionCard
-          icon={<FileText size={18} />}
-          title="Quote Step"
-          action={isApproved && heldAtQuote.size > 0 ? (
-            <Tooltip title="Items left unticked at Receive Quote — tick and submit them to send them on">
-              <Button size="small" variant="contained" color="secondary" startIcon={<PauseCircle size={14} />}
-                onClick={() => setComparativeOpen(true)} data-testid="resume-held-items">
-                Resume {heldAtQuote.size} on hold
-              </Button>
-            </Tooltip>
-          ) : isApproved && quoteDone && !hasPo ? (
-            <Tooltip title={quoteSkipped ? 'Change Step 1.2 back to "Quote Received" to require quotation approval again' : 'Edit the received quote / comparative'}>
-              <Button size="small" variant="outlined" startIcon={<Pencil size={14} />} onClick={() => setComparativeOpen(true)}>
-                Edit
-              </Button>
-            </Tooltip>
-          ) : null}
-        >
-          <StepBlock step={indent.quoteStep} />
-          {(() => {
-            const step = indent.quoteComparativeStep;
-            // Prefer item-wise quotation files; fall back to legacy flat docs.
-            if (step?.itemQuotations?.length) {
-              return (
-                <Box sx={{ mt: 2 }}>
-                  <Typography sx={TABLE_HEAD_SX}>Item-wise Quotation Files</Typography>
-                  <ItemFilesTable rows={step.itemQuotations} fileKey="quotationDocuments" context="quote" />
-                  {step.legacyQuotationDocuments?.length > 0 && (
-                    <Box sx={{ mt: 2 }}>
-                      <Field label={`Earlier quotation files — not linked to an item (${step.legacyQuotationDocuments.length})`} value={
-                        <FileChipRow docs={step.legacyQuotationDocuments} />
-                      } />
-                    </Box>
-                  )}
-                </Box>
-              );
-            }
-            const docs = step?.quotationDocuments?.length
-              ? step.quotationDocuments
-              : (step?.quotationUploaded?.fileUrl ? [step.quotationUploaded] : []);
-            if (!docs.length) return null;
-            return (
-              <Box sx={{ mt: 2 }}>
-                <Field label={`Quotation Uploaded (${docs.length})`} value={<FileChipRow docs={docs} />} />
-              </Box>
-            );
-          })()}
-        </SectionCard>
-
-        {/* Create Vendor PO is offered by the Next Step banner (QUOTATION_APPROVED /
-            PARTIAL_PO_CREATED), so this card doesn't repeat it. */}
-        <SectionCard icon={<FileCheck2 size={18} />} title="Approved Quotation">
-          <FieldGrid>
-            <Field label="Status" value={<QuotationChip status={indent.quotationApprovalStep?.statusDone || (quoteSkipped ? 'NOT_REQUIRED' : 'PENDING')} />} />
-            <Field label="Actual Date" value={fmtDate(indent.quotationApprovalStep?.actualAt)} />
-            <Field label={`Approved Quotation File${approvedQuotationDocs.length ? ` (${approvedQuotationDocs.length})` : ''}`} value={<FileChipRow docs={approvedQuotationDocs} />} />
-            {indent.quotationApprovalStep?.remarks ? <Field label="Remarks" value={indent.quotationApprovalStep.remarks} /> : null}
-          </FieldGrid>
-          {indent.quotationApprovalStep?.itemApprovedQuotations?.length ? (
-            <Box sx={{ mt: 2 }}>
-              <Typography sx={TABLE_HEAD_SX}>Item-wise Approved Quotation Files</Typography>
-              <ItemFilesTable rows={indent.quotationApprovalStep.itemApprovedQuotations} fileKey="approvedQuotationDocuments" context="approval" />
-            </Box>
-          ) : null}
-        </SectionCard>
-
-        {/* Activity timeline */}
-        {indent.activityTimeline?.length ? (
-          <SectionCard icon={<ClipboardList size={18} />} title="Activity">
-            <Box sx={{ display: 'flex', flexDirection: 'column' }}>
-              {[...indent.activityTimeline].reverse().map((ev, i, arr) => (
-                <Box key={i} sx={{
-                  display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, alignItems: { xs: 'flex-start', sm: 'center' },
-                  gap: { xs: 0.5, sm: 1.5 }, py: 1, borderBottom: i === arr.length - 1 ? 'none' : `1px solid ${PFMS.lineSoft}`,
-                }}>
-                  <Chip size="small" label={ev.action.replace(/_/g, ' ')} sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22, flexShrink: 0 }} />
-                  <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>{ev.description}</Typography>
-                  <Typography variant="caption" color="text.disabled" sx={{ flexShrink: 0 }}>{fmtDate(ev.timestamp)}</Typography>
-                </Box>
-              ))}
-            </Box>
-          </SectionCard>
+          </>
+        )}
+        actions={isApproved && heldAtQuote.size > 0 ? (
+          <Tooltip title="Items left unticked at Receive Quote — tick and submit them to send them on">
+            <Button size="small" variant="contained" color="secondary" startIcon={<PauseCircle size={14} />}
+              onClick={() => setComparativeOpen(true)} data-testid="resume-held-items">
+              Resume {heldAtQuote.size} on hold
+            </Button>
+          </Tooltip>
+        ) : isApproved && quoteDone && !hasPo && viewStep >= 2 ? (
+          <Tooltip title={quoteSkipped ? 'Change Step 1.2 back to "Quote Received" to require quotation approval again' : 'Edit the received quote / comparative'}>
+            <Button size="small" variant="outlined" startIcon={<Pencil size={14} />} onClick={() => setComparativeOpen(true)} data-testid="edit-quote-step">
+              Edit Quote (1.02)
+            </Button>
+          </Tooltip>
         ) : null}
+      />
+
+      {/* Only two cards (client request): Indent details → Activity history.
+          The details card shows only the viewed step's tiles.
+          The Quote / Approved Quotation data and files are tiles of the
+          details card; their timing is in the history. */}
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: SECTION_GAP }}>
+        <PfmsDetailsCard
+          icon={<Hash size={18} />}
+          title="Indent details"
+          badge={detailItems.length > 1 ? `${detailItems.length} rows` : 'Row 1'}
+          sections={(() => {
+            const request = {
+              key: 'request', label: 'Request', tone: 'blue', tiles: [
+                { label: 'Raised On', value: fmtDate(indent.timestamp), testId: 'tile-raised-on' },
+                { label: 'Raised By', value: indent.raisedBy || '—', testId: 'tile-raised-by' },
+                { label: 'Department', value: indent.department || '—' },
+                { label: 'Remarks', value: indent.remarks || '—', wide: !!indent.remarks },
+              ],
+            };
+            const approval = {
+              key: 'approval', label: 'Approval', tone: 'purple', tiles: [
+                { label: 'Approval', value: <ApprovalChip status={indent.approvalStatus} /> },
+                { label: 'Approved By', value: indent.approval?.approvedBy || '—', testId: 'tile-approved-by' },
+                { label: 'Approved On', value: fmtDate(indent.approval?.approvedAt) },
+                ...(indent.approval?.remarks ? [{ label: 'Approval Remarks', value: indent.approval.remarks, wide: true }] : []),
+              ],
+            };
+            // Only the viewed step's tiles (1.01 request + approval · 1.02 quote ·
+            // 1.03 approved quotation).
+            const indentGroups = viewStep === 1 ? [request, approval]
+              : viewStep === 2 ? [quoteGroup] : [approvedQuotationGroup];
+            if (detailItems.length <= 1) {
+              const itemOnes = detailItems.length ? groupsFor(detailItems[0], 0) : [];
+              const [first, ...rest] = itemOnes;
+              const groups = viewStep === 1
+                ? [request, ...itemOnes, approval]
+                // One item: its quotation files sit in the step's own group.
+                : viewStep === 2
+                  ? [first, { ...quoteGroup, tiles: [...quoteGroup.tiles, ...rest.flatMap((g) => g.tiles)] }].filter(Boolean)
+                  : [...itemOnes, approvedQuotationGroup];
+              return [{ key: 'one', groups }];
+            }
+            return [
+              { key: 'indent', groups: indentGroups },
+              ...detailItems.map((it, idx) => ({
+                key: it._id || idx, testId: 'indent-item-row',
+                label: `Row ${idx + 1} · ${itemRef(indent.indentNumber, it, idx)}`,
+                groups: groupsFor(it, idx),
+              })),
+            ];
+          })()}
+        >
+          {/* Opened from an FMS task: that task's context + the way back to
+              My FMS Tasks (unchanged component, only in that case). */}
+          {fromTask ? (
+            <PfmsDetailsSection>
+              <FmsDoerCard entityType="INDENT" entityId={id} />
+            </PfmsDetailsSection>
+          ) : null}
+        </PfmsDetailsCard>
+
+        <PfmsActivityHistory
+          entityType="INDENT" taskEntityType="INDENT" entityId={id} record={indent}
+          upTo={viewStep} viewDone={viewDone}
+          stepMeta={{
+            2: { planned: indent.quoteStep?.plannedAt, actual: indent.quoteStep?.actualAt, delay: indent.quoteStep?.timeDelay },
+            3: { actual: indent.quotationApprovalStep?.actualAt },
+          }}
+        />
       </Box>
+
+      {/* Next Step card — at the BOTTOM of the page, after every section, and
+          pinned to the bottom of the screen while scrolling (client request). */}
+      <NextStepBanner step={nextStep} />
 
       {/* Drawer + dialogs */}
       <IndentFormDrawer open={formOpen} indent={indent} onClose={() => setFormOpen(false)} />

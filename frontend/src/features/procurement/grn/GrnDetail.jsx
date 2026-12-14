@@ -1,14 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useSmartBack } from '../../../hooks/useSmartBack';
 import { useSelector } from 'react-redux';
 import {
-  Box, Typography, Paper, Button, IconButton, CircularProgress, Chip, Tooltip,
+  Box, Typography, Button, CircularProgress, Chip,
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
 } from '@mui/material';
 import {
-  ArrowLeft, Pencil, PackageCheck, Ban, Boxes, Building2, FileText, ShoppingBag,
-  Warehouse, ReceiptText, FileDown, Trash2, Lock,
+  ArrowLeft, Pencil, PackageCheck, Ban, Boxes, FileText, ShoppingBag,
+  ReceiptText, FileDown, Trash2, Lock,
 } from 'lucide-react';
 import { usePermissions } from '../../../hooks/usePermission';
 import { alpha } from '@mui/material/styles';
@@ -41,57 +41,20 @@ import { pickGrnQc } from '../incoming-qc/qcForm';
 import VendorInvoiceFormDialog from '../vendor-invoices/VendorInvoiceFormDialog';
 import MdApprovalCard from '../approvals/MdApprovalCard';
 import { ClipboardCheck } from 'lucide-react';
-import WorkflowStepper from '../components/WorkflowStepper';
-import { resolveWorkflowSteps } from '../components/purchaseFmsWorkflow';
 import NextStepBanner from '../components/NextStepBanner';
-import { PFMS, pfmsPageSx, pfmsCardSx, pfmsTableHeadSx } from '../pfmsTheme';
+import { PFMS, pfmsPageSx, pfmsTableHeadSx } from '../pfmsTheme';
 import FmsDoerCard from '../../fms-doers/FmsDoerCard';
+import PfmsDetailHeader from '../components/PfmsDetailHeader';
+import PfmsDetailsCard, { PfmsDetailsSection } from '../components/PfmsDetailsCard';
+import PfmsActivityHistory from '../components/PfmsActivityHistory';
+import { usePfmsViewingStep } from '../components/usePfmsViewingStep';
 import { frozenRule, frozenStockText } from '../../../utils/unitConversion';
 
-// ── Same spacing/typography scale as Indent, PO and Follow-up Detail
-// (SECTION_GAP/CARD_PAD/Field/FieldGrid/SectionCard), replacing the older
-// p:3 cards and the xs=6/sm=4 field grid. ──
+// Vertical rhythm between header → details card → history.
 const SECTION_GAP = 2;
-const CARD_PAD = 2;
 
-const Field = ({ label, value, sx }) => (
-  <Box sx={{ minWidth: 0, ...sx }}>
-    <Typography sx={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.03em', color: PFMS.sub, mb: 0.4 }}>{label}</Typography>
-    {/* div, not p: the PI Number value is a link span and may grow into richer content */}
-    <Typography component="div" sx={{ fontSize: '0.86rem', fontWeight: 600, color: PFMS.ink, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{value ?? '—'}</Typography>
-  </Box>
-);
-
-// Fields on common columns. The fixed 3-up grid squeezed every field to ~140px
-// in a half-width card (4-line values, a card twice as tall as its partner).
-// Columns are counted from the 150px minimum and share the remaining width, so
-// both cards fill their width evenly; phones keep an explicit two-up.
-const FieldGrid = ({ children, sx }) => (
-  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(auto-fill, minmax(150px, 1fr))' }, gap: 2, ...sx }}>
-    {children}
-  </Box>
-);
-const SPAN_2 = { gridColumn: 'span 2' };
-const FULL_ROW = { gridColumn: '1 / -1' };
-
-const SectionCard = ({ icon, title, children }) => (
-  <Paper sx={{ ...pfmsCardSx, p: CARD_PAD, minWidth: 0 }}>
-    <Typography sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, fontWeight: 700, fontSize: '0.92rem', color: 'primary.main' }}>
-      {icon} {title}
-    </Typography>
-    {children}
-  </Paper>
-);
-
-// Divides the page into its two parts: the GRN (A) and its Incoming QC (B).
-const PageSection = ({ letter, title, subtitle, sx }) => (
-  <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.5, flexWrap: 'wrap', borderBottom: `2px solid ${PFMS.line}`, pb: 1, ...sx }}>
-    <Typography sx={{ fontWeight: 800, fontSize: '1rem', color: PFMS.ink }}>
-      <Box component="span" sx={{ color: 'primary.main', mr: 1 }}>{letter}</Box>{title}
-    </Typography>
-    {subtitle && <Typography variant="body2" sx={{ color: PFMS.sub }}>{subtitle}</Typography>}
-  </Box>
-);
+// The GRN page covers 1.08 (the GRN) and 1.09 (its Incoming QC).
+const GRN_RANGE = [8, 9];
 
 // Material Receipt table. Headings may wrap (bottom-aligned so the row stays
 // even); numeric columns get a floor so a heading never breaks into a
@@ -117,7 +80,6 @@ const GrnDetail = () => {
 
   const { data, isLoading } = useGetGrnByIdQuery(id);
   const grn = data?.data;
-  const wfSteps = resolveWorkflowSteps({ grn });
   const [cancelGrn] = useCancelGrnMutation();
   const isMd = useSelector((s) => s.auth.isRoot);
   const { can } = usePermissions();
@@ -150,6 +112,13 @@ const GrnDetail = () => {
     const t = setTimeout(() => scrollToId('grn-qc-section'), 300);
     return () => clearTimeout(t);
   }, [hash, loaded]);
+  // The step this page shows: the step list the user came from (?step=), else
+  // 1.09 when opened on the QC (#qc) or once the GRN is completed (its QC is
+  // pending / done), else 1.08.
+  const viewStep = usePfmsViewingStep(GRN_RANGE, hash === '#qc' || isCompleted ? 9 : 8);
+  // Opened from an FMS task (My FMS Tasks adds ?fmsTask=).
+  const [searchParams] = useSearchParams();
+  const fromTask = searchParams.get('fmsTask');
 
   if (isLoading) return <Box sx={{ display: 'grid', placeItems: 'center', height: '70vh' }}><CircularProgress /></Box>;
   if (!grn) {
@@ -187,7 +156,7 @@ const GrnDetail = () => {
         primary: { label: 'Resume QC', icon: <ClipboardCheck size={16} />, onClick: () => setQcFormOpen(true) } };
     }
     if (qcStage.key === 'QC_READY') {
-      return { tone: 'success', title: 'Goods received — next: Incoming QC (below)',
+      return { tone: 'success', title: 'Goods received — next: Incoming QC (section B)',
         desc: grn.approvalStatus === 'MD_APPROVED'
           ? 'Inspect the received material and record the QC result in section B.'
           : 'Inspect the received material and record the QC result in section B. MD approval of this GRN is tracked separately and does not hold the QC back.',
@@ -228,23 +197,21 @@ const GrnDetail = () => {
     return null;
   })();
 
+  // Whether the viewed step is finished (for the history's step status):
+  // 1.08 once the GRN is completed, 1.09 once its QC is completed.
+  const viewDone = viewStep === 9 ? ['QC_DONE', 'QC_DONE_LEGACY'].includes(qcStage.key) : Boolean(isCompleted);
+
   return (
     <Box sx={{ ...pfmsPageSx }}>
-      {/* Hero — same sizes as Indent/PO/Follow-up Detail. The identity block has
-          an explicit flex basis so long vendor names wrap inside it instead of
-          pushing the actions around unpredictably. */}
-      <Box sx={{ mb: SECTION_GAP, display: 'flex', alignItems: { xs: 'flex-start', sm: 'center' }, gap: 1.5, flexWrap: 'wrap' }}>
-        <Tooltip title="Back">
-          <IconButton onClick={goBack} sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}`, width: 38, height: 38 }}>
-            <ArrowLeft size={18} />
-          </IconButton>
-        </Tooltip>
-        <Box sx={{ width: 38, height: 38, borderRadius: '8px', display: 'grid', placeItems: 'center', bgcolor: alpha('#2563eb', 0.1), color: 'primary.main', flexShrink: 0 }}>
-          <PackageCheck size={20} />
-        </Box>
-        <Box sx={{ flex: { xs: '1 1 200px', md: '1 1 420px' }, minWidth: 0 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-            <Typography sx={{ fontSize: '1.1rem', fontWeight: 800, color: PFMS.ink }}>{grn.grnNumber}</Typography>
+      {/* Header — number, status pills, the step being viewed, and the GRN's actions. */}
+      <PfmsDetailHeader
+        onBack={goBack}
+        icon={<PackageCheck size={20} />}
+        title={grn.grnNumber}
+        subject={grn.vendorName}
+        step={viewStep}
+        chips={(
+          <>
             {grn.uniqueId && <Chip size="small" variant="outlined" label={grn.uniqueId} sx={{ fontWeight: 700 }} />}
             <GrnStatusChip status={grn.grnStatus} />
             <span data-testid="grn-hero-qc-status"><GrnQcStatusChip stage={qcStage} /></span>
@@ -256,99 +223,101 @@ const GrnDetail = () => {
             {grn.isWithoutPo && (
               <Chip size="small" variant="outlined" color="warning" label="Without PO" sx={{ fontWeight: 700 }} />
             )}
-          </Box>
-          <Typography variant="body2" sx={{ color: PFMS.sub, overflowWrap: 'anywhere' }}>
-            {grn.vendorName} · {grn.isWithoutPo ? 'Without PO' : `PO ${(grn.poNumbers?.length ? grn.poNumbers : [grn.poNumber]).filter(Boolean).join(', ') || '—'}`} · {fmtDate(grn.grnDate)}
-          </Typography>
-        </Box>
-        <Box sx={{
-          display: 'flex', gap: 1, flexWrap: 'wrap', width: { xs: '100%', sm: 'auto' },
-          '& .MuiButtonBase-root': { flex: { xs: '1 1 auto', sm: '0 0 auto' } },
-        }}>
-          {(grn.poIds?.length ? grn.poIds : (grn.poId ? [grn.poId] : [])).map((pid, i) => (
-            <Button key={pid} variant="outlined" startIcon={<ShoppingBag size={16} />} onClick={() => navigate(`/procurement/purchase-orders/${pid}`)}>
-              View PO{(grn.poNumbers?.length > 1) ? ` ${grn.poNumbers[i] || ''}` : ''}
-            </Button>
-          ))}
-          {isDraft && !isLocked && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
-          {grn.grnPdfUrl && <Button variant="outlined" startIcon={<FileDown size={16} />} onClick={() => setPdfOpen(true)}>{isLocked ? 'View Signed PDF' : 'GRN PDF'}</Button>}
-          {isDraft && !isLocked && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={handleCancel}>Cancel</Button>}
-          {isDraft && !isLocked && canDeleteGrn && <Button variant="outlined" color="error" startIcon={<Trash2 size={16} />} onClick={() => setDeleteOpen(true)}>Delete</Button>}
-          {/* A completed GRN: corrected / deleted with procurement.editGrn / deleteGrn (MD has both). */}
-          {isCompleted && canEditGrn && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit GRN</Button>}
-          {(isCompleted || grn.grnStatus === 'CANCELLED') && canDeleteGrn && <Button variant="outlined" color="error" startIcon={<Trash2 size={16} />} onClick={() => setDeleteOpen(true)}>Delete GRN</Button>}
-        </Box>
-      </Box>
+          </>
+        )}
+        actions={(
+          <>
+            {(grn.poIds?.length ? grn.poIds : (grn.poId ? [grn.poId] : [])).map((pid, i) => (
+              <Button key={pid} variant="outlined" startIcon={<ShoppingBag size={16} />} onClick={() => navigate(`/procurement/purchase-orders/${pid}`)}>
+                View PO{(grn.poNumbers?.length > 1) ? ` ${grn.poNumbers[i] || ''}` : ''}
+              </Button>
+            ))}
+            {isDraft && !isLocked && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit</Button>}
+            {grn.grnPdfUrl && <Button variant="outlined" startIcon={<FileDown size={16} />} onClick={() => setPdfOpen(true)}>{isLocked ? 'View Signed PDF' : 'GRN PDF'}</Button>}
+            {isDraft && !isLocked && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={handleCancel}>Cancel</Button>}
+            {isDraft && !isLocked && canDeleteGrn && <Button variant="outlined" color="error" startIcon={<Trash2 size={16} />} onClick={() => setDeleteOpen(true)}>Delete</Button>}
+            {/* A completed GRN: corrected / deleted with procurement.editGrn / deleteGrn (MD has both). */}
+            {isCompleted && canEditGrn && <Button variant="outlined" startIcon={<Pencil size={16} />} onClick={() => setFormOpen(true)}>Edit GRN</Button>}
+            {(isCompleted || grn.grnStatus === 'CANCELLED') && canDeleteGrn && <Button variant="outlined" color="error" startIcon={<Trash2 size={16} />} onClick={() => setDeleteOpen(true)}>Delete GRN</Button>}
+          </>
+        )}
+      />
 
-      <NextStepBanner step={nextStep} />
-
-      <FmsDoerCard entityType="GRN" entityId={id} sx={{ mb: SECTION_GAP }} />
-      <WorkflowStepper steps={wfSteps} sx={{ mb: SECTION_GAP }} />
+      {/* Only two cards (client request): GRN details → Activity history.
+          Material receipt, inventory updates, MD approval and the Incoming QC
+          (where the QC is done) are sections inside the details card — same
+          content, buttons and anchors (#qc → grn-qc-section). */}
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: SECTION_GAP }}>
-        <PageSection letter="A" title="GRN Details" subtitle="Goods received against the PO · stock · MD approval" />
-
-        {/* GRN + Vendor/PO info. Side by side only from lg; below that they
-            stack full width. Split 3:2 because GRN Information carries ~13
-            fields to the vendor card's 9, so both end up with about the same
-            number of rows. Top-aligned rather than stretched, so a long Remarks
-            block never pads its partner with an empty band. */}
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 3fr) minmax(0, 2fr)' }, gap: SECTION_GAP, alignItems: 'start' }}>
-          <SectionCard icon={<FileText size={18} />} title="GRN Information">
-            <FieldGrid>
-              <Field label="GRN Date" value={fmtDate(grn.grnDate)} />
-              <Field label="Unique Id" value={grn.uniqueId || '—'} />
-              <Field label="Material Receipt Type" value={receiptTypeSummaryLabel(grn)} />
-              <Field label="Challan No" value={grn.challanNumber || '—'} />
-              <Field label="Invoice No" value={grn.invoiceNumber || '—'} />
-              <Field label="Invoice Date" value={fmtDate(grn.invoiceDate)} />
-              <Field label="Vehicle No" value={grn.vehicleNumber || '—'} />
-              <Field label="Received By" value={grn.receivedBy || '—'} />
-              <Field label="Prepared By" value={grn.preparedBy || '—'} />
-              <Field label={<Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}><Warehouse size={12} /> Warehouse</Box>} value={grn.warehouse || 'MAIN'} />
-              {/* Shown beside Warehouse on purpose: they are different things.
-                  Warehouse is the GRN's own store (MAIN); Received At is where
-                  the Raw Material landed, and is what the RM movement uses. */}
-              {/* GRNs completed before automatic routing keep showing the manual
-                  choice they were posted under — never reinterpreted. Every other
-                  GRN routes each line from its SKU master and posts after QC. */}
-              {isGrnCompleted(grn) && !grn.stockPostingStage ? (
-                <Field label="Inventory Type (earlier GRN)" value={grn.inventoryType
-                  ? inventoryTypeLabel(grn.inventoryType)
-                  : `— (Add to RM Stock: ${grn.addToRmStock ? 'Yes' : 'No'})`} />
-              ) : (
-                <Field label="Stock Posting" value="After QC · destination per line from SKU master" />
-              )}
-              <Field label="Received At" value={grn.rmReceivedAtLocation || '—'} />
-              <Field label="Completed At" value={fmtDate(grn.completedAt)} />
-              {grn.remarks ? <Field label="Remarks" value={grn.remarks} sx={FULL_ROW} /> : null}
-            </FieldGrid>
-          </SectionCard>
-
-          {/* Vendor + PO/PI linkage */}
-          <SectionCard icon={<Building2 size={18} />} title="Vendor · PO · PI">
-            {/* dense: when the two-column Address can't fit beside Phone, the
-                next field fills that gap instead of leaving a hole. */}
-            <FieldGrid sx={{ gridAutoFlow: 'row dense' }}>
-              <Field label="Vendor" value={grn.vendorName || '—'} />
-              <Field label="GST" value={grn.vendorGST || '—'} />
-              <Field label="Phone" value={grn.vendorPhone || '—'} />
-              {/* Two columns: an address is the one long free-text value here. */}
-              <Field label="Address" value={grn.vendorAddress || '—'} sx={SPAN_2} />
-              <Field label={`PO Number${(grn.poNumbers?.length || 0) > 1 ? 's' : ''}`}
-                value={grn.isWithoutPo ? 'Without PO' : ((grn.poNumbers?.length ? grn.poNumbers : [grn.poNumber]).filter(Boolean).join(', ') || '—')} />
-              <Field label="PI Number" value={grn.piId
-                ? <Box component="span" sx={{ color: 'primary.main', cursor: 'pointer', fontWeight: 700 }} onClick={() => navigate(`/procurement/proforma-invoices/${grn.piId}`)}>{grn.piNumber || 'View PI'}</Box>
-                : (grn.piNumber || '—')} />
-              <Field label="Indent" value={grn.indentNumber || '—'} />
-              <Field label="Received Qty" value={grn.totalReceivedQty} />
-              <Field label="Receipt Value" value={fmtINR(grn.totalValue)} />
-            </FieldGrid>
-          </SectionCard>
-        </Box>
-
+        <PfmsDetailsCard
+          icon={<FileText size={18} />}
+          title="GRN details"
+          sections={[{
+            key: 'grn',
+            groups: [
+              {
+                key: 'grn', label: 'GRN', tone: 'blue', tiles: [
+                  { label: 'GRN Date', value: fmtDate(grn.grnDate) },
+                  { label: 'Unique Id', value: grn.uniqueId || '—' },
+                  { label: 'Material Receipt Type', value: receiptTypeSummaryLabel(grn) },
+                  { label: 'Challan No', value: grn.challanNumber || '—' },
+                  { label: 'Invoice No', value: grn.invoiceNumber || '—' },
+                  { label: 'Invoice Date', value: fmtDate(grn.invoiceDate) },
+                  { label: 'Vehicle No', value: grn.vehicleNumber || '—' },
+                  { label: 'Completed At', value: fmtDate(grn.completedAt) },
+                  ...(grn.remarks ? [{ label: 'Remarks', value: grn.remarks, wide: true }] : []),
+                ],
+              },
+              {
+                key: 'receipt', label: 'Receipt & stock', tone: 'amber', tiles: [
+                  { label: 'Received By', value: grn.receivedBy || '—' },
+                  { label: 'Prepared By', value: grn.preparedBy || '—' },
+                  // Warehouse is the GRN's own store (MAIN); Received At is where
+                  // the Raw Material landed, and is what the RM movement uses.
+                  { label: 'Warehouse', value: grn.warehouse || 'MAIN' },
+                  // GRNs completed before automatic routing keep showing the manual
+                  // choice they were posted under — never reinterpreted. Every other
+                  // GRN routes each line from its SKU master and posts after QC.
+                  isGrnCompleted(grn) && !grn.stockPostingStage
+                    ? { label: 'Inventory Type (earlier GRN)', value: grn.inventoryType
+                      ? inventoryTypeLabel(grn.inventoryType)
+                      : `— (Add to RM Stock: ${grn.addToRmStock ? 'Yes' : 'No'})` }
+                    : { label: 'Stock Posting', value: 'After QC · destination per line from SKU master', wide: true },
+                  { label: 'Received At', value: grn.rmReceivedAtLocation || '—' },
+                ],
+              },
+              {
+                key: 'vendor', label: 'Vendor', tone: 'teal', tiles: [
+                  { label: 'Vendor', value: grn.vendorName || '—' },
+                  { label: 'GST', value: grn.vendorGST || '—' },
+                  { label: 'Phone', value: grn.vendorPhone || '—' },
+                  { label: 'Address', value: grn.vendorAddress || '—', wide: true },
+                ],
+              },
+              {
+                key: 'link', label: 'PO · PI · Indent', tone: 'purple', tiles: [
+                  { label: `PO Number${(grn.poNumbers?.length || 0) > 1 ? 's' : ''}`,
+                    value: grn.isWithoutPo ? 'Without PO' : ((grn.poNumbers?.length ? grn.poNumbers : [grn.poNumber]).filter(Boolean).join(', ') || '—') },
+                  { label: 'PI Number', value: grn.piId
+                    ? <Box component="span" sx={{ color: 'primary.main', cursor: 'pointer', fontWeight: 700 }} onClick={() => navigate(`/procurement/proforma-invoices/${grn.piId}`)}>{grn.piNumber || 'View PI'}</Box>
+                    : (grn.piNumber || '—') },
+                  { label: 'Indent', value: grn.indentNumber || '—' },
+                ],
+              },
+              {
+                key: 'qty', label: 'Quantity & value', tone: 'green', tiles: [
+                  { label: 'Received Qty', value: grn.totalReceivedQty },
+                  { label: 'Receipt Value', value: fmtINR(grn.totalValue) },
+                ],
+              },
+            // Only the viewed step (client request): every tile above is the
+            // goods receipt (1.08); on 1.09 the card shows the Incoming QC.
+            ].filter(() => viewStep === 8),
+          }]}
+        >
         {/* Material receipt table — scrolls sideways inside the card when
             narrower than its columns; the page itself never scrolls. */}
-        <SectionCard icon={<ReceiptText size={18} />} title={`Material Receipt (${grn.items?.length || 0})`}>
+        {viewStep === 8 && (
+        <PfmsDetailsSection icon={<ReceiptText size={16} />} title={`Material Receipt (${grn.items?.length || 0})`} testId="grn-material-receipt-section">
           <TableContainer sx={{ overflowX: 'auto' }}>
             <Table size="small" sx={receiptTableSx}>
               <TableHead>
@@ -430,11 +399,12 @@ const GrnDetail = () => {
               </TableBody>
             </Table>
           </TableContainer>
-        </SectionCard>
+        </PfmsDetailsSection>
+        )}
 
-        {/* Inventory updates (traceability) */}
-        {isCompleted && (
-          <SectionCard icon={<Boxes size={18} />} title={`Inventory Updates (${movements.length})`}>
+        {/* Inventory updates (traceability) — Step 1.08 */}
+        {viewStep === 8 && isCompleted && (
+          <PfmsDetailsSection icon={<Boxes size={16} />} title={`Inventory Updates (${movements.length})`} testId="grn-inventory-section">
             {movements.length ? (
               <TableContainer sx={{ overflowX: 'auto' }}>
                 <Table size="small">
@@ -476,12 +446,14 @@ const GrnDetail = () => {
             ) : (
               <Typography variant="body2" color="text.disabled">{grn.stockPostingStage ? 'Nothing posted yet — accepted quantities are posted when the MD has signed and Incoming QC is completed.' : 'No stock movements found for this GRN.'}</Typography>
             )}
-          </SectionCard>
+          </PfmsDetailsSection>
         )}
 
-        {/* MD Digital Approval & Signature */}
-        {isCompleted && (
+        {/* MD Digital Approval & Signature — Step 1.08, and always while it
+            waits for the MD, so the decision is never hidden. */}
+        {isCompleted && (viewStep === 8 || grn.approvalStatus === 'READY_FOR_MD_APPROVAL') && (
           <Box id="grn-md-approval" sx={{ scrollMarginTop: 80 }}>
+          <PfmsDetailsSection>
             <MdApprovalCard
               documentType="GRN"
               documentId={grn._id}
@@ -490,34 +462,35 @@ const GrnDetail = () => {
               onPreviewPdf={() => setPdfOpen(true)}
               skip={grn.approvalStatus === 'NOT_REQUIRED'}
             />
+          </PfmsDetailsSection>
           </Box>
         )}
 
-        {/* Section B — Step 1.9 Incoming QC, directly under the GRN */}
-        <PageSection letter="B" title="Incoming QC" subtitle="Step 1.9 · Accepted / rejected / rework against the received quantity" sx={{ mt: 1 }} />
-        <GrnQcSections grn={grn} />
+        {/* Step 1.9 Incoming QC, directly under the GRN — where the QC is done. */}
+        {viewStep === 9 && (
+        <PfmsDetailsSection icon={<ClipboardCheck size={16} />} title="Incoming QC · Step 1.09" testId="grn-incoming-qc-section">
+          <GrnQcSections grn={grn} />
+        </PfmsDetailsSection>
+        )}
 
-        {/* Timeline — one grid per entry with a fixed label column (as on
-            Follow-up Detail), so descriptions line up; on phones the date sits
-            beside the label and the description takes the full width. */}
-        {grn.activityTimeline?.length ? (
-          <SectionCard icon={<FileText size={18} />} title="Timeline">
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-              {[...grn.activityTimeline].reverse().map((ev, i) => (
-                <Box key={i} sx={{
-                  display: 'grid', alignItems: 'center', columnGap: 1.5, rowGap: 0.5,
-                  gridTemplateColumns: { xs: 'minmax(0, auto) 1fr', sm: '110px minmax(0, 1fr) auto' },
-                  gridTemplateAreas: { xs: '"label date" "desc desc"', sm: '"label desc date"' },
-                }}>
-                  <Chip size="small" label={ev.action} sx={{ gridArea: 'label', justifySelf: 'start', maxWidth: '100%', minWidth: { sm: 110 }, fontWeight: 700 }} />
-                  <Typography variant="body2" sx={{ gridArea: 'desc', color: PFMS.sub, minWidth: 0, overflowWrap: 'anywhere' }}>{ev.description}</Typography>
-                  <Typography variant="caption" sx={{ gridArea: 'date', justifySelf: 'end', whiteSpace: 'nowrap', color: PFMS.faint }}>{fmtDate(ev.timestamp)}</Typography>
-                </Box>
-              ))}
-            </Box>
-          </SectionCard>
+        {/* Opened from an FMS task: that task's context + the way back to
+            My FMS Tasks (unchanged component, only in that case). */}
+        {fromTask ? (
+          <PfmsDetailsSection>
+            <FmsDoerCard entityType="GRN" entityId={id} />
+          </PfmsDetailsSection>
         ) : null}
+        </PfmsDetailsCard>
+
+        <PfmsActivityHistory
+          entityType="GRN" taskEntityType="GRN" entityId={id} record={grn}
+          upTo={viewStep} viewDone={viewDone}
+        />
       </Box>
+
+      {/* Next Step card — at the BOTTOM of the page, after every section, and
+          pinned to the bottom of the screen while scrolling (client request). */}
+      <NextStepBanner step={nextStep} />
 
       {/* Dialogs */}
       <GrnFormDialog open={formOpen} grn={grn} correct={isCompleted} onClose={() => setFormOpen(false)} />
