@@ -69,7 +69,7 @@ const toPendingRow = (q) => {
 const QcByPoList = () => {
   const navigate = useNavigate();
   const rowNav = useRowNavigation({
-    to: (r) => (r.__pending ? (r.isGrn ? `/procurement/grns/${r.sourceId}` : r.link) : `/procurement/incoming-qc/${r._id}`),
+    to: (r) => (r.__pending ? (r.isGrn ? `/procurement/grns/${r.sourceId}?step=1.09` : r.link) : `/procurement/incoming-qc/${r._id}`),
   });
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
   const [searchInput, setSearchInput, search] = useDebouncedSearch('');

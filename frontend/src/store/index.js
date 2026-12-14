@@ -36,6 +36,45 @@ export const store = configureStore({
 });
 
 // Wire window focus / reconnect so live views (My Tasks, the task page, trackers)
-// refetch the moment a user returns to the tab — plan/checklist/assignment edits
-// then show up for the doer without waiting for the next poll.
-setupListeners(store.dispatch);
+// refetch when a user returns to the tab — plan/checklist/assignment edits then
+// show up for the doer without waiting for the next poll.
+//
+// Same as RTK's default listeners, with one difference: a SHORT trip away
+// (a quick tab / window switch, clicking DevTools and back) no longer re-runs
+// every API on the page. Coming back after REFETCH_AFTER_AWAY_MS or more still
+// refetches everything, exactly as before. Reconnect (online) is unchanged, and
+// "focused" (which pauses `skipPollingIfUnfocused` polls) still only goes false
+// while the tab is hidden — just REFETCH_AFTER_AWAY_MS later than before.
+export const REFETCH_AFTER_AWAY_MS = 30_000;
+setupListeners(store.dispatch, (dispatch, { onFocus, onFocusLost, onOnline, onOffline }) => {
+  if (typeof window === 'undefined' || !window.addEventListener) return () => {};
+  let awayAt = null;      // when the user left the tab / window
+  let lostTimer = null;   // marks the tab unfocused once it has been hidden long enough
+  let lost = false;       // onFocusLost dispatched → onFocus must follow on return
+  const leave = () => { if (awayAt === null) awayAt = Date.now(); };
+  const hide = () => {
+    leave();
+    if (!lostTimer && !lost) {
+      lostTimer = setTimeout(() => { lostTimer = null; lost = true; dispatch(onFocusLost()); }, REFETCH_AFTER_AWAY_MS);
+    }
+  };
+  const back = () => {
+    const awayFor = awayAt === null ? 0 : Date.now() - awayAt;
+    awayAt = null;
+    if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; }
+    if (lost) { lost = false; dispatch(onFocus()); return; }
+    if (awayFor >= REFETCH_AFTER_AWAY_MS) dispatch(onFocus());
+  };
+  const handlers = {
+    focus: back,
+    blur: leave,
+    visibilitychange: () => (window.document.visibilityState === 'visible' ? back() : hide()),
+    online: () => dispatch(onOnline()),
+    offline: () => dispatch(onOffline()),
+  };
+  Object.entries(handlers).forEach(([e, h]) => window.addEventListener(e, h, false));
+  return () => {
+    if (lostTimer) clearTimeout(lostTimer);
+    Object.entries(handlers).forEach(([e, h]) => window.removeEventListener(e, h));
+  };
+});

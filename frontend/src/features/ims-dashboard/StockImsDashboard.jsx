@@ -64,7 +64,9 @@ const StockImsDashboard = ({ module }) => {
   const cfg = IMS_CONFIG[module];
   const navigate = useNavigate();
   const { data, isLoading, isError, isFetching, refetch } = useGetStockImsBoardQuery(module, {
-    pollingInterval: 60000, skipPollingIfUnfocused: true, refetchOnMountOrArgChange: true, refetchOnFocus: true,
+    // Re-opening within 60 s shows the cached board instead of re-reading every
+    // movement again (the 60 s poll and any stock action's tags keep it current).
+    pollingInterval: 60000, skipPollingIfUnfocused: true, refetchOnMountOrArgChange: 60, refetchOnFocus: true,
   });
   // "Now" moves with each refresh, so "today" stays right.
   const now = useMemo(() => (data ? clock() : 0), [data]);

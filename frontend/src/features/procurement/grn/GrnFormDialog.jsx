@@ -376,7 +376,9 @@ const QC_ENTERED = ['receivedQty', 'acceptedQty', 'rejectedQty', 'reworkQty', 'd
 const pickQcEntered = (it) => Object.fromEntries(QC_ENTERED.map((f) => [f, it[f]]));
 
 // `correct`: opened to correct a COMPLETED GRN (procurement.editGrn) rather than view it.
-const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, correct = false }) => {
+// presetPos: several same-vendor POs ticked on the GRN list → ONE multi-PO GRN
+// (the same thing the PO picker below builds). presetPo stays the single-PO path.
+const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, presetPos = null, correct = false }) => {
   const { enqueueSnackbar } = useSnackbar();
   const navigate = useNavigate();
   // Editing: load the draft fresh — the server re-derives its "already received /
@@ -609,11 +611,12 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, co
       });
       setDoc(null);
       setWopoVendor(null);
-      if (presetPo) { setPos([presetPo]); setItems(linesFromOnePo(presetPo)); }
+      if (presetPos?.length) { setPos(presetPos); setItems(linesFromPos(presetPos)); }
+      else if (presetPo) { setPos([presetPo]); setItems(linesFromOnePo(presetPo)); }
       else { setPos([]); setItems([]); }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, grn, presetPo]);
+  }, [open, grn, presetPo, presetPos]);
 
   // Changing the PO selection rebuilds the rows. A row whose PO line is still
   // selected keeps the Material Receipt Type chosen for it — matched by its own
@@ -1539,7 +1542,7 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, co
         )}
 
         {/* What this GRN receives against — chosen only while creating. */}
-        {!isEdit && !presetPo && (
+        {!isEdit && !presetPo && !presetPos?.length && (
           <FormSection icon={<ShoppingBag size={20} />} title="Receive Against">
             <Box sx={{ display: 'flex', gap: 2, alignItems: 'flex-start', flexWrap: 'wrap' }}>
               <ToggleButtonGroup exclusive size="small" value={mode} onChange={handleModeChange}

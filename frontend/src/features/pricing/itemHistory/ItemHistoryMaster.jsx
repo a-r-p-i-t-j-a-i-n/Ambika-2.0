@@ -14,9 +14,9 @@ import { useSnackbar } from 'notistack';
 import { useGetItemHistorySourceQuery } from '../../../store/api/itemHistoryApi';
 import {
   buildItemHistory, summarize, priceTrend, rejectBand, periodsFor, PERIOD_KEYS,
-  inPeriod, DAY,
+  inPeriod, monthBuckets, monthly, DAY,
 } from './itemHistoryModel';
-import { TrendChart, Donut, Insights } from './ihCharts';
+import { TrendChart, MonthBars, Donut, Insights } from './ihCharts';
 import { IHM_CSS, KPI_TONES, MINI_TONES, TONE_COL, PAL, QC_COL, PANEL_TONES } from './ihStyles';
 import SearchSelect from './SearchSelect';
 
@@ -38,6 +38,21 @@ const pctNum = (x) => (x == null ? '—' : `${(x * 100).toFixed(1)}%`);
 const pctShare = (a, b) => (b ? `${((a / b) * 100).toFixed(1)}%` : '—');
 const rtone = (p) => (p == null ? '' : p >= 0.08 ? 'tone-bad' : p >= 0.04 ? 'tone-warn' : 'tone-ok');
 const rateAxis = (v) => `₹${v >= 100 ? Math.round(v).toLocaleString('en-IN') : Number(v).toFixed(1)}`;
+const indexAxis = (v) => `${Math.round(v)}`;
+const fmtCompact = (n) => {
+  const v = Number(n) || 0;
+  if (Math.abs(v) >= 1e7) return `${(v / 1e7).toFixed(1)}Cr`;
+  if (Math.abs(v) >= 1e5) return `${(v / 1e5).toFixed(1)}L`;
+  if (Math.abs(v) >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
+  return fmtN(v);
+};
+
+// Charts on the item / vendor history pages: OFF by default, switched on by
+// the user. The choice is remembered in this browser only (a viewing
+// preference — nothing is saved to the server).
+const CHARTS_KEY = 'itemHistoryMaster.detailCharts';
+const readChartsPref = () => { try { return localStorage.getItem(CHARTS_KEY) === 'on'; } catch { return false; } };
+const saveChartsPref = (v) => { try { localStorage.setItem(CHARTS_KEY, v ? 'on' : 'off'); } catch { /* storage off — still works for this visit */ } };
 
 const QCM = { PASSED: ['QC passed', 'ok'], PENDING: ['QC pending', 'warn'], REJECTED: ['QC rejected', 'bad'] };
 const QcPill = ({ q }) => <span className={`pill ${QCM[q][1]}`}>{QCM[q][0]}</span>;
@@ -275,6 +290,16 @@ export default function ItemHistoryMaster() {
     return () => clearInterval(t);
   }, []);
   const PERIODS = useMemo(() => periodsFor(now), [now]);
+  const buckets = useMemo(() => monthBuckets(now), [now]);
+
+  // Charts on/off for the item / vendor history pages.
+  const [charts, setCharts] = useState(readChartsPref);
+  const toggleCharts = () => {
+    const next = !charts;
+    setCharts(next);
+    saveChartsPref(next);
+    if (next) setTimeout(() => scrollToId('ihm-charts'), 80);
+  };
 
   const model = useMemo(() => buildItemHistory(data || {}), [data]);
   const ITEM = useMemo(() => new Map(model.items.map((i) => [i.key, i])), [model]);
@@ -579,6 +604,116 @@ export default function ItemHistoryMaster() {
     <div className="note warn" data-testid="ihm-no-period">No purchases in {PERIODS[period].label.toLowerCase()} — the full history is below.</div>
   );
 
+  // ── Charts (switch on / off) — below the purchase history ───────────────
+  // Month bar i → ledger date range.
+  const monthRange = (i) => {
+    const [y, m] = buckets[i].key.split('-').map(Number);
+    return { from: iso(new Date(y, m, 1)), to: iso(new Date(y, m + 1, 0)) };
+  };
+  const chartsSwitch = (
+    <button
+      type="button" role="switch" aria-checked={charts} className={`tgl${charts ? ' on' : ''}`} onClick={toggleCharts}
+      data-testid="ihm-charts-toggle" title={charts ? 'Hide the charts' : 'Show charts & analysis'}
+    >
+      <span className="trk" aria-hidden="true" /><Icon name="bars" size={14} />Charts<span className="st">{charts ? 'ON' : 'OFF'}</span>
+    </button>
+  );
+  const chartsSection = (body) => (charts ? (
+    <div id="ihm-charts" data-testid="ihm-detail-charts">
+      <div className="sec-title">
+        Charts &amp; analysis · {PERIODS[period].label}
+        <button type="button" className="btn" onClick={toggleCharts} data-testid="ihm-charts-hide">Hide charts</button>
+      </div>
+      {body || <div className="note warn" data-testid="ihm-charts-empty">No purchases in {PERIODS[period].label.toLowerCase()} to show in charts. Change the period above to see more.</div>}
+    </div>
+  ) : null);
+
+  const itemCharts = (key, it, list, s) => {
+    if (!s.count) return null;
+    const vrows = [...new Set(list.map((g) => g.vendor))].map((vid) => {
+      const vs = summarize(list.filter((g) => g.vendor === vid));
+      return { vid, name: vName(vid), value: vs.value, last: vs.last.rate };
+    }).sort((a, b) => b.value - a.value);
+    const colorOf = (vid) => PAL[vrows.findIndex((v) => v.vid === vid) % PAL.length];
+    const latest = latestOf(list);
+    const top = vrows[0];
+    const cheap = vrows.slice().sort((a, b) => a.last - b.last)[0];
+    const dear = vrows.slice().sort((a, b) => b.last - a.last)[0];
+    const insights = [
+      { tone: 'info', t: 'Top vendor by total price', v: `${top.name} · ${pctShare(top.value, s.value)} of total`, onClick: () => goVendor(top.vid), hint: `Open ${top.name}` },
+      { tone: 'ok', t: 'Lowest current price', v: `${cheap.name} · ${fmtR(cheap.last)} / ${it.uom}`, onClick: () => goVendor(cheap.vid), hint: `Open ${cheap.name}` },
+      ...(dear !== cheap ? [{ tone: 'warn', t: 'Highest current price', v: `${dear.name} · ${fmtR(dear.last)} / ${it.uom}`, onClick: () => goVendor(dear.vid), hint: `Open ${dear.name}` }] : []),
+      ...(s.count > 1 ? [{ tone: s.change > 0.0001 ? 'bad' : s.change < -0.0001 ? 'ok' : 'info', t: 'Price change in period', v: `${pctTxt(s.change)} · ${fmtR(s.first.rate)} → ${fmtR(s.last.rate)}`, onClick: () => scrollToId('ihm-trend'), hint: 'Show the price trend' }] : []),
+      { tone: s.rejPct >= 0.08 ? 'bad' : s.rejPct >= 0.04 ? 'warn' : 'ok', t: 'QC rejected', v: `${pctNum(s.rejPct)} of purchases`, onClick: s.rejected ? () => goLedger({ item: key, qc: 'REJECTED' }) : undefined, hint: 'Open rejected receipts' },
+      { tone: 'info', t: 'Average purchase size', v: `${fmtN(s.acc / s.count)} ${it.uom}`, onClick: () => goLedger({ item: key }), hint: 'Open all receipts' },
+      ...(s.pending ? [{ tone: 'warn', t: 'Waiting for QC', v: `${s.pending} receipts`, onClick: () => goLedger({ item: key, qc: 'PENDING' }), hint: 'Open receipts waiting for QC' }] : []),
+      { tone: 'info', t: 'Last purchased on', v: `${fmtD(s.last.date)} · ${daysAgo(s.last.date)} days ago`, onClick: () => setOpenId(latest.id), hint: 'Open the latest purchase' },
+    ];
+    return (
+      <>
+        <div className="dgrid g21">
+          <Panel id="ihm-trend" testId="ihm-chart-trend" icon="trend" tone="teal" title="Price trend by vendor" sub={`₹ per ${it.uom || 'unit'} on each purchase · click a vendor under the chart to open it`}>
+            <TrendChart yFmt={rateAxis} onSeries={goVendor} series={vrows.map((v) => ({ id: v.vid, name: v.name, color: colorOf(v.vid), pts: list.filter((g) => g.vendor === v.vid).sort((a, b) => a.date - b.date).map((g) => ({ x: g.date, y: g.rate, raw: `${fmtR(g.rate)} / ${it.uom}` })) }))} />
+          </Panel>
+          <Panel testId="ihm-chart-analysis" icon="bulb" tone="amber" title="Analysis" sub="Click a card to open the detail" bodyClass="scroll">
+            <Insights list={insights} />
+          </Panel>
+        </div>
+        <div className="dgrid g11">
+          <Panel testId="ihm-chart-month" icon="bars" tone="blue" title="Total quantity by month" sub={`Last 12 months · ${it.uom || 'qty'} · click a month to open its receipts`}>
+            <MonthBars gid="ihbar-item" vals={monthly(list, 'accepted', buckets)} labels={buckets.map((b) => b.label)} fmt={(v) => `${fmtN(v)} ${it.uom}`} short={fmtCompact} onBar={(i) => goLedger({ item: key, ...monthRange(i) })} />
+          </Panel>
+          <Panel testId="ihm-chart-share" icon="pie" tone="violet" title="Total price share by vendor" sub={`${PERIODS[period].label} · click to open a vendor`}>
+            <Donut onSlice={goVendor} slices={vrows.map((v) => ({ id: v.vid, label: v.name, value: v.value, color: colorOf(v.vid) }))} fmt={fmtINR} />
+          </Panel>
+        </div>
+      </>
+    );
+  };
+
+  const vendorCharts = (id, list, s) => {
+    if (!s.count) return null;
+    const withVal = [...new Set(list.map((g) => g.item))].map((key) => {
+      const il = list.filter((g) => g.item === key);
+      const is = summarize(il);
+      const it = ITEM.get(key) || { name: key, uom: '' };
+      return { key, name: it.name, uom: it.uom, count: is.count, value: is.value, first: is.first ? is.first.rate : null, change: is.change, list: il };
+    }).filter((r) => r.count).sort((a, b) => b.value - a.value);
+    if (!withVal.length) return null;
+    const colorOf = (key) => PAL[withVal.findIndex((r) => r.key === key) % PAL.length];
+    const latest = latestOf(list);
+    const up = withVal.filter((r) => r.change > 0.0001).length;
+    const down = withVal.filter((r) => r.change < -0.0001).length;
+    const insights = [
+      { tone: 'info', t: 'Top item by total price', v: `${withVal[0].name} · ${pctShare(withVal[0].value, s.value)} of total`, onClick: () => goItem(withVal[0].key), hint: `Open ${withVal[0].name}` },
+      { tone: up > down ? 'bad' : 'ok', t: 'Price direction', v: `${up} items up · ${down} down · ${withVal.length - up - down} same`, onClick: () => scrollToId('ihm-trend'), hint: 'Show the price index' },
+      { tone: s.rejPct >= 0.08 ? 'bad' : s.rejPct >= 0.04 ? 'warn' : 'ok', t: 'QC rejected', v: `${pctNum(s.rejPct)} of purchases`, onClick: s.rejected ? () => goLedger({ vendor: id, qc: 'REJECTED' }) : undefined, hint: 'Open rejected receipts' },
+      ...(s.pending ? [{ tone: 'warn', t: 'Waiting for QC', v: `${s.pending} receipts`, onClick: () => goLedger({ vendor: id, qc: 'PENDING' }), hint: 'Open receipts waiting for QC' }] : []),
+      { tone: 'info', t: 'Average purchase price', v: fmtINR(s.value / s.count), onClick: () => { setLSort({ k: 'value', d: -1 }); goLedger({ vendor: id }); }, hint: 'Open receipts by price' },
+      { tone: 'info', t: 'Last purchased on', v: `${fmtD(s.last.date)} · ${daysAgo(s.last.date)} days ago`, onClick: () => setOpenId(latest.id), hint: 'Open the latest purchase' },
+    ];
+    return (
+      <>
+        <div className="dgrid g21">
+          <Panel id="ihm-trend" testId="ihm-chart-trend" icon="trend" tone="teal" title="Price index by item" sub="First purchase in the period = 100 · click an item under the chart to open it">
+            <TrendChart yFmt={indexAxis} onSeries={goItem} series={withVal.filter((r) => r.first > 0).map((r) => ({ id: r.key, name: r.name, color: colorOf(r.key), pts: r.list.slice().sort((a, b) => a.date - b.date).map((g) => ({ x: g.date, y: (g.rate / r.first) * 100, raw: `${fmtR(g.rate)} / ${r.uom}` })) }))} />
+          </Panel>
+          <Panel testId="ihm-chart-analysis" icon="bulb" tone="amber" title="Analysis" sub="Click a card to open the detail" bodyClass="scroll">
+            <Insights list={insights} />
+          </Panel>
+        </div>
+        <div className="dgrid g11">
+          <Panel testId="ihm-chart-month" icon="bars" tone="blue" title="Total price by month" sub="Last 12 months · ₹ · click a month to open its receipts">
+            <MonthBars gid="ihbar-vendor" vals={monthly(list, 'value', buckets)} labels={buckets.map((b) => b.label)} fmt={fmtINR} short={fmtCompact} onBar={(i) => goLedger({ vendor: id, ...monthRange(i) })} />
+          </Panel>
+          <Panel testId="ihm-chart-share" icon="pie" tone="violet" title="Total price share by item" sub={`${PERIODS[period].label} · click to open an item`}>
+            <Donut onSlice={goItem} slices={withVal.map((r) => ({ id: r.key, label: r.name, value: r.value, color: colorOf(r.key) }))} fmt={fmtINR} />
+          </Panel>
+        </div>
+      </>
+    );
+  };
+
   // ── Item page (full page): numbers, then the whole purchase history ─────
   const renderItemPage = (key) => {
     const it = ITEM.get(key);
@@ -593,13 +728,15 @@ export default function ItemHistoryMaster() {
         chips: [it.code, it.cat, it.uom ? `UOM ${it.uom}` : '', PERIODS[period].label],
         actions: (
           <>
+            {chartsSwitch}
             <button type="button" className="btn ghost" onClick={() => exportReceipts(everything, `item-${(it.code || 'item').toLowerCase()}-purchase-history`)} disabled={!everything.length}><Icon name="dl" />Export</button>
           </>
         ),
       })
     );
     const history = historyTable({ rows: historyOf(everything, () => key), mode: 'item', testId: 'ihm-item-history' });
-    if (!s.count) return <div data-testid="ihm-item-page">{hero}{noPeriodNote}{history}</div>;
+    const chartsBlock = chartsSection(charts ? itemCharts(key, it, list, s) : null);
+    if (!s.count) return <div data-testid="ihm-item-page">{hero}{noPeriodNote}{history}{chartsBlock}</div>;
     const latest = latestOf(list);
     const vnames = vids.map(vName);
     return (
@@ -615,6 +752,7 @@ export default function ItemHistoryMaster() {
         ]}
         />
         {history}
+        {chartsBlock}
       </div>
     );
   };
@@ -632,13 +770,15 @@ export default function ItemHistoryMaster() {
         chips: [v.cat !== '—' ? v.cat : '', v.city, v.contact, v.phone, PERIODS[period].label],
         actions: (
           <>
+            {chartsSwitch}
             <button type="button" className="btn ghost" onClick={() => exportReceipts(everything, 'vendor-purchase-history')} disabled={!everything.length}><Icon name="dl" />Export</button>
           </>
         ),
       })
     );
     const history = historyTable({ rows: historyOf(everything, (g) => g.item), mode: 'vendor', testId: 'ihm-vendor-history' });
-    if (!s.count) return <div data-testid="ihm-vendor-page">{hero}{noPeriodNote}{history}</div>;
+    const chartsBlock = chartsSection(charts ? vendorCharts(id, list, s) : null);
+    if (!s.count) return <div data-testid="ihm-vendor-page">{hero}{noPeriodNote}{history}{chartsBlock}</div>;
     const latest = latestOf(list);
     return (
       <div data-testid="ihm-vendor-page">
@@ -653,6 +793,7 @@ export default function ItemHistoryMaster() {
         ]}
         />
         {history}
+        {chartsBlock}
       </div>
     );
   };

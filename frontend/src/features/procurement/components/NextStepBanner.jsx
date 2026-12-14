@@ -2,7 +2,7 @@ import React from 'react';
 import { Box, Typography, Paper, Button, CircularProgress } from '@mui/material';
 import { ArrowRight } from 'lucide-react';
 import { alpha } from '@mui/material/styles';
-import { PFMS } from '../pfmsTheme';
+import { PFMS, pfmsNextStepStickySx, NEXT_STEP_CLASS } from '../pfmsTheme';
 
 const TONE = {
   info:    { bg: alpha('#2563eb', 0.07), border: alpha('#2563eb', 0.35), fg: '#1d4ed8' },
@@ -22,20 +22,41 @@ const TONE = {
  * secondary?: {label, onClick, disabled} }`) — this component only renders
  * it, so no business/workflow rule lives here, only presentation.
  *
- * `mb` is kept on the component itself (not left to a parent's flex `gap`)
- * because every consumer still composes its page the same way — this banner
- * as a plain sibling before the rest of the content — so changing how it
- * spaces itself from what follows is safe to do once, here, for all of them.
+ * Placement (client request): every page renders this card at the BOTTOM,
+ * after all its sections and before its (hidden) dialogs, and the card STICKS
+ * to the bottom of the screen while the page scrolls under it — so the next
+ * action is always in reach. Once you scroll to the end it simply sits in its
+ * own place after the last section, so it never covers any content.
+ *
+ * Sticky only works against the card's own parent box, so the card must be a
+ * direct child of the page's main container (every page does that). A page
+ * that hosts another page's card (Vendor Invoice → embedded Voucher) gives it
+ * a sticky slot instead — see pfmsNextStepStickySx (pfmsTheme.js).
+ *
+ * On a short page (nothing to scroll) the wrapper's `margin-top: auto` puts
+ * the card at the screen bottom too — pfmsPageSx turns the page into a column
+ * only when it holds this card. The wrapper's top padding is the gap above
+ * the card.
+ *
+ * The tint is layered over white, so content scrolling underneath never shows
+ * through the card.
  */
-const NextStepBanner = ({ step }) => {
+const STUCK_SHADOW = '0 -6px 20px rgba(15, 31, 77, 0.10), 0 2px 6px rgba(15, 31, 77, 0.06)';
+
+const NextStepBanner = ({ step, sticky = true }) => {
   if (!step) return null;
   const t = TONE[step.tone] || TONE.info;
   return (
-    <Paper elevation={0} sx={{
-      mb: 2.5, p: 2, borderRadius: '8px', border: '1px solid', borderColor: t.border, bgcolor: t.bg,
-      display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap',
+    <Box className={sticky ? NEXT_STEP_CLASS : undefined} sx={{ mt: 'auto', pt: 2.5, ...(sticky ? pfmsNextStepStickySx : {}) }}>
+    <Paper elevation={0} data-testid="next-step-card" sx={{
+      p: { xs: 1.5, sm: 2 }, borderRadius: '8px', border: '1px solid', borderColor: t.border,
+      bgcolor: PFMS.surface, backgroundImage: `linear-gradient(${t.bg}, ${t.bg})`,
+      boxShadow: sticky ? STUCK_SHADOW : 'none',
+      display: 'flex', alignItems: 'center', gap: { xs: 1.25, sm: 2 }, flexWrap: 'wrap',
     }}>
-      <Box sx={{ width: 40, height: 40, borderRadius: '8px', display: 'grid', placeItems: 'center', bgcolor: PFMS.surface, color: t.fg, flexShrink: 0 }}>
+      {/* On a phone the pinned card stays compact (title + buttons): the arrow
+          and the description are shown from tablet width up. */}
+      <Box sx={{ width: 40, height: 40, borderRadius: '8px', display: { xs: 'none', sm: 'grid' }, placeItems: 'center', bgcolor: PFMS.surface, color: t.fg, flexShrink: 0 }}>
         <ArrowRight size={20} />
       </Box>
       {/* 220px flex BASIS, not just a min-width: with the default `auto` basis
@@ -45,7 +66,7 @@ const NextStepBanner = ({ step }) => {
       <Box sx={{ flex: '1 1 220px', minWidth: 0 }}>
         <Typography sx={{ fontSize: '0.68rem', fontWeight: 800, letterSpacing: 0.6, textTransform: 'uppercase', color: t.fg }}>Next Step</Typography>
         <Typography sx={{ fontWeight: 800, color: 'text.primary' }}>{step.title}</Typography>
-        {step.desc && <Typography variant="body2" color="text.secondary">{step.desc}</Typography>}
+        {step.desc && <Typography variant="body2" color="text.secondary" sx={{ display: { xs: 'none', sm: 'block' } }}>{step.desc}</Typography>}
       </Box>
       <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', width: { xs: '100%', sm: 'auto' }, '& .MuiButtonBase-root': { width: { xs: '100%', sm: 'auto' } } }}>
         {step.secondary && (
@@ -63,6 +84,7 @@ const NextStepBanner = ({ step }) => {
         )}
       </Box>
     </Paper>
+    </Box>
   );
 };
 

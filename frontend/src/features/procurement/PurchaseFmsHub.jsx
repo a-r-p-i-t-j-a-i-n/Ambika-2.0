@@ -54,7 +54,7 @@ import PurchaseOrderFormDrawer from "./purchase-orders/PurchaseOrderFormDrawer";
 import GrnFormDialog from "./grn/GrnFormDialog";
 import VoucherFormDialog from "./vouchers/VoucherFormDialog";
 import { useHiddenSteps, stepKey } from "../../utils/embed";
-import { isMdUser, piWaitsForMd } from "./approvals/mdApprovalMeta";
+import { isMdUser, piWaitsForMd, piApprovalRow } from "./approvals/mdApprovalMeta";
 import MdApprovalButton from "./approvals/MdApprovalButton";
 import StepWithQueue from "./components/StepWithQueue";
 
@@ -100,7 +100,9 @@ const FinalPaymentList = lazyWithRetry(
 // "Awaiting" tab listing the upstream records waiting there with no record of
 // their own yet (StepWithQueue → GET /procurement/step-queues/:queue). Each
 // queue row can open the step's existing create dialog with that record preset.
-const FollowUpFormDrawer = lazyWithRetry(() => import("./follow-ups/FollowUpFormDrawer"));
+// Awaiting First Follow-up opens the same "Update Follow-up" form as the
+// Follow-ups list's waiting rows (FollowUpList onFirstFollowUp → presetPo).
+const FollowUpDoneDialog = lazyWithRetry(() => import("./follow-ups/FollowUpDoneDialog"));
 import { awaitingAdvanceColumns } from "./advance-payments/awaitingAdvanceColumns";
 const AdvancePaymentFormDialog = lazyWithRetry(
   () => import("./advance-payments/AdvancePaymentFormDialog"),
@@ -123,11 +125,11 @@ const FollowUpStep = () => {
       List={FollowUpList}
       ownTotal={total == null ? undefined : total + (waitingOf(waitingRes) || 0)}
       queue={STEP_QUEUES["follow-ups"].queue}
-      listLabel="Follow-ups"
+      listLabel="Followed-up"
       queueLabel="Awaiting First Follow-up"
       title="Awaiting First Follow-up — Step 1.05"
       subtitle="Released POs with no vendor follow-up logged yet"
-      action={{ label: "Start Follow-up", icon: <PhoneCall size={14} />, Dialog: FollowUpFormDrawer, props: (r) => ({ presetPo: r.record }) }}
+      action={{ label: "Start Follow-up", icon: <PhoneCall size={14} />, Dialog: FollowUpDoneDialog, props: (r) => ({ presetPo: r.record, title: "Start Material Follow-up" }) }}
       gridProps={{ numberHeader: "PO No", dateHeader: "Released", showDue: true, amountHeader: "PO Value", emptyText: "Every released PO already has a follow-up" }}
     />
   );
@@ -151,10 +153,17 @@ const PiFormStep = () => {
     />
   );
 };
+const MdApprovalDetailDrawer = lazyWithRetry(() => import("./approvals/MdApprovalDetailDrawer"));
+// One row action, two screens: "MD Approve" opens ONLY the MD review drawer
+// (review → sign → approve — the same drawer as the MD Approval page);
+// "Record Payment" opens the payment form, as before. Approving refreshes this
+// queue (ProformaInvoice tag), so the row then shows Record Payment.
+const AdvanceRowDialog = ({ open, onClose, pi, mdReview }) => (mdReview
+  ? <MdApprovalDetailDrawer row={open && pi ? piApprovalRow(pi) : null} onClose={() => onClose?.(false)} />
+  : <AdvancePaymentFormDialog open={open} onClose={onClose} pi={pi} />);
 const AdvancePaymentStep = () => {
   const { data } = useGetAdvancePaymentStatsQuery();
-  // The MD's own button on a PI waiting for them: review → sign → approve
-  // (the payment form opens with that review on top; it unlocks right after).
+  // The MD's own button on a PI waiting for them: review → sign → approve.
   const isMd = useSelector((s) => isMdUser(s.auth.user));
   const mdToApprove = (r) => isMd && piWaitsForMd(r.record);
   return (
@@ -170,8 +179,8 @@ const AdvancePaymentStep = () => {
       action={{
         label: (r) => (mdToApprove(r) ? "MD Approve" : "Record Payment"),
         icon: (r) => (mdToApprove(r) ? <PenTool size={14} /> : <Wallet size={14} />),
-        Dialog: AdvancePaymentFormDialog,
-        props: (r) => ({ pi: r.record, reviewFirst: mdToApprove(r) }),
+        Dialog: AdvanceRowDialog,
+        props: (r) => ({ pi: r.record, mdReview: mdToApprove(r) }),
       }}
       gridProps={{ numberHeader: "PI Number", dateHeader: "PI Date", showAmount: false, extraColumns: awaitingAdvanceColumns, emptyText: "No approved PI is waiting for an advance payment" }}
     />
