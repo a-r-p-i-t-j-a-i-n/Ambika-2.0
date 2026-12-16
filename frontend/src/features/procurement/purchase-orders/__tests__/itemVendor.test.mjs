@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   isLockedRow, isPreselectedRow, fixedVendorOf, assignedVendorsOf, activeVendors,
   previousVendorOptions, newVendorOptions, previousVendorCaption,
+  isJslVendorName, effectiveItemVendorId, autoPoFormatOf,
 } from '../itemVendor.js';
 
 const V = (id, name, extra = {}) => ({ _id: id, name, ...extra });
@@ -80,4 +81,50 @@ test('assignedVendorsOf still lists every vendor already fixed or preselected fo
   const g = assignedVendorsOf(rows);
   assert.equal(g.length, 1);
   assert.equal(g[0].items.length, 2);
+});
+
+// ── Automatic PO format: Jindal → JSL, anything else → Other ──
+const JIND = 'j1';
+const names = { j1: 'Jindal Stainless Ltd', o1: 'Other Traders', o2: 'Beta Metals' };
+const nameOf = (id, r) => names[id] || (String(r.vendorId) === id ? r.vendorName : '');
+const locked = (id, extra = {}) => row({ indentItemId: 'i' + id, vendorState: 'SET', vendorId: id, vendorName: names[id], vendorSource: 'APPROVED_QUOTATION', ...extra });
+const pre = (id, extra = {}) => row({ indentItemId: 'p' + id, vendorState: 'SET', vendorId: id, vendorName: names[id], vendorSource: 'PO_PREPARATION', ...extra });
+const open = (n) => row({ indentItemId: 'n' + n, vendorState: 'UNASSIGNED' });
+
+test('Jindal is recognised by the same name rule the server uses', () => {
+  assert.equal(isJslVendorName('Jindal Stainless Ltd'), true);
+  assert.equal(isJslVendorName('JINDAL STAINLESS (HISAR) LTD'), true);
+  assert.equal(isJslVendorName('Other Traders'), false);
+  assert.equal(isJslVendorName(''), false);
+  assert.equal(isJslVendorName(null), false);
+});
+
+test('effective vendor: locked > own pick > preselection; nothing is inferred', () => {
+  assert.equal(effectiveItemVendorId(locked('j1'), { ij1: 'o1' }), 'j1'); // a locked vendor cannot be overridden
+  assert.equal(effectiveItemVendorId(pre('o1'), { po1: 'j1' }), 'j1');    // the user's pick wins over a preselection
+  assert.equal(effectiveItemVendorId(pre('o1')), 'o1');
+  assert.equal(effectiveItemVendorId(open(1)), '');
+  assert.equal(effectiveItemVendorId(open(1), { n1: '' }), '');            // "Change vendor" → none yet
+});
+
+test('auto format: all items to Jindal → JSL; one other vendor or none yet → OTHER; nothing selected → no opinion', () => {
+  assert.equal(autoPoFormatOf([], {}, nameOf), null);
+  assert.equal(autoPoFormatOf([locked('j1')], {}, nameOf), 'JSL');
+  assert.equal(autoPoFormatOf([locked('j1'), pre('j1')], {}, nameOf), 'JSL');
+  assert.equal(autoPoFormatOf([locked('o1')], {}, nameOf), 'OTHER');
+  assert.equal(autoPoFormatOf([open(1)], {}, nameOf), 'OTHER');                       // no vendor yet — never guessed
+  assert.equal(autoPoFormatOf([locked('j1'), locked('o1')], {}, nameOf), 'OTHER');     // mixed: one PO, one format — Other
+  assert.equal(autoPoFormatOf([locked('j1'), open(2)], {}, nameOf), 'OTHER');
+});
+
+test('auto format follows the vendor when it is picked or changed on the form', () => {
+  const item = open(1);
+  assert.equal(autoPoFormatOf([item], {}, nameOf), 'OTHER');
+  assert.equal(autoPoFormatOf([item], { n1: 'j1' }, nameOf), 'JSL');    // Other → Jindal
+  assert.equal(autoPoFormatOf([item], { n1: 'o2' }, nameOf), 'OTHER');  // Jindal → Other
+  const preJ = pre('j1');
+  assert.equal(autoPoFormatOf([preJ], {}, nameOf), 'JSL');
+  assert.equal(autoPoFormatOf([preJ], { pj1: 'o1' }, nameOf), 'OTHER');
+  // vendor list not loaded yet: a picked id has no name → Other, never a temporary JSL
+  assert.equal(autoPoFormatOf([item], { n1: 'j1' }, () => ''), 'OTHER');
 });

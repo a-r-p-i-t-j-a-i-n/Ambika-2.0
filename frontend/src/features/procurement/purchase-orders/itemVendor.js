@@ -84,3 +84,37 @@ export const fixedVendorOf = (rows = []) => {
   const f = fixed[0];
   return { conflict: false, vendorId: String(f.vendorId), vendorName: f.vendorName, vendorSource: f.vendorSource };
 };
+
+/**
+ * A JSL-format PO is always raised on Jindal Stainless Ltd. The SAME name rule the server enforces
+ * (backend indent/itemVendor.js isJslVendorName) — keep the two in step.
+ */
+export const isJslVendorName = (name) => /jindal/i.test(String(name || ''));
+
+/**
+ * The vendor an approved item is going to be bought from on a New PO — only an EXPLICIT choice counts
+ * (approved with the quotation, the user's own pick on the form, or the Quote Required = No preselection);
+ * '' = no vendor yet. Same precedence as the PO form's row grouping.
+ */
+export const effectiveItemVendorId = (row, picks = {}) => {
+  const id = String(row?.indentItemId);
+  if (isLockedRow(row)) return String(row.vendorId);
+  if (Object.prototype.hasOwnProperty.call(picks, id)) return picks[id] ? String(picks[id]) : '';
+  if (isPreselectedRow(row)) return String(row.vendorId);
+  return '';
+};
+
+/**
+ * The PO format a New PO selection calls for: 'JSL' when EVERY selected item is going to Jindal, 'OTHER' when
+ * any item goes elsewhere or has no vendor yet, null when nothing is selected (no opinion — keep what is set).
+ * The vendor is the authority: there is no JSL classification on an item, and the server only ever
+ * accepts a JSL PO on a Jindal vendor. `vendorNameOf(vendorId, row)` gives the vendor's name.
+ */
+export const autoPoFormatOf = (rows = [], picks = {}, vendorNameOf = () => '') => {
+  if (!rows.length) return null;
+  const allJindal = rows.every((r) => {
+    const id = effectiveItemVendorId(r, picks);
+    return id && isJslVendorName(vendorNameOf(id, r));
+  });
+  return allJindal ? 'JSL' : 'OTHER';
+};

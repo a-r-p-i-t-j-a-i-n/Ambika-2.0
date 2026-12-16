@@ -92,22 +92,22 @@ const emptyWopoItem = () => ({
 const col = (key, head, min, fr, extra = {}) => ({ key, head, min, w: fr ? `minmax(${min}px,${fr}fr)` : `${min}px`, ...extra });
 const NO_COL = col('no', '#', 36, 0, { center: true, group: 'item', pin: 0 });
 const GRN_TAIL_COLS = [
-  col('received', 'Received Qty', 88, 0.6, { center: true, input: true, group: 'grn' }),
-  col('type', 'Material Receipt Type', 156, 1, { input: true, group: 'grn' }),
-  col('batch', 'Batch No', 112, 0.9, { input: true, group: 'grn' }),
-  col('remarks', 'Remarks', 124, 1, { input: true, group: 'grn' }),
+  col('received', 'Received Qty', 84, 0.6, { center: true, input: true, group: 'grn' }),
+  col('type', 'Material Receipt Type', 146, 1, { input: true, group: 'grn' }),
+  col('batch', 'Batch No', 100, 0.9, { input: true, group: 'grn' }),
+  col('remarks', 'Remarks', 110, 1, { input: true, group: 'grn' }),
 ];
 const QC_COLS = [
   col('qcReceived', 'Received', 76, 0.5, { center: true, group: 'qc' }),
   col('accepted', 'Accepted', 88, 0.6, { center: true, group: 'qc' }),
   col('rejected', 'Rejected', 88, 0.6, { center: true, group: 'qc' }),
-  col('qcRemark', 'QC Remark', 130, 1, { group: 'qc' }),
-  col('status', 'QC Status', 104, 0.6, { group: 'qc' }),
+  // No per-line QC Remark or QC Status column (client request). A line's QC remark / status are still kept and
+  // saved with the QC record — the status is worked out by the server from Received / Accepted / Rejected.
 ];
 const PO_TABLE = [
   NO_COL,
-  col('item', 'Description', 190, 2, { group: 'item', pin: 36 }),
-  col('sku', 'SKU', 110, 0.8, { group: 'item' }),
+  col('item', 'Description', 170, 2, { group: 'item', pin: 36 }),
+  col('sku', 'SKU', 92, 0.8, { group: 'item' }),
   col('ordered', 'Ordered Qty', 78, 0.5, { center: true, group: 'grn' }),
   col('prev', 'Already Received', 84, 0.5, { center: true, group: 'grn' }),
   col('pending', 'Pending Qty', 80, 0.5, { center: true, group: 'grn' }),
@@ -117,7 +117,7 @@ const PO_TABLE = [
 ];
 const WOPO_TABLE = [
   NO_COL,
-  col('item', 'Description / SKU', 220, 2.2, { input: true, group: 'item', pin: 36 }),
+  col('item', 'Description / SKU', 200, 2.2, { input: true, group: 'item', pin: 36 }),
   col('unit', 'Unit', 80, 0.4, { input: true, group: 'grn' }),
   col('rate', 'Rate', 92, 0.5, { center: true, input: true, group: 'grn' }),
   ...GRN_TAIL_COLS,
@@ -207,7 +207,7 @@ const TCell = ({ col: c, wide, locked = false, span, children, sx, ...rest }) =>
   <Box data-col={c.key} {...rest} sx={{
     minWidth: 0,
     ...(wide ? {
-      px: 1.25, py: 0.9, display: 'flex', flexDirection: 'column', justifyContent: 'center',
+      px: 1, py: 0.6, display: 'flex', flexDirection: 'column', justifyContent: 'center',
       alignItems: c.center ? 'center' : 'stretch', textAlign: c.center ? 'center' : 'left',
       ...(c.last ? {} : { borderRight: `1px solid ${CELL_LINE}` }),
       ...(c.pin != null ? { position: 'sticky', left: c.pin, zIndex: 1, bgcolor: PFMS.surface } : {}),
@@ -219,25 +219,6 @@ const TCell = ({ col: c, wide, locked = false, span, children, sx, ...rest }) =>
     {children}
   </Box>
 );
-
-// A line's QC status, in its own column.
-const LINE_QC = {
-  done: { label: 'Done', Icon: CircleCheck, sx: { bgcolor: '#e9f7ef', color: '#15803d', borderColor: '#bfe5cd' }, title: 'QC completed for this line' },
-  pending: { label: 'Pending', Icon: Activity, sx: { bgcolor: '#eef3fb', color: '#334e7a', borderColor: '#d3def0' }, title: 'Inspected here — completed by Save & Complete' },
-  mismatch: { label: 'Check qty', Icon: CircleAlert, sx: { bgcolor: '#fdecec', color: '#b91c1c', borderColor: '#f5c2c2' }, title: 'Accepted + Rejected must equal Received' },
-  later: { label: 'In 1.09', Icon: Clock, sx: { bgcolor: '#f4f6f9', color: '#475569', borderColor: '#dde3ec' }, title: 'QC unticked — this line is inspected later, in step 1.09 Incoming QC' },
-};
-const LineQcChip = ({ status }) => {
-  const m = LINE_QC[status];
-  if (!m) return <Typography sx={{ color: PFMS.faint, fontWeight: 700 }} title="Nothing received on this line — nothing to inspect">—</Typography>;
-  const { Icon } = m;
-  return (
-    <Box data-testid="grn-line-qc-status" data-status={status} title={m.title}
-      sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.6, px: 1.25, py: 0.45, borderRadius: '999px', border: '1px solid', fontSize: '0.78rem', fontWeight: 700, whiteSpace: 'nowrap', ...m.sx }}>
-      <Icon size={14} />{m.label}
-    </Box>
-  );
-};
 
 /** The GRN form's own header: a blue band with the title, the vendor (and what it receives against), GRN No., QC status and close. */
 const GrnDialogHeader = ({ title, vendorName, vendorEmpty, vendorRefs = [], withoutPo, grnNumber, qcStage, onClose }) => (
@@ -811,11 +792,6 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   });
   const qcFooterTotals = qcTotals(editableScopes.flatMap(qcItemsOf));
 
-  // Highlight the header Remarks field — and escalate it to a required/warning
-  // state when an over-pending (extra) receipt has no remark of its own. Not
-  // applicable to a W/O PO GRN — there is no "pending" to receive extra against.
-  const extraNeedsRemark = !isWithoutPo && validItems.some((it) => round2(it.receivedQty) > round2(it.pendingBefore) && !it.remarks?.trim());
-  const remarksRequired = extraNeedsRemark && !header.remarks.trim();
 
   const validateForm = () => {
     if (isWithoutPo) {
@@ -832,7 +808,7 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
       // for a W/O PO line, so this never applies there.
       const extra = validItems.find((it) => round2(it.receivedQty) > round2(it.pendingBefore));
       if (extra && !(extra.remarks?.trim() || header.remarks.trim())) {
-        enqueueSnackbar(`"${extra.itemName}" exceeds pending qty — add remarks for the extra receipt`, { variant: 'warning' }); return false;
+        enqueueSnackbar(`"${extra.itemName}" exceeds pending qty — write the reason in that line's Remarks column`, { variant: 'warning' }); return false;
       }
       const unconfirmed = validItems.find((it) => isOver(it) && !it.allowOverReceipt);
       if (unconfirmed) {
@@ -1070,13 +1046,6 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
     const line = (qcRecordOf(scope)?.items || []).find((q) => it._id && String(q.grnItemId) === String(it._id));
     return line ? { scope, line, editable: false } : null;
   };
-  const lineQcStatus = (ref) => {
-    if (!ref) return null;
-    if (!ref.editable) return 'done';
-    if (!doQc) return 'later';
-    return lineBalanced(ref.line) ? 'pending' : 'mismatch';
-  };
-
   // Rework / defect an earlier QC form recorded on the line (kept, never dropped).
   const qcLineNote = (ref) => {
     const legacy = ref?.line ? legacyLineDetail(ref.line) : '';
@@ -1150,7 +1119,7 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   };
 
   const remarksSpan = stackCols === 3 ? 'span 2' : '1 / -1';
-  // The QC side of a line: Received (as the GRN received it) · Accepted · Rejected · QC Remark · QC Status.
+  // The QC side of a line: Received (as the GRN received it) · Accepted · Rejected.
   const qcCells = (ref) => {
     if (!showQc) return null;
     const off = ref?.editable && !doQc;
@@ -1164,16 +1133,6 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
       </TCell>,
       qcQtyCell(ref, 'acceptedQty', colOf.accepted, 'Accepted'),
       qcQtyCell(ref, 'rejectedQty', colOf.rejected, 'Rejected'),
-      <TCell key="qcRemark" col={colOf.qcRemark} wide={wide} span={remarksSpan} sx={off ? muteSx : undefined}>
-        {ref?.editable ? (
-          <TextField size="small" fullWidth placeholder="Optional" value={ref.line.qcRemarks || ''}
-            onChange={(e) => setQcItem(ref.scope, ref.qi, { qcRemarks: e.target.value })}
-            inputProps={{ maxLength: 500, 'aria-label': `Remark — ${ref.line.itemName}` }} />
-        ) : (
-          <Typography sx={{ fontSize: '0.84rem', color: ref?.line?.qcRemarks ? PFMS.ink : PFMS.faint, overflowWrap: 'anywhere' }}>{ref?.line?.qcRemarks || '—'}</Typography>
-        )}
-      </TCell>,
-      <TCell key="status" col={colOf.status} wide={wide}><LineQcChip status={lineQcStatus(ref)} /></TCell>,
     ];
   };
 
@@ -1233,7 +1192,7 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   );
 
   // One PO line: # · Description · SKU | Ordered · Already Received · Pending · Invoice · Received ·
-  // Receipt Type · Batch · Remarks | QC Received · Accepted · Rejected · QC Remark · QC Status
+  // Receipt Type · Batch · Remarks | QC Received · Accepted · Rejected
   const poRow = (it, idx) => {
     const ref = qcRefOf(it);
     const pendingBefore = round2(it.pendingBefore);
@@ -1365,17 +1324,12 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
       return [
         { key: 'qc-date', w: DATE_W, label: 'QC Date', htmlFor: fid('date'),
           node: <DateInputDDMMYYYY id={fid('date')} fullWidth sx={DATE_SX} value={q.header.qcDate} onChange={(val) => setQcHeader(scope, { qcDate: val })} /> },
-        { key: 'checked', label: 'Checked By', htmlFor: fid('checked'),
-          node: <TextField id={fid('checked')} fullWidth placeholder="Checker" value={q.header.checkedByName} onChange={(e) => setQcHeader(scope, { checkedByName: e.target.value })} /> },
-        { key: 'prepared', label: 'QC Prepared By', htmlFor: fid('prepared'),
-          node: <TextField id={fid('prepared')} fullWidth placeholder="Name" value={q.header.preparedBy} onChange={(e) => setQcHeader(scope, { preparedBy: e.target.value })} /> },
       ];
     }
     if (stage.key === 'QC_DONE' && rec) {
       return [
         { key: 'result', label: 'Result', node: <Box sx={{ minHeight: 40, display: 'flex', alignItems: 'center' }}><QcResultChip result={rec.overallResult} /></Box> },
         { key: 'qc-date', label: 'QC Date', node: lineValue(fmtDate(rec.qcDate)) },
-        { key: 'checked', label: 'Checked By', node: lineValue(rec.checkedByName || '—') },
         { key: 'done', label: 'Completed', node: lineValue(fmtDate(rec.completedAt)) },
       ];
     }
@@ -1407,10 +1361,6 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
           <AttachmentDrop stacked label="QC Report" readOnly hrefOf={fileHref} onFile={noop} onRemove={noop}
             doc={rec?.qcReportDocument?.fileUrl ? rec.qcReportDocument : null} fileTestId="qc-attachment" />
           <Box>
-            <MiniLabel>QC Remarks</MiniLabel>
-            <Typography sx={{ fontSize: '0.86rem', color: rec?.remarks ? PFMS.ink : PFMS.faint, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-              {rec?.remarks || 'No remarks'}
-            </Typography>
             {rec?._id && (
               <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }}>
                 {rec.qcPdfUrl && (
@@ -1432,12 +1382,6 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
           onFile={(f) => handleQcUpload(scope, f)} onRemove={() => setQc(scope, { doc: null })}
           onReject={() => enqueueSnackbar('Attach a PDF or an image', { variant: 'warning' })}
           inputProps={{ 'data-testid': 'qc-attachment-input' }} fileTestId="qc-attachment" />
-        <Box>
-          <MiniLabel htmlFor={`qc-f-remarks-${scope.key}`}>QC Remarks</MiniLabel>
-          <RemarksField id={`qc-f-remarks-${scope.key}`} value={q.header.remarks || ''} max={REMARKS_MAX}
-            onChange={(v) => setQcHeader(scope, { remarks: v })} placeholder="Enter QC remarks…"
-            inputProps={{ 'aria-label': 'QC Remarks' }} />
-        </Box>
       </Box>
     );
   };
@@ -1700,30 +1644,19 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
 
         {/* 3 · Proof and remarks — GRN | Incoming QC, side by side. */}
         <Box sx={{ display: 'grid', gap: 2, alignItems: 'stretch', gridTemplateColumns: twoUp ? 'repeat(2, minmax(0,1fr))' : 'minmax(0,1fr)' }}>
-          <ProofCard tone="blue" icon={<UploadCloud size={20} />} title="GRN Proof & Remarks" data-testid="grn-form-grn-proof" warn={remarksRequired}>
+          <ProofCard tone="blue" icon={<UploadCloud size={20} />} title="GRN Proof" data-testid="grn-form-grn-proof">
             <Box sx={proofGridSx}>
               <AttachmentDrop stacked label={grnLocked ? 'Challan / Invoice Copy' : 'Upload PDF / Image'} accept={ACCEPT}
                 doc={doc} readOnly={grnLocked} uploading={uploading} hrefOf={fileHref}
                 onFile={handleUpload} onRemove={() => setDoc(null)}
                 onReject={() => enqueueSnackbar('Attach a PDF or an image', { variant: 'warning' })} />
-              <Box>
-                <MiniLabel htmlFor="grn-f-remarks">GRN Remarks</MiniLabel>
-                <RemarksField id="grn-f-remarks" value={header.remarks} max={REMARKS_MAX} disabled={grnLocked}
-                  onChange={(v) => setHeader((h) => ({ ...h, remarks: v }))}
-                  error={remarksRequired}
-                  placeholder="Enter remarks…"
-                  helperText={remarksRequired
-                    ? 'Remarks are required when receiving more than the pending quantity'
-                    : 'Required for extra receipts'}
-                  inputProps={{ 'aria-label': 'GRN Remarks' }} />
-              </Box>
             </Box>
           </ProofCard>
           {showQc && (
-            <ProofCard tone="green" icon={<ClipboardCheck size={20} />} title="QC Proof & Remarks" data-testid="grn-form-qc-proof">
+            <ProofCard tone="green" icon={<ClipboardCheck size={20} />} title="QC Proof" data-testid="grn-form-qc-proof">
               {!doQc && (
                 <Typography data-testid="qc-later-note" sx={{ fontSize: '0.82rem', fontWeight: 600, color: PFMS.sub, mb: 1.25 }}>
-                  QC unticked — the QC report and remarks are added when the QC is done in step 1.09 Incoming QC.
+                  QC unticked — the QC report is added when the QC is done in step 1.09 Incoming QC.
                 </Typography>
               )}
               <Box sx={doQc ? undefined : muteSx}>
