@@ -53,7 +53,7 @@ import IndentFormDrawer from "./indents/IndentFormDrawer";
 import PurchaseOrderFormDrawer from "./purchase-orders/PurchaseOrderFormDrawer";
 import GrnFormDialog from "./grn/GrnFormDialog";
 import VoucherFormDialog from "./vouchers/VoucherFormDialog";
-import { useHiddenSteps, stepKey } from "../../utils/embed";
+import { useHiddenSteps, stepKey, isEmbedded, postToShell } from "../../utils/embed";
 import { isMdUser, piWaitsForMd, piApprovalRow } from "./approvals/mdApprovalMeta";
 import MdApprovalButton from "./approvals/MdApprovalButton";
 import StepWithQueue from "./components/StepWithQueue";
@@ -637,6 +637,8 @@ const PurchaseFmsHub = () => {
     // Back = the page the MD came from; on a fresh tab / bookmark (no history)
     // it falls back to the first Purchase FMS step.
     const goBack = () => {
+      // Inside the Delegation Suite the page the MD came from is the Suite's: it decides where Back goes.
+      if (isEmbedded) { postToShell("erp:back"); return; }
       if (window.history.state?.idx > 0) navigate(-1);
       else navigate(`/purchase-fms/${visibleSteps[0]?.slug || "purchase-indents"}`);
     };

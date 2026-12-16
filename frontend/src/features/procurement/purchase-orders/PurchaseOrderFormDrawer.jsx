@@ -94,6 +94,9 @@ import {
   isPreselectedRow,
   previousVendorOptions,
   newVendorOptions,
+  effectiveItemVendorId,
+  autoPoFormatOf,
+  isJslVendorName,
 } from "./itemVendor";
 import { isMdForDirectSave } from "./poDirectSave";
 import { awaitsSubmission } from "./poSubmission";
@@ -352,6 +355,8 @@ const PurchaseOrderFormDrawer = ({
   const [vendorTerms, setVendorTerms] = useState({});
   const [vendor, setVendor] = useState(null);
   const [poFormatType, setPoFormatType] = useState("OTHER"); // 'JSL' | 'OTHER'
+  // true once the user picks the PO Format themselves: from then on the form leaves it alone until it is reopened.
+  const [formatManual, setFormatManual] = useState(false);
   const [approvedVendors, setApprovedVendors] = useState([]); // from Step 1.3 (multi-vendor)
   const [approvedVendorId, setApprovedVendorId] = useState("");
   // expectedDeliveryDate / leadTime / leadAnchor / leadSource follow poLeadTime.js.
@@ -516,6 +521,7 @@ const PurchaseOrderFormDrawer = ({
   useEffect(() => {
     if (!open) return;
     builtJslIndentRef.current = "__none__";
+    setFormatManual(false);
     if (sourcePo) {
       // Prefill from the edit target OR the cancelled PO being revised.
       setIndent({
@@ -1248,7 +1254,7 @@ const PurchaseOrderFormDrawer = ({
   // the new shape (OTHER ⇄ JSL) — no reset, no page reload. JSL also drops any
   // multi-vendor approved selection (JSL always uses Jindal, auto-selected by the
   // JSL effect). In edit mode this control isn't shown.
-  const handleFormatChange = (next) => {
+  const applyFormat = (next) => {
     if (next === poFormatType) return;
     builtJslIndentRef.current = "__none__";
     setIndent(null);
@@ -1257,11 +1263,51 @@ const PurchaseOrderFormDrawer = ({
       setApprovedVendorId("");
     }
     setPoFormatType(next);
-    setItems(buildRowsFromApproved(selectedApprovedItems, next));
+    // Rows are rebuilt in the new shape; the quantity already entered for an item carries over.
+    const qty = new Map(
+      items.filter((it) => it.indentItemId).map((it) => [String(it.indentItemId), it.quantity]),
+    );
+    setItems(
+      buildRowsFromApproved(selectedApprovedItems, next).map((row) =>
+        row.indentItemId && qty.has(String(row.indentItemId))
+          ? { ...row, quantity: qty.get(String(row.indentItemId)) }
+          : row,
+      ),
+    );
     // Terms left at the old format's default follow the new format's default.
     if (terms.edited && terms.text === termsDefaults?.[poFormatType])
       setTerms({ text: "", edited: false });
   };
+  // The PO Format dropdown: a manual choice, kept for as long as the form stays open.
+  const handleFormatChange = (next) => {
+    setFormatManual(true);
+    applyFormat(next);
+  };
+
+  // New PO: the format follows the vendor. Every selected item going to Jindal → JSL; anything else → Other.
+  // Re-evaluated as items are picked and vendors chosen or changed (a quotation-locked vendor, a Quote Required = No
+  // preselection, or the user's own pick). A vendor locked by an approved quotation is never changed here, and the
+  // server still refuses a JSL PO on a non-Jindal vendor. Edit / revise keep the PO's saved format.
+  const autoFormat =
+    approvedItemMode && !formatManual
+      ? autoPoFormatOf(selectedApprovedItems, itemVendorPicks, (id, row) =>
+          vendorById.get(String(id))?.name || (String(row.vendorId) === String(id) ? row.vendorName : ""),
+        )
+      : null;
+  useEffect(() => {
+    if (!open || !autoFormat || autoFormat === poFormatType) return;
+    applyFormat(autoFormat);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, autoFormat, poFormatType]);
+  // Some of the selected items go to Jindal and some elsewhere: one PO takes one format, so say so.
+  const mixedJindal =
+    autoFormat === "OTHER" &&
+    selectedApprovedItems.some((o) =>
+      isJslVendorName(
+        vendorById.get(effectiveItemVendorId(o, itemVendorPicks))?.name ||
+          (String(o.vendorId) === effectiveItemVendorId(o, itemVendorPicks) ? o.vendorName : ""),
+      ),
+    );
 
   const isJsl = poFormatType === "JSL";
   const defaultTerms = termsDefaults?.[poFormatType] || "";
@@ -2877,11 +2923,15 @@ const PurchaseOrderFormDrawer = ({
                 onChange={(e) => handleFormatChange(e.target.value)}
                 disabled={isEdit || isRevise}
                 helperText={
-                  groupMode
-                    ? undefined
-                    : isJsl
-                      ? "JSL — grade/width/finish + discount pricing"
-                      : "Other — standard item / rate"
+                  mixedJindal
+                    ? "Jindal items use the JSL format — raise them on a separate PO (this PO has other vendors too)"
+                    : groupMode
+                      ? approvedItemMode && !formatManual && selectedApprovedItems.length
+                        ? "Set from the vendor"
+                        : undefined
+                      : isJsl
+                        ? `JSL — grade/width/finish + discount pricing${approvedItemMode && !formatManual ? " · set from the vendor" : ""}`
+                        : "Other — standard item / rate"
                 }
               >
                 <MenuItem value="OTHER">Other</MenuItem>

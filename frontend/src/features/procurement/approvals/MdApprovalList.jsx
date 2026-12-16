@@ -369,7 +369,7 @@ const MdApprovalList = ({ onBack } = {}) => {
 
       {/* Phase cards — one per Purchase FMS approval phase; a card filters the table to it. */}
       <Box>
-        <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, mb: 0.75, flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, mb: 0.5, flexWrap: 'wrap' }}>
           <Typography component="h2" sx={sectionLabelSx}>By approval phase</Typography>
           <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>
             {statusFilter ? `Showing ${MD_VIEW_STATUS[statusFilter].label.toLowerCase()} counts` : 'Showing totals'} · click a phase to filter the table
@@ -381,10 +381,12 @@ const MdApprovalList = ({ onBack } = {}) => {
           )}
         </Box>
         <Box data-testid="md-phase-cards" sx={{
-          display: 'grid', gap: 1.25,
-          // Desktop / tablet: a wrapping grid. Phone: one swipeable row, so six
-          // cards don't push the table a screen and a half down.
-          gridTemplateColumns: { sm: 'repeat(2, minmax(0, 1fr))', md: 'repeat(3, minmax(0, 1fr))', xl: 'repeat(6, minmax(0, 1fr))' },
+          display: 'grid', gap: 1, alignItems: 'stretch',
+          // Desktop: 3 per row (two compact rows); tablet: 2. Phone: one swipeable row, so six
+          // cards don't push the table a screen and a half down. Cards in a row share one height.
+          // Equal-width cards: all five phases share ONE row whenever each card can stay >=190px wide (sidebar open or closed);
+          // narrower areas wrap to 4 / 3 / 2 per row instead of leaving a lone card with empty space beside it.
+          gridTemplateColumns: { sm: 'repeat(auto-fill, minmax(max(190px, calc((100% - 32px) / 5)), 1fr))' },
           gridAutoFlow: { xs: 'column', sm: 'row' },
           gridAutoColumns: { xs: '82%', sm: 'auto' },
           overflowX: { xs: 'auto', sm: 'visible' },
@@ -479,19 +481,16 @@ const MdApprovalList = ({ onBack } = {}) => {
       {/* The one approvals table */}
       <Paper ref={tableRef} sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
         data-testid="md-approvals-table" data-hidden-cols={[...narrowHidden].join(',')}>
-        <Box sx={{ px: 1.75, py: 1.1, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', borderBottom: `1px solid ${PFMS.line}` }}>
-          <Typography sx={{ fontWeight: 700, fontSize: '0.92rem', color: 'primary.main' }}>
-            {activePhase ? activePhase.label : 'All approvals'}
-          </Typography>
+        {/* No title bar when nothing is filtered (the cards and the page heading already say it). With a filter on, a slim row shows the match count, the active filters and Reset. */}
+        {(scopeChips.length > 0 || anyFilterActive) && (
+        <Box sx={{ px: 1.5, py: 0.75, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', borderBottom: `1px solid ${PFMS.line}` }}>
           <Chip size="small" label={isLoading ? '…' : total} data-testid="md-table-count"
             sx={{ height: 20, fontSize: '0.7rem', fontWeight: 700, bgcolor: '#eff6ff', color: '#1d4ed8' }} />
           <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', flex: '1 1 200px', minWidth: 0 }} data-testid="md-table-scope">
-            {scopeChips.length ? scopeChips.map((c) => (
+            {scopeChips.map((c) => (
               <Chip key={c.key} size="small" label={c.label} onDelete={c.onDelete} data-scope={c.key}
                 sx={{ height: 22, fontSize: '0.68rem', fontWeight: 600, maxWidth: 260 }} />
-            )) : (
-              <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>Every phase and status — use the cards or filters to narrow it.</Typography>
-            )}
+            ))}
           </Box>
           {anyFilterActive && (
             <Button size="small" variant="text" startIcon={<RotateCcw size={14} />} onClick={clearAll} data-testid="md-table-reset"
@@ -500,6 +499,7 @@ const MdApprovalList = ({ onBack } = {}) => {
             </Button>
           )}
         </Box>
+        )}
         <DataGrid
           rows={rows}
           columns={columns}

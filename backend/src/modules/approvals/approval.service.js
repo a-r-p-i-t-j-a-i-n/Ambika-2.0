@@ -18,6 +18,9 @@ import { loadPdfCompany, isRenderablePdfImage } from '../pricing/company-pdf-ass
 import { AppError } from '../../utils/apiResponse.js';
 import { s3Enabled, buildKey, uploadBuffer } from '../../common/uploads/s3.service.js';
 import { logger } from '../../utils/logger.js';
+import { notificationsService } from '../notifications/notification.service.js';
+import { resolveDesignatedApprovers } from '../procurement/approvers/purchaseApprovers.js';
+import { holdsApprovalRole } from './approval.middleware.js';
 
 /**
  * Generic Digital Approval & Signature engine — see approval.model.js for the
@@ -68,6 +71,37 @@ const findOrThrow = async (documentType, documentId) => {
 };
 
 const currentLevel = (row) => row.levels.find((l) => l.order === row.currentLevelOrder) || row.levels[0];
+
+/** One bell notification per document awaiting the MD's sign-off (GRN · Bill Passing voucher · advance PI). */
+export const mdSignRefKey = (documentType, documentId) => `md-sign:${documentType}:${String(documentId)}`;
+const MD_APPROVAL_LINK = '/purchase-fms/md-approvals';
+
+/**
+ * Tell the MD(s) a document now waits for their sign-off — the same bell the new-vendor PO and
+ * rate-change approvals use. Only users who HOLD the MD role (the sign gate's own test) are told, and not
+ * the person who just raised it. A user with this still unread is not told twice. Non-fatal.
+ */
+const notifyMdSignOff = async (adapter, documentType, row, doc, actor) => {
+  try {
+    const { approvers } = await resolveDesignatedApprovers();
+    const s = (typeof adapter.summarize === 'function' ? adapter.summarize(doc) : null) || {};
+    const ref = row.documentNumber || documentType;
+    const title = `${s.documentLabel || s.module || documentType} ${ref} awaits MD approval`;
+    const body = [
+      s.vendorName,
+      Number(s.amount) ? `₹${Number(s.amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '',
+      s.gatesPayment || adapter.gatesPayment ? 'payment on hold until approved' : '',
+    ].filter(Boolean).join(' · ');
+    for (const u of approvers.filter((a) => holdsApprovalRole(a, 'MD'))) {
+      if (String(u._id) === String(actor?._id)) continue;
+      await notificationsService.notifyOnce(u._id, {
+        type: 'APPROVAL_REQUIRED', title, body, link: MD_APPROVAL_LINK, refKey: mdSignRefKey(documentType, row.documentId),
+      });
+    }
+  } catch (err) {
+    logger.error(`[approvals] MD notification failed for ${documentType} ${row?.documentNumber}: ${err.message}`);
+  }
+};
 
 const DEFAULT_STAMP_BAND = ['AUTHORIZED FOR', 'PAYMENT'];
 
@@ -192,9 +226,12 @@ export const approvalService = {
       row.unsignedPdfUrl = await storeBuffer(buffer, adapter.uploadFolder, fileName, 'application/pdf');
       row.unsignedPdfFileName = fileName;
     }
+    // Newly waiting for the MD (first time, or reopened after a removed signature) — not a repeat call.
+    const newlyReady = row.isNew || row.status !== APPROVAL_STATUS.READY_FOR_APPROVAL;
     row.status = APPROVAL_STATUS.READY_FOR_APPROVAL;
     row.updatedBy = user?._id;
     await row.save();
+    if (newlyReady) await notifyMdSignOff(adapter, documentType, row, doc, user);
 
     await updateMirror(adapter, documentId, { [adapter.mirrorStatusField]: 'READY_FOR_MD_APPROVAL' });
     return row;
@@ -368,6 +405,8 @@ export const approvalService = {
       { new: true },
     );
     if (!claimed) throw new AppError('This document is already MD Approved', 400);
+    // Decided: the MD's unread copy of the request is settled.
+    await notificationsService.settleByRef(mdSignRefKey(documentType, documentId));
 
     await updateMirror(adapter, documentId, {
       [adapter.mirrorStatusField]: 'MD_APPROVED',
