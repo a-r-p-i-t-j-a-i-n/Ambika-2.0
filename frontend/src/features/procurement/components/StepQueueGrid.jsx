@@ -131,6 +131,12 @@ const StepQueueGrid = ({ queue, numberHeader = 'Ref No', dateHeader = 'Date', am
     },
   };
 
+  // Sized to the longest action label on screen (button chrome ≈ 100px + the
+  // open-record button), so a long label such as "Upload Vendor Invoice" is
+  // never clipped; 190px minimum keeps the shorter queues unchanged.
+  const longestAction = rows.reduce((n, r) => Math.max(n, String(actionFor?.(r)?.label || '').length), 0);
+  const actionColWidth = Math.max(190, Math.ceil(longestAction * 7) + 100);
+
   const columns = [
     ...(tickable.length ? [selectColumn] : []),
     serialColumn(),
@@ -173,7 +179,7 @@ const StepQueueGrid = ({ queue, numberHeader = 'Ref No', dateHeader = 'Date', am
             </Tooltip>
           </Box>
         );
-      }, { width: actionFor ? 190 : 70 }),
+      }, { width: actionFor ? actionColWidth : 70 }),
   ];
 
   return (

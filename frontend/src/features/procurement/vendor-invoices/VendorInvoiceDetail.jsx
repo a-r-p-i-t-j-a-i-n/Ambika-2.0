@@ -13,6 +13,7 @@ import {
   useGetVouchersByInvoiceQuery,
 } from '../../../store/api/procurementApi';
 import { InvoiceStatusChip, VarianceChip, varianceRowBg, fmtINR, fmtDate } from './invoiceMeta';
+import { fmtAdjustment } from './invoiceRoundOff';
 import { fileHref } from '../indents/indentMeta';
 import { VoucherStatusChip } from '../vouchers/voucherMeta';
 import VendorInvoiceFormDialog from './VendorInvoiceFormDialog';
@@ -189,6 +190,7 @@ const VendorInvoiceDetail = () => {
                   { label: 'Invoice Amount', value: fmtINR(inv.invoiceAmount) },
                   { label: 'Taxable', value: fmtINR(inv.taxableAmount) },
                   { label: 'GST', value: fmtINR(inv.gstAmount) },
+                  ...(Number(inv.roundOffAmount) ? [{ label: 'Round Off', value: fmtAdjustment(inv.roundOffAmount) }] : []),
                   { label: 'TDS', value: fmtINR(inv.tdsAmount) },
                   { label: 'Other', value: fmtINR(inv.otherCharges) },
                   { label: 'Debit Note', value: fmtINR(inv.debitNoteAmount) },

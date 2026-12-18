@@ -21,6 +21,7 @@ import {
   replaceSignatureSchema,
   removeSignatureSchema,
   signatureAssetParamSchema,
+  resolveLocationSchema,
 } from './approval.validation.js';
 
 const router = Router();
@@ -39,6 +40,11 @@ router.get('/',
 router.get('/signature-profile', mdOrSettingsEditor, c.signatureProfile);
 router.get('/signature-assets/:versionId/image',
   mdOrSettingsEditor, validate(signatureAssetParamSchema, 'params'), c.signatureAssetImage);
+
+// Signing location: browser position → city + a signed token for the sign request. Stores
+// nothing. Any signed-in user — PO approvers who are not the MD sign too; the sign /
+// approve endpoints keep their own role checks.
+router.post('/resolve-location', validate(resolveLocationSchema), c.resolveLocation);
 
 router.get('/:documentType/:documentId',
   validate(approvalParamSchema, 'params'), c.getByDocument);

@@ -112,7 +112,13 @@ const vendorInvoiceSchema = new Schema({
   items: { type: [invoiceItemSchema], default: [] },
 
   // ── Financials (recomputed from items when present) ──
-  invoiceAmount:    { type: Number, default: 0, min: 0 }, // gross invoice value
+  // Gross invoice value — the FINAL amount: the calculated item total plus the
+  // manual round off below (original = invoiceAmount − roundOffAmount).
+  invoiceAmount:    { type: Number, default: 0, min: 0 },
+  // Manual round off of the invoice total (see invoiceRoundOff.js). Optional —
+  // invoices recorded before it carry neither field and read as NONE / 0.
+  roundOffMode:     { type: String, enum: ['NONE', 'DOWN', 'UP'], default: 'NONE' },
+  roundOffAmount:   { type: Number, default: 0 }, // rounded − calculated (negative = rounded down)
   taxableAmount:    { type: Number, default: 0, min: 0 },
   gstAmount:        { type: Number, default: 0, min: 0 },
   tdsAmount:        { type: Number, default: 0, min: 0 },

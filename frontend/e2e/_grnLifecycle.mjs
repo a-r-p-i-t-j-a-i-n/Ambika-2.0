@@ -45,6 +45,12 @@ export const signAsMd = async (page) => {
   for (let i = 1; i <= 12; i += 1) await page.mouse.move(box.x + 30 + i * 18, box.y + box.height / 2 + (i % 2 ? -18 : 18));
   await page.mouse.up();
   await sdlg.getByRole('button', { name: 'Continue' }).click();
+  // The confirm step reads the device location. These specs run without a granted position (or a
+  // geocoder), so take the explicit "continue without a signing location" choice when detection fails.
+  const state = await sdlg.getByTestId('sign-location').getAttribute('data-state', { timeout: 15000 }).catch(() => null);
+  if (state === 'detecting') await sdlg.locator('[data-testid="sign-location"]:not([data-state="detecting"])').waitFor({ timeout: 15000 }).catch(() => {});
+  const skip = sdlg.getByTestId('sign-location-skip');
+  if (await skip.count()) await skip.check();
   await sdlg.getByRole('button', { name: 'Sign Document' }).click();
   await sdlg.waitFor({ state: 'detached', timeout: 20000 });
   await page.waitForTimeout(2000);

@@ -17,7 +17,8 @@
 import { logger } from '../../../utils/logger.js';
 import env from '../../../config/env.js';
 import { PO_APPROVAL_STATUS } from './purchaseOrder.model.js';
-import { drawSignatureBox } from '../../approvals/signatureBlock.pdf.js';
+import { drawSignatureBox, renderSignatureWithLocation, LOCATION_LINE_H } from '../../approvals/signatureBlock.pdf.js';
+import { signingCityOf } from '../../../common/geo/signingLocation.js';
 import { resolvePoTerms, pdfSafePoTerms } from './poTerms.js';
 import {
   PAGE, PAD_X, CONTENT_BOTTOM, C, F, newAglDocument, drawAglHeader, drawContinuationHeader,
@@ -342,6 +343,9 @@ const drawTerms = (doc, po, company, y) => {
 const REV_HEAD_H = 16;
 const REV_ROW_H = 18;
 const SIGN_H = 112;
+// An approved PO that carries its signing location is one line taller (the line sits under "Authorized Signatory").
+const poCity = (po) => (po?.approvalStatus === PO_APPROVAL_STATUS.APPROVED ? signingCityOf(po.approval?.signingLocation) : '');
+const signH = (po) => SIGN_H + (poCity(po) ? LOCATION_LINE_H : 0);
 const JSL_NOTE_H = 28;
 
 const revisionRows = (po) => (Number(po.revisionNo) > 0
@@ -381,7 +385,8 @@ const SIG_BOX_H = 52;
 /** Supplier acceptance (left) | For <Company> — stamp + digital authorisation (right). */
 const drawSignatures = (doc, po, company, y) => {
   const top = y;
-  vLine(doc, HALF, top, top + SIGN_H);
+  const H = signH(po);
+  vLine(doc, HALF, top, top + H);
   // Left — supplier acceptance.
   doc.font(F(doc, 'regular')).fontSize(7.2).fillColor(C.label)
     .text('Accepted by (Supplier signature with company seal & date)', PAD_X, top + 12, { width: HALF - PAD_X * 2, lineBreak: false });
@@ -425,12 +430,13 @@ const drawSignatures = (doc, po, company, y) => {
   hLine(doc, rx + 40, rx + rw, top + 90, '#D8D5CE', 0.9);
   doc.font(F(doc, 'regular')).fontSize(7.6).fillColor('#8F8C84')
     .text('Authorized Signatory', rx, top + 96, { width: rw, align: 'right', lineBreak: false });
-  hLine(doc, 0, W, top + SIGN_H);
-  return top + SIGN_H;
+  renderSignatureWithLocation(doc, { location: poCity(po) }, rx, top + 108, rw);
+  hLine(doc, 0, W, top + H);
+  return top + H;
 };
 
 const drawClosing = (doc, po, company, y, { jsl }) => {
-  const need = 6 + REV_HEAD_H + REV_ROW_H * revisionRows(po).length + SIGN_H + (jsl ? JSL_NOTE_H : 0);
+  const need = 6 + REV_HEAD_H + REV_ROW_H * revisionRows(po).length + signH(po) + (jsl ? JSL_NOTE_H : 0);
   y = ensure(doc, po, company, y, need);
   y = drawRevisionLog(doc, po, y + 4);
   y = drawSignatures(doc, po, company, y);

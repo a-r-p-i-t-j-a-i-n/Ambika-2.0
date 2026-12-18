@@ -41,6 +41,8 @@ import { PO_FORMAT_LABEL } from "./poTerms";
 import MdSignatureStampDialog from "../approvals/MdSignatureStampDialog";
 import { isMdUser } from "../approvals/mdApprovalMeta";
 import usePermission from "../../../hooks/usePermission";
+import useSigningLocation from "../approvals/signingLocation/useSigningLocation";
+import SigningLocationPreview from "../approvals/signingLocation/SigningLocationPreview";
 
 /**
  * Review and approve / reject a draft Vendor PO (Step 1.4A).
@@ -198,22 +200,28 @@ const ItemRow = ({ it, jsl, first }) => {
 
 // The saved PO's PDF as approving it prints it — signature + stamp included when
 // this user may decide it (`signed`). Blob URL, released on close.
-const usePoPdf = (po, ready) => {
+// `locBody` ({ locationToken } | { locationSkipped }) shows the place being signed from; a new
+// one re-renders the preview.
+const usePoPdf = (po, ready, locBody, onSigned) => {
   const [previewPdf] = useApprovalPreviewPurchaseOrderPdfMutation();
   const [state, setState] = useState({ url: "", error: "", loading: true, signed: false });
   const [attempt, setAttempt] = useState(0);
-  const key = ready ? `${po?._id}:${po?.updatedAt || ""}:${attempt}` : "";
+  const locKey = locBody?.locationToken || (locBody?.locationSkipped ? "skip" : "");
+  const key = ready ? `${po?._id}:${po?.updatedAt || ""}:${attempt}:${locKey}` : "";
   useEffect(() => {
     if (!key) return undefined;
     let url = "";
     let live = true;
-    previewPdf(po._id)
+    previewPdf(locBody ? { id: po._id, ...locBody } : po._id)
       .unwrap()
       .then(({ blob, signed } = {}) => {
         if (!(blob instanceof Blob) || blob.type === "application/json")
           throw new Error("The preview did not return a PDF");
         url = URL.createObjectURL(blob);
-        if (live) setState({ url, error: "", loading: false, signed: Boolean(signed) });
+        if (live) {
+          setState({ url, error: "", loading: false, signed: Boolean(signed) });
+          onSigned?.(Boolean(signed));
+        }
         else URL.revokeObjectURL(url);
       })
       .catch((err) => {
@@ -262,7 +270,10 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
   const full = data?.data || null;
   const po = full || given;
   const loadFailed = !full && isError;
-  const pdf = usePoPdf(po, Boolean(full));
+  // Where the approver is, read only while they are about to sign (the preview came back signed).
+  const [willSign, setWillSign] = useState(false);
+  const loc = useSigningLocation(Boolean(full) && willSign, `PO:${given._id}`);
+  const pdf = usePoPdf(po, Boolean(full), loc.payload, setWillSign);
   const jsl = po.poFormatType === "JSL";
   const items = po.items || [];
   const indents = (
@@ -277,11 +288,19 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
   const pendingRates = items.filter((it) => it.rateChangeStatus === "PENDING");
 
   const decide = async (decision) => {
+    if (deciding) return; // one decision per click
+    if (decision === "APPROVED" && loc.stale()) {
+      loc.refresh();
+      enqueueSnackbar("Your location was refreshed — check it, then approve again", { variant: "info" });
+      return;
+    }
     try {
       const res = await approvePo({
         id: po._id,
         decision,
         remarks: remarks.trim(),
+        // Rejecting signs nothing, so only an approval carries the location.
+        ...(decision === "APPROVED" ? loc.payload || {} : {}),
       }).unwrap();
       const msg =
         decision === "REJECTED"
@@ -292,6 +311,7 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
       });
       onClose(true);
     } catch (err) {
+      if (/signing location/i.test(err?.data?.message || "")) loc.refresh();
       enqueueSnackbar(err?.data?.message || "Failed to save decision", {
         variant: "error",
       });
@@ -718,7 +738,8 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
           py: 1.5,
           gap: 1,
           borderTop: `1px solid ${LINE}`,
-          flexWrap: { xs: "wrap", sm: "nowrap" },
+          flexWrap: "wrap",
+          alignItems: "center",
         }}
       >
         {canManageSignature && (
@@ -733,7 +754,10 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
             Signature &amp; Stamp
           </Button>
         )}
-        <Box sx={{ flex: 1 }} />
+        {/* Where the approver is signing from — in the footer, so the PDF keeps its height. */}
+        <Box sx={{ flex: 1, minWidth: { sm: 360 } }}>
+          {pdf.signed && <SigningLocationPreview loc={loc} testId="po-location" />}
+        </Box>
         <Button
           onClick={() => onClose(false)}
           disabled={deciding}
@@ -762,7 +786,7 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
             )
           }
           onClick={() => decide("APPROVED")}
-          disabled={deciding || !full || pendingRates.length > 0}
+          disabled={deciding || !full || pendingRates.length > 0 || !loc.canConfirm}
           data-testid="po-approve-confirm"
         >
           Approve

@@ -1,32 +1,29 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { serialColumn } from '../components/serialNumber';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
   Box, Typography, Paper, TextField, InputAdornment, MenuItem, Autocomplete, Alert, Chip, Tooltip, IconButton, Button,
+  Popover, Badge, Select, Skeleton, Dialog, useMediaQuery,
 } from '@mui/material';
-import { DataGrid } from '@mui/x-data-grid';
 import {
-  ArrowLeft, Search, ShieldCheck, Clock, BadgeCheck, CheckCheck, Wallet, XCircle, Stamp,
-  FileCheck2, Scale, Banknote, PackageCheck, ReceiptText, FileSignature, CheckCircle2, PenTool, Eye, ExternalLink, RotateCcw,
+  ArrowLeft, Search, ShieldCheck, Wallet, Stamp, SlidersHorizontal, RotateCcw, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
+  FileCheck2, Scale, Banknote, PackageCheck, ReceiptText, FileSignature, FileText, Inbox,
 } from 'lucide-react';
 import { useSelector } from 'react-redux';
-import { useNavigate } from 'react-router-dom';
 import { useGetMdApprovalsQuery } from '../../../store/api/procurementApi';
 import MdPhaseCard from './MdPhaseCard';
 import MdSignatureStampDialog from './MdSignatureStampDialog';
-import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
-import AdaptiveFilterBar from '../components/AdaptiveFilterBar';
-import { useDebouncedSearch } from '../components/useDebouncedSearch';
-import PfmsKpiCard from '../components/PfmsKpiCard';
-import { STEP_TONES } from '../../o2d-fms/components/O2dStepCard';
-import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, pfmsCardSx, pfmsFieldLabelSx, ALL_WHEN_UNSET } from '../pfmsTheme';
-import { fmtDate, fmtTime } from './approvalMeta';
-import {
-  MD_VIEW_STATUS, MD_VIEW_STATUSES, MD_APPROVAL_PHASES, MD_PHASE_BY_KEY, fmtINR, isMdUser, isEngineRow,
-} from './mdApprovalMeta';
+import MdApprovalDetailsPanel from './MdApprovalDetailsPanel';
 import MdApprovalDetailDrawer from './MdApprovalDetailDrawer';
 import MdViewStatusChip from './MdViewStatusChip';
-import PurchaseOrderApprovalDialog from '../purchase-orders/PurchaseOrderApprovalDialog';
-import useRowNavigation, { rowNavigationGridSx } from '../common/useRowNavigation';
+import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
+import { useDebouncedSearch } from '../components/useDebouncedSearch';
+import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, ALL_WHEN_UNSET } from '../pfmsTheme';
+import { fmtDate } from './approvalMeta';
+import {
+  MD_VIEW_STATUS, MD_APPROVAL_PHASES, MD_PHASE_BY_KEY, fmtINR, isMdUser,
+} from './mdApprovalMeta';
+
+const BLUE = '#1d4ed8';
+const SELECTED_BG = '#e3eeff';
 
 // Phase → card colour + icon (fixed, so a phase keeps its look whatever is selected).
 const PHASE_LOOK = {
@@ -37,13 +34,6 @@ const PHASE_LOOK = {
   VENDOR_INVOICE:  { tone: 'cyan',   icon: ReceiptText },
   BILL_PASSING:    { tone: 'green',  icon: FileSignature },
 };
-// Short phase names for the table's chips (the full name is the chip's tooltip).
-const PHASE_SHORT = {
-  PO_APPROVAL: 'PO Approval', RATE_CHANGE: 'Rate / Unit', ADVANCE_PAYMENT: 'Advance',
-  GRN: 'GRN & QC', VENDOR_INVOICE: 'Vendor Invoice', BILL_PASSING: 'Bill Passing',
-};
-const toneOf = (phase) => STEP_TONES[PHASE_LOOK[phase]?.tone] || STEP_TONES.grey;
-
 // Column headers that say what the figure / date is once one phase is selected.
 const PHASE_HEADERS = {
   PO_APPROVAL:     { amount: 'Grand Total', date: 'PO Date' },
@@ -53,491 +43,477 @@ const PHASE_HEADERS = {
   VENDOR_INVOICE:  { amount: 'Invoice Amount', date: 'Invoice Date' },
   BILL_PASSING:    { amount: 'Payable', date: 'Voucher Date' },
 };
+const STATUS_TABS = [
+  { key: '', label: 'All', summaryKey: 'total', color: BLUE },
+  { key: 'PENDING', label: 'Pending', summaryKey: 'pending', color: MD_VIEW_STATUS.PENDING.color, chipBg: '#fef3c7' },
+  { key: 'APPROVED', label: 'Approved', summaryKey: 'approved', color: MD_VIEW_STATUS.APPROVED.color, chipBg: '#dbeafe' },
+  { key: 'REJECTED', label: 'Rejected', summaryKey: 'rejected', color: MD_VIEW_STATUS.REJECTED.color, chipBg: '#ffe4e6' },
+  { key: 'COMPLETED', label: 'Completed', summaryKey: 'completed', color: MD_VIEW_STATUS.COMPLETED.color, chipBg: '#dcfce7' },
+];
+const PAGE_SIZES = [5, 10, 25, 50, 100];
+// Adaptive pagination: a row is never shorter than ROW_MIN or taller than ROW_MAX; the rows that fit the table body are shown.
+const ROW_MIN = 48;
+const ROW_MAX = 64;
+const FALLBACK_ROW = 56;
+const DEFAULT_PHASE = MD_APPROVAL_PHASES[0].value;
 
-const RC_TYPE_LABEL = { RATE: 'Rate', UNIT: 'Unit', RATE_UNIT: 'Rate + Unit' };
-const rate = (n, unit) => (n == null ? '—' : `${fmtINR(n)}${unit ? ` / ${unit}` : ''}`);
+const RC_RATE = (n, unit) => (n == null ? '—' : `${fmtINR(n)}${unit ? ` / ${unit}` : ''}`);
 /** "₹180.00 → ₹185.00 / KG", "KG → BOX" or both — what a rate / unit change asks for. */
 const rateChangeSummary = (r) => {
   if (r?.source !== 'RATE_CHANGE') return '';
   const parts = [];
-  if (r.changeType !== 'UNIT') parts.push(`${r.oldRate == null ? '—' : rate(r.oldRate)} → ${rate(r.requestedRate, r.newUnit || r.unit)}`);
+  if (r.changeType !== 'UNIT') parts.push(`${r.oldRate == null ? '—' : RC_RATE(r.oldRate)} → ${RC_RATE(r.requestedRate, r.newUnit || r.unit)}`);
   if (r.changeType === 'UNIT' || r.changeType === 'RATE_UNIT') parts.push(`${r.oldUnit || '—'} → ${r.newUnit || r.unit || '—'}`);
   return parts.join(' · ');
 };
 
-// Column widths (fixed) / minimum widths (flex) — the columns and the
-// narrow-table fit below read the same numbers.
-const COL_W = {
-  __serial: 56, documentNumber: 150, phase: 128, changeType: 110, rcChange: 190, vendorName: 130,
-  amount: 120, documentDate: 100, requestedByName: 128, approvalStatus: 176, decidedByName: 140, action: 158,
-};
-// Narrow table: least important first. A column that steps aside is folded into
-// a neighbour (date + requester → the Reference caption, decider → the Status
-// caption), and every field is still in the row drawer.
-const NARROW_DROP_ORDER = ['requestedByName', 'documentDate', 'decidedByName', 'phase'];
-
-const sectionLabelSx = { fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', color: PFMS.sub };
-const mainSx = { fontSize: '0.8rem', lineHeight: 1.3 };
-const capSx = { fontSize: '0.7rem', color: PFMS.sub, lineHeight: 1.3 };
-const cellSx = { display: 'flex', flexDirection: 'column', justifyContent: 'center', minWidth: 0, height: '100%' };
-
-/**
- * What a row's Action button does — the existing decision path of each
- * approval, nothing new:
- *   PO, pending            Approve / Reject → PurchaseOrderApprovalDialog (server re-checks
- *                          approvers, new-vendor rule and maker-checker)
- *   MD sign-off, pending   Review & Approve → the record drawer (PDF review + SignDocumentDialog; MD only)
- *   Rate / unit change     Decide → the Purchase Approval page, where it is decided
- *   Vendor invoice         View — decided by the invoice approvers, shown for visibility
- *   anything decided       View → the record drawer
- */
-const rowAction = (row, isMd) => {
-  const pending = row.approvalStatus === 'PENDING';
-  if (pending && row.source === 'PO') return { kind: 'po', label: 'Approve / Reject', icon: CheckCircle2, variant: 'contained', color: 'success', testId: 'md-po-approve' };
-  if (pending && isEngineRow(row) && isMd) return { kind: 'drawer', label: 'Review & Approve', icon: PenTool, variant: 'contained', color: 'success', testId: 'md-row-review' };
-  if (pending && row.source === 'RATE_CHANGE') return { kind: 'navigate', label: 'Decide', icon: ExternalLink, variant: 'contained', color: 'primary', testId: 'md-row-decide' };
-  return { kind: 'drawer', label: 'View', icon: Eye, variant: 'outlined', color: 'primary', testId: 'md-row-view' };
+// One grid for header + rows. Narrow list (< 560px wide): the date folds into the vendor caption.
+const GRID_COLS = 'minmax(0, 1.7fr) 96px minmax(88px, 0.9fr) 118px';
+const GRID_COLS_NARROW = 'minmax(0, 1.5fr) minmax(80px, 0.9fr) 110px';
+const rowGridSx = {
+  display: 'grid', gridTemplateColumns: GRID_COLS, alignItems: 'center', columnGap: 1.5, px: 1.5,
+  '@container (max-width: 560px)': { gridTemplateColumns: GRID_COLS_NARROW, '& .mda-date': { display: 'none' } },
 };
 
+const FilterField = ({ children }) => <Box sx={{ minWidth: 0 }}>{children}</Box>;
+
 /**
- * MD Approval — ONE dashboard for every Purchase FMS approval: the overall and
- * per-phase KPI cards, one filter section, and one table (GET /approvals),
- * which already merges PO approvals, rate / unit changes and vendor invoices
- * (read from their own records) with the MD's sign-offs on GRN, PI advance
- * and Bill Passing vouchers (the Digital Approval engine). Every card and
- * filter narrows that same table; each row carries its own Approve / Reject
- * or View action.
+ * MD Approval — master-detail split view of every Purchase FMS approval.
+ *
+ *   header · phase selector (pending counts) ·
+ *   [ list panel: status tabs, search + Filters, table, pager | details panel ]
+ *
+ * Data is the one GET /approvals query (which already merges PO approvals, rate /
+ * unit changes and vendor invoices with the MD's sign-offs on GRN, PI advance and
+ * Bill Passing vouchers). The phase selector, status tabs, filters and pager all
+ * narrow that same query on the server, so counts always belong to the selected
+ * phase and never to the current page. A row only SELECTS a record — it is the
+ * details panel's actions that open the existing approval flows.
  *
  * Rendered by the Purchase FMS hub at /purchase-fms/md-approvals, for MD users
  * only; GET /approvals is MD-only on the server as well.
  */
 const MdApprovalList = ({ onBack } = {}) => {
-  const navigate = useNavigate();
-  const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
-  const [searchInput, setSearchInput, search, resetSearch] = useDebouncedSearch('');
   const isMd = useSelector((s) => isMdUser(s.auth.user));
-  const [signatureOpen, setSignatureOpen] = useState(false);
+  const split = useMediaQuery('(min-width:1100px)');
+  // Desktop with a usable height: the dashboard fills the window exactly (no page scroll) and the
+  // table shows as many whole rows as its body can hold. Otherwise it flows and scrolls naturally.
+  const fit = useMediaQuery('(min-width:1100px) and (min-height:560px)');
+  const [page, setPage] = useState(0);
+  const [pageMode, setPageMode] = useState('auto'); // 'auto' | a fixed page size
+  const [fitRows, setFitRows] = useState(0);
+  const [rowH, setRowH] = useState(FALLBACK_ROW);
+  const [fitH, setFitH] = useState(null);
+  const rootRef = useRef(null);
+  const bodyRef = useRef(null);
+  const fitRowsRef = useRef(0);
+  const auto = fit && pageMode === 'auto';
+  const pageSize = auto ? fitRows : (pageMode === 'auto' ? 10 : pageMode);
+  const pagination = { page, pageSize: pageSize || 10 };
+
+  // Page height = what is really left below the page's own top edge (measured, so the
+  // application chrome above it — whatever its height — is accounted for).
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!fit || !el) { setFitH(null); return undefined; }
+    const measure = () => {
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      setFitH(Math.max(480, Math.floor(document.documentElement.clientHeight - top)));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    const ro = new ResizeObserver(measure);
+    ro.observe(document.body);
+    return () => { window.removeEventListener('resize', measure); ro.disconnect(); };
+  }, [fit]);
+
+  // Whole rows that fit the table body. Changing the count keeps the first visible record in view
+  // (no jump back to page 1) and only fires when the number really changes.
+  const applyFit = useCallback((n) => {
+    const prev = fitRowsRef.current;
+    if (n === prev) return;
+    fitRowsRef.current = n;
+    setFitRows(n);
+    if (prev) setPage((p) => Math.floor((p * prev) / n));
+  }, []);
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!auto || !el) { setRowH(FALLBACK_ROW); return undefined; }
+    let t;
+    const measure = () => {
+      const h = el.clientHeight;
+      if (h <= 0) return;
+      const n = Math.max(1, Math.floor(h / ROW_MIN));
+      setRowH(Math.min(ROW_MAX, Math.floor(h / n)));
+      applyFit(n);
+    };
+    measure();
+    const ro = new ResizeObserver(() => { clearTimeout(t); t = setTimeout(measure, 120); });
+    ro.observe(el);
+    return () => { ro.disconnect(); clearTimeout(t); };
+  }, [auto, applyFit]);
+  const [searchInput, setSearchInput, search, resetSearch] = useDebouncedSearch('');
   const [statusFilter, setStatusFilter] = useState('');
-  // The approval phase (PO Approval, Bill Passing …) — set by the phase cards or the Module filter.
-  const [moduleFilter, setModuleFilter] = useState('');
+  // The approval phase (PO Approval, Bill Passing …) — set by the phase selector or the Module filter.
+  const [moduleFilter, setModuleFilter] = useState(DEFAULT_PHASE);
   const [vendorFilter, setVendorFilter] = useState(null);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [selected, setSelected] = useState(null);
-  const [poDecide, setPoDecide] = useState(null); // { _id } of the PO being approved / rejected
-  // The table's own width (sidebar open / closed, any screen) — drives which columns fit.
-  const tableRef = useRef(null);
-  const [tableWidth, setTableWidth] = useState(0);
-  useEffect(() => {
-    const el = tableRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(([entry]) => setTableWidth(Math.floor(entry.contentRect.width)));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  const rowNav = useRowNavigation({ onOpen: setSelected });
+  const [selectedId, setSelectedId] = useState(null);
+  const [detailsOpen, setDetailsOpen] = useState(false); // small screens: full-screen details
+  const [expanded, setExpanded] = useState(null);
+  const [signatureOpen, setSignatureOpen] = useState(false);
+  const [filterAnchor, setFilterAnchor] = useState(null);
 
-  const resetPage = () => setPaginationModel((m) => ({ ...m, page: 0 }));
+  const resetPage = () => setPage(0);
   const onFilterChange = (setter) => (value) => { setter(value); resetPage(); };
 
-  // "Filters" covers Module, Vendor, From and To — Search and Status stay visible.
-  const secondaryCount = [moduleFilter, vendorFilter, from, to].filter(Boolean).length;
-  const clearSecondary = () => { setModuleFilter(''); setVendorFilter(null); setFrom(''); setTo(''); resetPage(); };
-  const anyFilterActive = Boolean(search || statusFilter || secondaryCount);
-  const clearAll = () => { resetSearch(); setStatusFilter(''); clearSecondary(); };
+  // Advanced filters (Filters popover): Module / Phase, Vendor, From, To. Search and Status stay visible.
+  const advancedCount = [vendorFilter, from, to].filter(Boolean).length + (moduleFilter ? 0 : 1);
+  const anyFilterActive = Boolean(search || statusFilter || vendorFilter || from || to);
+  const clearAdvanced = () => { setVendorFilter(null); setFrom(''); setTo(''); setModuleFilter(DEFAULT_PHASE); resetPage(); };
+  const clearAll = () => { resetSearch(); setStatusFilter(''); clearAdvanced(); };
 
-  const { data, isLoading, isFetching } = useGetMdApprovalsQuery({
-    page: paginationModel.page + 1,
-    limit: paginationModel.pageSize,
+  const {
+    data, currentData, isLoading, isFetching, isError, refetch,
+  } = useGetMdApprovalsQuery({
+    page: page + 1,
+    limit: pagination.pageSize,
     search: search || undefined,
     status: statusFilter || undefined,
     phase: moduleFilter || undefined,
     vendor: vendorFilter || undefined,
     ...(from ? { from: `${from}T00:00:00` } : {}),
     ...(to ? { to: `${to}T23:59:59` } : {}),
-  }, { refetchOnMountOrArgChange: true });
-  const rows = data?.data?.rows || [];
-  const summary = data?.data?.summary || {};
-  const phaseCounts = Object.fromEntries((data?.data?.phases || []).map((p) => [p.key, p]));
-  const vendors = data?.data?.vendors || [];
-  const total = data?.meta?.total || 0;
+  }, { refetchOnMountOrArgChange: true, skip: auto && !fitRows });
+  // Rows come from the CURRENT arguments only (never a previous phase / page's rows);
+  // counts may briefly keep the previous figures while a new query loads.
+  const rows = currentData?.data?.rows || [];
+  const listLoading = isLoading || (isFetching && !currentData) || (auto && !fitRows);
+  const summary = (currentData || data)?.data?.summary || {};
+  const phaseCounts = Object.fromEntries(((currentData || data)?.data?.phases || []).map((p) => [p.key, p]));
+  const vendors = (currentData || data)?.data?.vendors || [];
+  const total = currentData?.meta?.total ?? data?.meta?.total ?? 0;
+  const lastPage = Math.max(0, Math.ceil(total / pagination.pageSize) - 1);
 
-  const toggleStatus = (s) => onFilterChange(setStatusFilter)(statusFilter === s ? '' : s);
-  const togglePhase = (p) => onFilterChange(setModuleFilter)(moduleFilter === p ? '' : p);
-  const activePhase = MD_APPROVAL_PHASES.find((p) => p.value === moduleFilter);
+  // Header count: every approval across the five phases (falls back to the selected phase's total).
+  const overall = MD_APPROVAL_PHASES.reduce((n, p) => n + (phaseCounts[p.value]?.total || 0), 0) || summary.total || 0;
+  const activePhase = MD_PHASE_BY_KEY[moduleFilter];
   const headers = PHASE_HEADERS[moduleFilter] || { amount: 'Amount', date: 'Date' };
-  const rateChangeView = moduleFilter === 'RATE_CHANGE';
 
-  const runAction = (row) => {
-    const a = rowAction(row, isMd);
-    if (a.kind === 'po') setPoDecide({ _id: row.documentId });
-    else if (a.kind === 'navigate') navigate(row.detailPath);
-    else setSelected(row);
-  };
-
-  // Columns for the selected phase, then — when the table is narrower than
-  // their widths (laptop screens, sidebar open) — the lower-priority ones step
-  // aside instead of the table scrolling sideways. Phones keep every column and
-  // scroll inside the table.
-  const phaseVisibility = {
-    phase: !moduleFilter, // one phase selected → its name is in the table title
-    changeType: rateChangeView,
-    rcChange: rateChangeView,
-  };
-  const narrowHidden = new Set();
-  if (tableWidth >= 600) {
-    let shown = Object.keys(COL_W).filter((k) => phaseVisibility[k] !== false);
-    const need = () => shown.reduce((sum, k) => sum + COL_W[k], 0);
-    for (const field of NARROW_DROP_ORDER) {
-      if (need() <= tableWidth - 2) break;
-      if (!shown.includes(field)) continue;
-      narrowHidden.add(field);
-      shown = shown.filter((k) => k !== field);
-    }
+  // The page vanished under us (last row of the last page was decided) → step back.
+  if (currentData && !isFetching && rows.length === 0 && total > 0 && pagination.page > lastPage) {
+    setPage(lastPage);
   }
-  const columnVisibilityModel = { ...phaseVisibility, ...Object.fromEntries([...narrowHidden].map((k) => [k, false])) };
 
-  const columns = [
-    serialColumn({ width: COL_W.__serial }),
-    { field: 'documentNumber', headerName: 'Reference No.', flex: 1.1, minWidth: COL_W.documentNumber,
-      renderCell: (p) => (
-        <Box sx={cellSx}>
-          <Typography noWrap sx={{ ...mainSx, fontWeight: 700, color: 'primary.main' }}>{p.value || '—'}</Typography>
-          {(() => {
-            const caption = [
-              narrowHidden.has('documentDate') && fmtDate(p.row.documentDate || p.row.requestedAt),
-              p.row.source === 'RATE_CHANGE' ? [p.row.itemName, p.row.poRef].filter(Boolean).join(' · ') : p.row.documentLabel,
-              narrowHidden.has('requestedByName') && p.row.requestedByName && `by ${p.row.requestedByName}`,
-            ].filter(Boolean).join(' · ');
-            return <Typography noWrap sx={capSx} title={caption}>{caption}</Typography>;
-          })()}
-        </Box>
-      ) },
-    { field: 'phase', headerName: 'Approval Phase', flex: 0.9, minWidth: COL_W.phase, sortable: false,
-      renderCell: (p) => {
-        const ph = MD_PHASE_BY_KEY[p.value];
-        const tone = toneOf(p.value);
-        return (
-          <Box sx={{ ...cellSx, alignItems: 'flex-start' }}>
-            <Chip size="small" label={ph ? `${ph.code} · ${PHASE_SHORT[p.value] || ph.label}` : p.row.module} title={ph ? `${ph.code} ${ph.label}` : p.row.module}
-              data-testid="md-row-phase" data-phase={p.value}
-              sx={{ height: 22, maxWidth: '100%', fontSize: '0.68rem', fontWeight: 700, bgcolor: tone.bg, color: tone.accent, border: `1px solid ${tone.border}` }} />
-          </Box>
-        );
-      } },
-    // Rate / unit change only (shown when that phase is selected): what is asked.
-    { field: 'changeType', headerName: 'Change', width: COL_W.changeType, sortable: false,
-      renderCell: (p) => <Box sx={cellSx}><Typography noWrap sx={mainSx}>{RC_TYPE_LABEL[p.value] || '—'}</Typography></Box> },
-    { field: 'rcChange', headerName: 'Old → New', flex: 1, minWidth: COL_W.rcChange, sortable: false,
-      valueGetter: (_v, row) => rateChangeSummary(row),
-      renderCell: (p) => <Box sx={cellSx}><Typography noWrap sx={{ ...mainSx, fontWeight: 600 }} title={p.value}>{p.value || '—'}</Typography></Box> },
-    { field: 'vendorName', headerName: 'Vendor', flex: 1, minWidth: COL_W.vendorName,
-      renderCell: (p) => <Box sx={cellSx}><Typography noWrap sx={mainSx} title={p.value}>{p.value || '—'}</Typography></Box> },
-    { field: 'amount', headerName: headers.amount, width: COL_W.amount, align: 'right', headerAlign: 'right',
-      renderCell: (p) => {
-        const change = !rateChangeView && rateChangeSummary(p.row);
-        return (
-          <Box sx={{ ...cellSx, alignItems: 'flex-end' }}>
-            <Typography sx={{ ...mainSx, fontWeight: 700 }}>{fmtINR(p.value)}</Typography>
-            {change && <Typography noWrap sx={{ ...capSx, maxWidth: '100%' }} title={change}>{change}</Typography>}
-          </Box>
-        );
-      } },
-    { field: 'documentDate', headerName: headers.date, width: COL_W.documentDate,
-      valueGetter: (_v, row) => row.documentDate || row.requestedAt,
-      renderCell: (p) => <Box sx={cellSx}><Typography noWrap sx={mainSx}>{fmtDate(p.value)}</Typography></Box> },
-    { field: 'requestedByName', headerName: 'Requested By', width: COL_W.requestedByName,
-      renderCell: (p) => (
-        <Box sx={cellSx}>
-          <Typography noWrap sx={mainSx}>{p.value || '—'}</Typography>
-          <Typography noWrap sx={capSx}>{fmtDate(p.row.requestedAt)}</Typography>
-        </Box>
-      ) },
-    { field: 'approvalStatus', headerName: 'Approval Status', width: COL_W.approvalStatus, sortable: false,
-      renderCell: (p) => (
-        <Box sx={{ ...cellSx, alignItems: 'flex-start', gap: 0.25 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, maxWidth: '100%' }}>
-            <MdViewStatusChip status={p.value} />
-            {p.row.newVendor && p.value === 'PENDING' && (
-              <Chip size="small" label="New vendor" sx={{ height: 20, fontSize: '0.62rem', fontWeight: 700, bgcolor: '#ede9fe', color: '#6d28d9' }} />
-            )}
-            {isEngineRow(p.row) && p.row.gatesPayment && p.value === 'PENDING' && (
-              <Tooltip title="Payment on hold — payment for this document waits for MD approval">
-                <Chip size="small" icon={<Wallet size={11} />} label="On hold" data-testid="md-row-payment-hold"
-                  sx={{ height: 20, fontSize: '0.62rem', fontWeight: 700, bgcolor: '#fee2e2', color: '#b91c1c', '& .MuiChip-icon': { color: '#b91c1c' } }} />
-              </Tooltip>
-            )}
-          </Box>
-          {(() => {
-            const caption = narrowHidden.has('decidedByName') && p.row.decidedByName
-              ? `by ${p.row.decidedByName} · ${p.row.workflowLabel || ''}` : p.row.workflowLabel;
-            return <Typography noWrap sx={{ ...capSx, maxWidth: '100%' }} title={caption}>{caption}</Typography>;
-          })()}
-        </Box>
-      ) },
-    { field: 'decidedByName', headerName: 'Decided By', width: COL_W.decidedByName, sortable: false,
-      renderCell: (p) => {
-        const at = p.row.decidedAt || p.row.signedAt;
-        return (
-          <Box sx={cellSx}>
-            <Typography noWrap sx={mainSx}>{p.value || '—'}</Typography>
-            {p.value && at && <Typography noWrap sx={capSx}>{`${fmtDate(at)}, ${fmtTime(at)}`}</Typography>}
-          </Box>
-        );
-      } },
-    { field: 'action', headerName: 'Action', width: COL_W.action, resizable: false, sortable: false, align: 'right', headerAlign: 'right',
-      renderCell: (p) => {
-        const a = rowAction(p.row, isMd);
-        const Icon = a.icon;
-        return (
-          <Box sx={{ ...cellSx, alignItems: 'flex-end' }}>
-            <Button size="small" variant={a.variant} color={a.color} startIcon={<Icon size={14} />}
-              data-testid={a.testId} data-row-id={p.row._id}
-              aria-label={`${a.label} ${p.row.documentNumber || ''}`.trim()}
-              onClick={(e) => { e.stopPropagation(); runAction(p.row); }}
-              sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 1.25, fontSize: '0.75rem', bgcolor: a.variant === 'outlined' ? PFMS.surface : undefined }}>
-              {a.label}
-            </Button>
-          </Box>
-        );
-      } },
-  ];
-  // What the one table is showing right now (cards + filters), with a reset.
-  const scopeChips = [
-    activePhase && { key: 'phase', label: `${activePhase.code} ${activePhase.label}`, onDelete: () => togglePhase(activePhase.value) },
-    statusFilter && { key: 'status', label: MD_VIEW_STATUS[statusFilter].label, onDelete: () => onFilterChange(setStatusFilter)('') },
-    vendorFilter && { key: 'vendor', label: `Vendor: ${vendorFilter}`, onDelete: () => onFilterChange(setVendorFilter)(null) },
-    (from || to) && { key: 'dates', label: `${from ? fmtDate(from) : '…'} – ${to ? fmtDate(to) : '…'}`, onDelete: () => { setFrom(''); setTo(''); resetPage(); } },
-    search && { key: 'search', label: `“${search}”`, onDelete: () => { resetSearch(); resetPage(); } },
-  ].filter(Boolean);
+  // Selection is by record id. A selection that is not in the list any more (filter, page,
+  // phase, a decision) falls back to the first record, so the panel never shows a stale one.
+  const selectedRow = rows.find((r) => r._id === selectedId) || rows[0] || null;
+  const selectRow = (r, open) => { setSelectedId(r._id); if (open) setDetailsOpen(true); };
+  const onRowKeyDown = (e, r, i) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectRow(r, !split); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const next = rows[i + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (!next) return;
+    selectRow(next, false);
+    e.currentTarget.parentElement?.querySelector(`[data-row-id="${next._id}"]`)?.focus();
+  };
+
+  const scopeLabel = activePhase ? activePhase.label : 'All Approvals';
+  const showFrom = total === 0 ? 0 : pagination.page * pagination.pageSize + 1;
+  const showTo = Math.min(total, (pagination.page + 1) * pagination.pageSize);
+  const pageNumbers = (() => {
+    const pages = lastPage + 1;
+    const start = Math.max(0, Math.min(pagination.page - 1, pages - 3));
+    return Array.from({ length: Math.min(3, pages) }, (_, i) => start + i);
+  })();
+  const goPage = (p) => setPage(Math.min(Math.max(p, 0), lastPage));
+
+  const pagerBtnSx = (activeBtn) => ({
+    minWidth: 32, width: 32, height: 32, p: 0, borderRadius: '8px', border: `1px solid ${activeBtn ? BLUE : PFMS.line}`,
+    bgcolor: activeBtn ? BLUE : '#fff', color: activeBtn ? '#fff' : PFMS.ink, fontWeight: 700, fontSize: '0.85rem',
+    '&:hover': { bgcolor: activeBtn ? BLUE : '#f1f5f9' }, '&.Mui-disabled': { color: PFMS.faint, bgcolor: '#f8fafc' },
+  });
+
+  const detailsPanel = selectedRow && (
+    <MdApprovalDetailsPanel key={selectedRow._id} row={selectedRow} onExpand={() => setExpanded(selectedRow)}
+      onClose={split ? undefined : () => setDetailsOpen(false)} />
+  );
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, ...pfmsPageSx }}>
+    <Box ref={rootRef} data-testid="md-dashboard" data-fit={fit ? 'true' : 'false'}
+      sx={{ display: 'flex', flexDirection: 'column', gap: 1, ...pfmsPageSx, p: { xs: 1.5, md: 1.5 }, boxSizing: 'border-box',
+        ...(fit ? { height: fitH || undefined, minHeight: 0, overflow: 'hidden' } : {}) }}>
       {/* Header */}
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexShrink: 0 }}>
         {onBack && (
           <Tooltip title="Back">
             <IconButton aria-label="Back" onClick={onBack} data-testid="md-approval-back"
-              sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}`, width: 38, height: 38, flexShrink: 0 }}>
+              sx={{ bgcolor: PFMS.surface, border: `1px solid ${PFMS.line}`, width: 36, height: 36, flexShrink: 0 }}>
               <ArrowLeft size={18} />
             </IconButton>
           </Tooltip>
         )}
         <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Typography sx={{ ...pfmsTitleSx, display: 'flex', alignItems: 'center', gap: 1 }}>
-            <ShieldCheck size={18} color="#b45309" /> MD Approval ({summary.total || 0})
+          <Typography sx={{ ...pfmsTitleSx, fontSize: '1.25rem', display: 'flex', alignItems: 'center', gap: 1 }}>
+            <ShieldCheck size={20} color="#b45309" /> MD Approval ({overall})
           </Typography>
-          <Typography sx={{ ...pfmsSubtitleSx, mt: 0.25 }}>
+          <Typography noWrap title="Every approval across Purchase FMS in one table. Work continues while an approval is pending — only payment waits for it." sx={{ ...pfmsSubtitleSx, mt: 0.25, fontSize: '0.8rem' }}>
             Every approval across Purchase FMS in one table. Work continues while an approval is pending — only payment waits for it.
           </Typography>
         </Box>
         {isMd && (
           <Button size="small" variant="outlined" startIcon={<Stamp size={15} />} onClick={() => setSignatureOpen(true)}
-            data-testid="md-signature-stamp-open" sx={{ flexShrink: 0, whiteSpace: 'nowrap', bgcolor: PFMS.surface }}>
+            data-testid="md-signature-stamp-open"
+            sx={{ flexShrink: 0, whiteSpace: 'nowrap', bgcolor: PFMS.surface, color: BLUE, borderColor: '#93b4f0', fontWeight: 700, textTransform: 'none', height: 36, px: 2 }}>
             <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>Signature &amp; Stamp</Box>
             <Box component="span" sx={{ display: { xs: 'inline', sm: 'none' } }}>Sign</Box>
           </Button>
         )}
       </Box>
 
-      {/* Overview — each card filters the table by its status (within the selected phase). */}
-      <Box>
-        <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, mb: 0.75, flexWrap: 'wrap' }}>
-          <Typography component="h2" sx={sectionLabelSx}>Overview</Typography>
-          <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }} data-testid="md-overview-scope">
-            {activePhase ? `${activePhase.code} ${activePhase.label}` : 'All phases'}
-          </Typography>
-        </Box>
-        <Box data-testid="md-overview-cards" sx={{
-          display: 'grid', gap: 1.5,
-          gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))', lg: 'repeat(5, minmax(0, 1fr))' },
-          // Phone: the fifth card takes the full row instead of sitting alone.
-          '& > :last-child': { gridColumn: { xs: 'span 2', sm: 'auto' } },
-        }}>
-          <PfmsKpiCard icon={<ShieldCheck size={20} />} label="Total Approvals" value={summary.total} color="#2563eb"
-            active={!statusFilter} onClick={() => onFilterChange(setStatusFilter)('')} />
-          <PfmsKpiCard icon={<Clock size={20} />} label="Pending" value={summary.pending} color={MD_VIEW_STATUS.PENDING.color}
-            active={statusFilter === 'PENDING'} onClick={() => toggleStatus('PENDING')} />
-          <PfmsKpiCard icon={<BadgeCheck size={20} />} label="Approved" value={summary.approved} color={MD_VIEW_STATUS.APPROVED.color}
-            active={statusFilter === 'APPROVED'} onClick={() => toggleStatus('APPROVED')} />
-          <PfmsKpiCard icon={<XCircle size={20} />} label="Rejected" value={summary.rejected} color={MD_VIEW_STATUS.REJECTED.color}
-            active={statusFilter === 'REJECTED'} onClick={() => toggleStatus('REJECTED')} />
-          <PfmsKpiCard icon={<CheckCheck size={20} />} label="Completed" value={summary.completed} color={MD_VIEW_STATUS.COMPLETED.color}
-            active={statusFilter === 'COMPLETED'} onClick={() => toggleStatus('COMPLETED')} />
-        </Box>
-      </Box>
-
-      {/* Phase cards — one per Purchase FMS approval phase; a card filters the table to it. */}
-      <Box>
-        <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, mb: 0.5, flexWrap: 'wrap' }}>
-          <Typography component="h2" sx={sectionLabelSx}>By approval phase</Typography>
-          <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>
-            {statusFilter ? `Showing ${MD_VIEW_STATUS[statusFilter].label.toLowerCase()} counts` : 'Showing totals'} · click a phase to filter the table
-          </Typography>
-          {activePhase && (
-            <Chip size="small" label={`Clear phase: ${activePhase.label}`}
-              onClick={() => togglePhase(activePhase.value)} onDelete={() => togglePhase(activePhase.value)}
-              data-testid="md-phase-clear" sx={{ height: 22, fontSize: '0.68rem', fontWeight: 700 }} />
-          )}
-        </Box>
-        <Box data-testid="md-phase-cards" sx={{
-          display: 'grid', gap: 1, alignItems: 'stretch',
-          // Desktop: 3 per row (two compact rows); tablet: 2. Phone: one swipeable row, so six
-          // cards don't push the table a screen and a half down. Cards in a row share one height.
-          // Equal-width cards: all five phases share ONE row whenever each card can stay >=190px wide (sidebar open or closed);
-          // narrower areas wrap to 4 / 3 / 2 per row instead of leaving a lone card with empty space beside it.
-          gridTemplateColumns: { sm: 'repeat(auto-fill, minmax(max(190px, calc((100% - 32px) / 5)), 1fr))' },
-          gridAutoFlow: { xs: 'column', sm: 'row' },
-          gridAutoColumns: { xs: '82%', sm: 'auto' },
-          overflowX: { xs: 'auto', sm: 'visible' },
-          scrollSnapType: { xs: 'x mandatory', sm: 'none' },
-          pb: { xs: 0.5, sm: 0 },
-          '& > *': { scrollSnapAlign: 'start' },
-        }}>
-          {MD_APPROVAL_PHASES.map((p) => (
-            <MdPhaseCard key={p.value} phase={p} counts={phaseCounts[p.value]} statusFilter={statusFilter}
-              active={moduleFilter === p.value} onClick={() => togglePhase(p.value)}
-              toneName={PHASE_LOOK[p.value]?.tone} icon={PHASE_LOOK[p.value]?.icon} />
-          ))}
-        </Box>
+      {/* Phase selector — pending count per phase */}
+      <Box data-testid="md-phase-cards" sx={{
+        flexShrink: 0, display: 'grid', gap: 1, alignItems: 'stretch',
+        gridTemplateColumns: { sm: 'repeat(auto-fit, minmax(168px, 1fr))' },
+        gridAutoFlow: { xs: 'column', sm: 'row' },
+        gridAutoColumns: { xs: '72%', sm: 'auto' },
+        overflowX: { xs: 'auto', sm: 'visible' },
+        scrollSnapType: { xs: 'x mandatory', sm: 'none' },
+        '& > *': { scrollSnapAlign: 'start' },
+      }}>
+        {MD_APPROVAL_PHASES.map((p) => (
+          <MdPhaseCard key={p.value} phase={p} counts={phaseCounts[p.value]}
+            active={moduleFilter === p.value} onClick={() => onFilterChange(setModuleFilter)(p.value)}
+            toneName={PHASE_LOOK[p.value]?.tone} icon={PHASE_LOOK[p.value]?.icon} />
+        ))}
       </Box>
 
       {summary.paymentBlocked > 0 && (
-        <Alert severity="warning" icon={<Wallet size={18} />} sx={{ borderRadius: '8px', py: 0.25 }}>
+        <Alert severity="warning" icon={<Wallet size={18} />} sx={{ flexShrink: 0, borderRadius: '8px', py: 0, '& .MuiAlert-message': { py: 0.5 }, '& .MuiAlert-icon': { py: 0.75 } }}>
           <b>{summary.paymentBlocked}</b> payment{summary.paymentBlocked === 1 ? '' : 's'} cannot be made until you approve {summary.paymentBlocked === 1 ? 'it' : 'them'}.
         </Alert>
       )}
 
-      {/* Filters — the one filter section; every card above sets the same filters. */}
-      <Paper sx={{ ...pfmsCardSx, p: 1.25 }}>
-        <AdaptiveFilterBar
-          pinned={[
-            { key: 'search', minWidth: 220, node: (
-              <Box sx={{ flex: { xs: '1 1 100%', sm: '1 1 220px' }, minWidth: 0 }}>
-                <Typography component="label" htmlFor="mda-search" sx={pfmsFieldLabelSx}>Search</Typography>
-                <TextField id="mda-search" size="small" fullWidth placeholder="Search reference / vendor / item / requested by…"
-                  value={searchInput} onChange={(e) => { setSearchInput(e.target.value); resetPage(); }}
-                  InputProps={{ startAdornment: <InputAdornment position="start"><Search size={16} color={PFMS.faint} /></InputAdornment> }} />
-              </Box>
-            ) },
-            { key: 'status', minWidth: 170, node: (
-              <Box sx={{ flex: '0 1 170px', minWidth: 140 }}>
-                <Typography component="label" htmlFor="mda-status" sx={pfmsFieldLabelSx}>Status</Typography>
-                <TextField id="mda-status" size="small" select fullWidth value={statusFilter}
-                  SelectProps={ALL_WHEN_UNSET} onChange={(e) => onFilterChange(setStatusFilter)(e.target.value)}>
-                  <MenuItem value="">All</MenuItem>
-                  {MD_VIEW_STATUSES.map((s) => <MenuItem key={s} value={s}>{MD_VIEW_STATUS[s].label}</MenuItem>)}
-                </TextField>
-              </Box>
-            ) },
-          ]}
-          items={[
-            {
-              key: 'module', width: 210, active: Boolean(moduleFilter),
-              node: (
-                <Box sx={{ flex: '0 1 210px', minWidth: 180 }}>
-                  <TextField size="small" select fullWidth label="Module / Phase" value={moduleFilter}
-                    SelectProps={ALL_WHEN_UNSET} InputLabelProps={{ shrink: true }}
-                    onChange={(e) => onFilterChange(setModuleFilter)(e.target.value)}>
-                    <MenuItem value="">All</MenuItem>
-                    {MD_APPROVAL_PHASES.map((m) => <MenuItem key={m.value} value={m.value}>{m.label}</MenuItem>)}
-                  </TextField>
-                </Box>
-              ),
-            },
-            {
-              key: 'vendor', width: 200, active: Boolean(vendorFilter),
-              node: (
-                <Box sx={{ flex: '0 1 200px', minWidth: 180 }}>
-                  <Autocomplete size="small" fullWidth options={vendors} value={vendorFilter}
-                    onChange={(_e, v) => onFilterChange(setVendorFilter)(v)}
-                    renderInput={(params) => <TextField {...params} label="Vendor" />} />
-                </Box>
-              ),
-            },
-            {
-              key: 'from', width: 150, active: Boolean(from),
-              node: (
-                <Box sx={{ flex: '0 1 150px', minWidth: 132 }}>
-                  <DateInputDDMMYYYY size="small" label="From" fullWidth value={from} onChange={onFilterChange(setFrom)} sx={{ width: '100%' }} />
-                </Box>
-              ),
-            },
-            {
-              key: 'to', width: 150, active: Boolean(to),
-              node: (
-                <Box sx={{ flex: '0 1 150px', minWidth: 132 }}>
-                  <DateInputDDMMYYYY size="small" label="To" fullWidth value={to} onChange={onFilterChange(setTo)} sx={{ width: '100%' }} />
-                </Box>
-              ),
-            },
-          ]}
-          onClearSecondary={clearSecondary}
-          onClearAll={clearAll}
-          anyActive={anyFilterActive}
-        />
-      </Paper>
+      {/* Master – detail */}
+      <Box data-testid="md-split" sx={{ display: 'grid', gap: 1.5, alignItems: fit ? 'stretch' : 'start', gridTemplateColumns: split ? 'minmax(0, 1.28fr) minmax(0, 1fr)' : 'minmax(0, 1fr)',
+        ...(fit ? { flex: 1, minHeight: 0, gridTemplateRows: 'minmax(0, 1fr)' } : {}) }}>
+        {/* LIST PANEL */}
+        <Paper variant="outlined" data-testid="md-approvals-table" sx={{ borderRadius: '10px', borderColor: PFMS.line, bgcolor: '#fff', containerType: 'inline-size', minWidth: 0, display: 'flex', flexDirection: 'column', ...(fit ? { minHeight: 0, overflow: 'hidden' } : {}) }}>
+          <Box sx={{ px: 2, pt: 1.25, pb: 1.25, flexShrink: 0 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mb: 0.75 }}>
+              <Box sx={{ color: '#0f766e', display: 'flex' }}><FileText size={24} /></Box>
+              <Typography component="h2" sx={{ fontSize: '1.2rem', fontWeight: 800, color: PFMS.ink }} data-testid="md-list-title">{scopeLabel}</Typography>
+              <Chip size="small" label={isLoading ? '…' : total} data-testid="md-table-count"
+                sx={{ height: 24, fontSize: '0.8rem', fontWeight: 800, bgcolor: '#dbeafe', color: BLUE }} />
+            </Box>
 
-      {/* The one approvals table */}
-      <Paper ref={tableRef} sx={{ ...pfmsCardSx, flexGrow: 1, minHeight: 420, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
-        data-testid="md-approvals-table" data-hidden-cols={[...narrowHidden].join(',')}>
-        {/* No title bar when nothing is filtered (the cards and the page heading already say it). With a filter on, a slim row shows the match count, the active filters and Reset. */}
-        {(scopeChips.length > 0 || anyFilterActive) && (
-        <Box sx={{ px: 1.5, py: 0.75, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', borderBottom: `1px solid ${PFMS.line}` }}>
-          <Chip size="small" label={isLoading ? '…' : total} data-testid="md-table-count"
-            sx={{ height: 20, fontSize: '0.7rem', fontWeight: 700, bgcolor: '#eff6ff', color: '#1d4ed8' }} />
-          <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', flex: '1 1 200px', minWidth: 0 }} data-testid="md-table-scope">
-            {scopeChips.map((c) => (
-              <Chip key={c.key} size="small" label={c.label} onDelete={c.onDelete} data-scope={c.key}
-                sx={{ height: 22, fontSize: '0.68rem', fontWeight: 600, maxWidth: 260 }} />
-            ))}
+            {/* Status tabs — counts are the selected phase's, from the server */}
+            <Box role="tablist" aria-label="Approval status" data-testid="md-status-tabs"
+              sx={{ display: 'flex', gap: 0.25, borderBottom: `1px solid ${PFMS.line}`, mb: 1, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
+              {STATUS_TABS.map((t) => {
+                const on = statusFilter === t.key;
+                return (
+                  <Box key={t.key || 'all'} role="tab" aria-selected={on} tabIndex={on ? 0 : -1} data-testid={`md-status-tab-${t.key || 'ALL'}`}
+                    onClick={() => onFilterChange(setStatusFilter)(t.key)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onFilterChange(setStatusFilter)(t.key); } }}
+                    sx={{
+                      display: 'flex', alignItems: 'center', gap: 0.75, px: 1.1, py: 0.6, cursor: 'pointer', whiteSpace: 'nowrap', outline: 'none',
+                      borderBottom: `3px solid ${on ? BLUE : 'transparent'}`, mb: '-1px', bgcolor: on ? '#eef4ff' : 'transparent', borderRadius: '6px 6px 0 0',
+                      color: on ? BLUE : PFMS.ink, fontWeight: on ? 800 : 600, fontSize: '0.86rem',
+                      '&:hover': { bgcolor: on ? '#eef4ff' : '#f8fafc' }, '&:focus-visible': { boxShadow: `inset 0 0 0 2px ${BLUE}` },
+                    }}>
+                    {t.label}
+                    <Box component="span" data-count={t.key || 'all'} sx={{
+                      minWidth: 22, height: 20, px: 0.75, borderRadius: '10px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: '0.74rem', fontWeight: 800, bgcolor: t.chipBg || '#dbeafe', color: t.color, fontVariantNumeric: 'tabular-nums',
+                    }}>
+                      {summary[t.summaryKey] ?? 0}
+                    </Box>
+                  </Box>
+                );
+              })}
+            </Box>
+
+            {/* Search + Filters */}
+            <Box sx={{ display: 'flex', gap: 1 }}>
+              <TextField id="mda-search" size="small" fullWidth sx={{ '& .MuiOutlinedInput-root': { height: 38 } }} placeholder="Search vendor or reference number..."
+                value={searchInput} onChange={(e) => { setSearchInput(e.target.value); resetPage(); }}
+                inputProps={{ 'aria-label': 'Search approvals', 'data-testid': 'md-search' }}
+                InputProps={{ startAdornment: <InputAdornment position="start"><Search size={17} color={PFMS.faint} /></InputAdornment> }} />
+              <Badge badgeContent={advancedCount} color="primary" invisible={!advancedCount} data-testid="md-filter-count">
+                <Button variant="outlined" startIcon={<SlidersHorizontal size={16} />} onClick={(e) => setFilterAnchor(e.currentTarget)}
+                  data-testid="md-filters-open" aria-haspopup="dialog"
+                  sx={{ height: 38, whiteSpace: 'nowrap', color: PFMS.ink, borderColor: PFMS.line, fontWeight: 700, textTransform: 'none', px: 2 }}>
+                  Filters
+                </Button>
+              </Badge>
+            </Box>
+            {anyFilterActive && (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', mt: 1 }} data-testid="md-table-scope">
+                {vendorFilter && <Chip size="small" label={`Vendor: ${vendorFilter}`} data-scope="vendor" onDelete={() => onFilterChange(setVendorFilter)(null)} sx={{ maxWidth: 240 }} />}
+                {(from || to) && <Chip size="small" label={`${from ? fmtDate(from) : '…'} – ${to ? fmtDate(to) : '…'}`} data-scope="dates" onDelete={() => { setFrom(''); setTo(''); resetPage(); }} />}
+                {search && <Chip size="small" label={`“${search}”`} data-scope="search" onDelete={() => { resetSearch(); resetPage(); }} sx={{ maxWidth: 240 }} />}
+                {statusFilter && <Chip size="small" label={MD_VIEW_STATUS[statusFilter].label} data-scope="status" onDelete={() => onFilterChange(setStatusFilter)('')} />}
+                <Button size="small" variant="text" startIcon={<RotateCcw size={14} />} onClick={clearAll} data-testid="md-table-reset"
+                  sx={{ whiteSpace: 'nowrap', textTransform: 'none' }}>
+                  Reset filters
+                </Button>
+              </Box>
+            )}
           </Box>
-          {anyFilterActive && (
-            <Button size="small" variant="text" startIcon={<RotateCcw size={14} />} onClick={clearAll} data-testid="md-table-reset"
-              sx={{ whiteSpace: 'nowrap' }}>
-              Reset filters
-            </Button>
-          )}
-        </Box>
-        )}
-        <DataGrid
-          rows={rows}
-          columns={columns}
-          columnVisibilityModel={columnVisibilityModel}
-          getRowId={(r) => r._id}
-          loading={isLoading || isFetching}
-          paginationMode="server"
-          rowCount={total}
-          paginationModel={paginationModel}
-          onPaginationModelChange={setPaginationModel}
-          {...rowNav.gridProps}
-          pageSizeOptions={[10, 25, 50, 100]}
-          disableRowSelectionOnClick
-          disableColumnMenu
-          rowHeight={58}
-          columnHeaderHeight={44}
-          localeText={{ noRowsLabel: anyFilterActive ? 'No approvals match these filters' : 'No approvals yet' }}
-          getRowClassName={(p) => `mda-row-${String(p.row.approvalStatus).toLowerCase()} ${rowNav.gridProps.getRowClassName(p)}`}
-          sx={[{
-            border: 0, flex: 1,
-            // MUI X draws the last header's resize handle 5px past the table's
-            // edge, which alone made the whole table scroll sideways.
-            '& .MuiDataGrid-columnHeader[data-field="action"] .MuiDataGrid-columnSeparator': { display: 'none' },
-            // Status colour runs down the row's left edge as well as in its chip.
-            '& .mda-row-pending': { boxShadow: `inset 3px 0 0 ${MD_VIEW_STATUS.PENDING.color}` },
-            '& .mda-row-approved': { boxShadow: `inset 3px 0 0 ${MD_VIEW_STATUS.APPROVED.color}` },
-            '& .mda-row-rejected': { boxShadow: `inset 3px 0 0 ${MD_VIEW_STATUS.REJECTED.color}` },
-            '& .mda-row-completed': { boxShadow: `inset 3px 0 0 ${MD_VIEW_STATUS.COMPLETED.color}` },
-          }, rowNavigationGridSx]}
-        />
-      </Paper>
 
+          {/* Table */}
+          <Box role="table" aria-label={`${scopeLabel} approvals`} aria-rowcount={total} sx={{ borderTop: `1px solid ${PFMS.line}`, display: 'flex', flexDirection: 'column', ...(fit ? { flex: 1, minHeight: 0 } : {}) }}>
+            <Box role="row" sx={{ ...rowGridSx, height: 36, flexShrink: 0, bgcolor: '#f1f5f9', fontSize: '0.82rem', fontWeight: 800, color: PFMS.ink }}>
+              <Box role="columnheader">Vendor &amp; reference</Box>
+              <Box role="columnheader" className="mda-date">{headers.date.replace('Date', 'date').replace('On', 'on')}</Box>
+              <Box role="columnheader" sx={{ textAlign: 'right' }}>{headers.amount}</Box>
+              <Box role="columnheader">Status</Box>
+            </Box>
+            <Box ref={bodyRef} data-testid="md-table-body" sx={{ ...(fit ? { flex: 1, minHeight: 0, overflowY: 'auto' } : {}), opacity: isFetching && currentData ? 0.65 : 1, transition: 'opacity .15s' }}>
+
+            {isError ? (
+              <Box sx={{ p: 3 }}>
+                <Alert severity="error" action={<Button color="inherit" size="small" onClick={refetch}>Retry</Button>}>
+                  Could not load approvals.
+                </Alert>
+              </Box>
+            ) : listLoading ? (
+              <Box sx={{ px: 1.5, py: 1 }} data-testid="md-list-loading">
+                {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} height={rowH - 12} sx={{ my: 0.75 }} />)}
+              </Box>
+            ) : rows.length === 0 ? (
+              <Box sx={{ py: 6, textAlign: 'center', color: PFMS.sub }} data-testid="md-list-empty">
+                <Inbox size={30} />
+                <Typography sx={{ mt: 1, fontSize: '0.9rem', fontWeight: 600 }}>
+                  {anyFilterActive ? 'No approvals match these filters' : `No ${scopeLabel} approvals yet`}
+                </Typography>
+              </Box>
+            ) : rows.map((r, i) => {
+              const on = selectedRow?._id === r._id;
+              const change = rateChangeSummary(r);
+              const caption = r.source === 'RATE_CHANGE' ? [r.documentNumber, r.itemName].filter(Boolean).join(' · ') : r.documentNumber;
+              return (
+                <Box key={r._id} role="row" aria-selected={on} tabIndex={0} data-row-id={r._id} data-selected={on ? 'true' : 'false'}
+                  data-testid="md-row" data-status={String(r.approvalStatus).toLowerCase()}
+                  onClick={() => selectRow(r, !split)} onKeyDown={(e) => onRowKeyDown(e, r, i)}
+                  sx={{
+                    ...rowGridSx, height: rowH, boxSizing: 'border-box', overflow: 'hidden', cursor: 'pointer', outline: 'none',
+                    borderTop: `1px solid ${PFMS.lineSoft}`, bgcolor: on ? SELECTED_BG : 'transparent',
+                    boxShadow: on ? `inset 4px 0 0 ${BLUE}` : 'none',
+                    '&:hover': { bgcolor: on ? SELECTED_BG : '#f8fafc' }, '&:focus-visible': { boxShadow: `inset 0 0 0 2px ${BLUE}` },
+                  }}>
+                  <Box role="cell" sx={{ minWidth: 0 }}>
+                    <Tooltip title={r.vendorName || ''} enterDelay={600}>
+                      <Typography sx={{ fontSize: '0.92rem', fontWeight: 700, color: BLUE, lineHeight: 1.3 }} noWrap>
+                        {r.vendorName || '—'}
+                      </Typography>
+                    </Tooltip>
+                    <Typography noWrap sx={{ fontSize: '0.78rem', color: PFMS.sub }} title={caption}>
+                      {caption || '—'}
+                      {r.newVendor && r.approvalStatus === 'PENDING' && <Box component="span" sx={{ ml: 0.75, color: '#6d28d9', fontWeight: 700 }}>· New vendor</Box>}
+                      <Box component="span" sx={{ display: 'none', '@container (max-width: 560px)': { display: 'inline' } }}> · {fmtDate(r.documentDate || r.requestedAt)}</Box>
+                    </Typography>
+                  </Box>
+                  <Box role="cell" className="mda-date" sx={{ fontSize: '0.86rem', color: PFMS.ink }}>{fmtDate(r.documentDate || r.requestedAt)}</Box>
+                  <Box role="cell" sx={{ textAlign: 'right', minWidth: 0 }}>
+                    <Typography noWrap sx={{ fontSize: '0.92rem', fontWeight: 800, color: BLUE, fontVariantNumeric: 'tabular-nums', lineHeight: 1.3 }} title={fmtINR(r.amount)}>{fmtINR(r.amount)}</Typography>
+                    {change && <Typography noWrap sx={{ fontSize: '0.68rem', color: PFMS.sub, lineHeight: 1.2 }} title={change}>{change}</Typography>}
+                  </Box>
+                  <Box role="cell" sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.25 }}>
+                    <MdViewStatusChip status={r.approvalStatus} />
+                  </Box>
+                </Box>
+              );
+            })}
+            </Box>
+          </Box>
+
+          {/* Pagination */}
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5, flexWrap: 'wrap', px: 1.5, py: 1, flexShrink: 0, borderTop: `1px solid ${PFMS.line}` }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <Typography sx={{ fontSize: '0.88rem', color: PFMS.ink, fontWeight: 600 }} data-testid="md-page-range">
+                {showFrom === showTo ? showFrom : `${showFrom} – ${showTo}`} of {total}
+              </Typography>
+              <Select size="small" value={!fit && pageMode === 'auto' ? 10 : pageMode} data-testid="md-page-size" inputProps={{ 'aria-label': 'Rows per page' }}
+                onChange={(e) => { setPageMode(e.target.value); setPage(0); }}
+                sx={{ height: 32, fontSize: '0.82rem' }}>
+                {fit && <MenuItem value="auto">Auto fit</MenuItem>}
+                {PAGE_SIZES.map((n) => <MenuItem key={n} value={n}>{n} / page</MenuItem>)}
+              </Select>
+            </Box>
+            <Box sx={{ display: 'flex', gap: 0.5 }} data-testid="md-pager">
+              <Button aria-label="First page" disabled={pagination.page === 0} onClick={() => goPage(0)} sx={pagerBtnSx(false)}><ChevronsLeft size={16} /></Button>
+              <Button aria-label="Previous page" disabled={pagination.page === 0} onClick={() => goPage(pagination.page - 1)} sx={pagerBtnSx(false)}><ChevronLeft size={16} /></Button>
+              {pageNumbers.map((n) => (
+                <Button key={n} aria-label={`Page ${n + 1}`} aria-current={n === pagination.page ? 'page' : undefined} onClick={() => goPage(n)} sx={pagerBtnSx(n === pagination.page)}>{n + 1}</Button>
+              ))}
+              <Button aria-label="Next page" disabled={pagination.page >= lastPage} onClick={() => goPage(pagination.page + 1)} sx={pagerBtnSx(false)}><ChevronRight size={16} /></Button>
+              <Button aria-label="Last page" disabled={pagination.page >= lastPage} onClick={() => goPage(lastPage)} sx={pagerBtnSx(false)}><ChevronsRight size={16} /></Button>
+            </Box>
+          </Box>
+        </Paper>
+
+        {/* DETAILS PANEL (large screens) */}
+        {split && (
+          <Paper variant="outlined" data-testid="md-details-card"
+            sx={{ borderRadius: '10px', borderColor: PFMS.line, bgcolor: '#fff', display: 'flex', flexDirection: 'column',
+              minHeight: 0, overflow: 'hidden', minWidth: 0 }}>
+            {listLoading ? (
+              <Box sx={{ p: 2 }}><Skeleton height={36} /><Skeleton height={90} /><Skeleton height={160} /></Box>
+            ) : selectedRow ? detailsPanel : (
+              <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', color: PFMS.sub, p: 4, textAlign: 'center' }} data-testid="md-details-empty">
+                <Box><FileText size={32} /><Typography sx={{ mt: 1, fontSize: '0.9rem', fontWeight: 600 }}>Select an approval to see its details</Typography></Box>
+              </Box>
+            )}
+          </Paper>
+        )}
+      </Box>
+
+      {/* Small screens: the selected record in a full-screen dialog */}
+      {!split && (
+        <Dialog fullScreen open={detailsOpen && Boolean(selectedRow)} onClose={() => setDetailsOpen(false)}>
+          {detailsPanel}
+        </Dialog>
+      )}
+
+      {/* Advanced filters */}
+      <Popover open={Boolean(filterAnchor)} anchorEl={filterAnchor} onClose={() => setFilterAnchor(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+        PaperProps={{ sx: { width: 320, maxWidth: 'calc(100vw - 24px)', p: 2, borderRadius: '10px' }, 'data-testid': 'md-filters-popover' }}>
+        <Typography sx={{ fontWeight: 800, mb: 1.5 }}>Filters</Typography>
+        <Box sx={{ display: 'grid', gap: 1.75 }}>
+          <FilterField>
+            <TextField size="small" select fullWidth label="Module / Phase" value={moduleFilter} data-testid="md-filter-module"
+              SelectProps={ALL_WHEN_UNSET} InputLabelProps={{ shrink: true }}
+              onChange={(e) => onFilterChange(setModuleFilter)(e.target.value)}>
+              <MenuItem value="">All</MenuItem>
+              {MD_APPROVAL_PHASES.map((m) => <MenuItem key={m.value} value={m.value}>{m.label}</MenuItem>)}
+            </TextField>
+          </FilterField>
+          <FilterField>
+            <Autocomplete size="small" fullWidth options={vendors} value={vendorFilter}
+              onChange={(_e, v) => onFilterChange(setVendorFilter)(v)}
+              renderInput={(params) => <TextField {...params} label="Vendor" />} />
+          </FilterField>
+          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
+            <DateInputDDMMYYYY size="small" label="From" fullWidth value={from} onChange={onFilterChange(setFrom)} sx={{ width: '100%' }} />
+            <DateInputDDMMYYYY size="small" label="To" fullWidth value={to} onChange={onFilterChange(setTo)} sx={{ width: '100%' }} />
+          </Box>
+        </Box>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 2 }}>
+          <Button size="small" startIcon={<RotateCcw size={14} />} onClick={clearAdvanced} data-testid="md-filters-clear" sx={{ textTransform: 'none' }}>Clear filters</Button>
+          <Button size="small" variant="contained" onClick={() => setFilterAnchor(null)} sx={{ textTransform: 'none' }}>Done</Button>
+        </Box>
+      </Popover>
+
+      {/* Expand → the existing full detail drawer */}
       <MdApprovalDetailDrawer
-        row={selected ? (rows.find((r) => r._id === selected._id) || selected) : null}
-        onClose={() => setSelected(null)}
+        row={expanded ? (rows.find((r) => r._id === expanded._id) || expanded) : null}
+        onClose={() => setExpanded(null)}
       />
-      {/* Same dialog as Purchase Orders / My FMS Tasks; the server re-checks every approval rule. */}
-      <PurchaseOrderApprovalDialog open={Boolean(poDecide)} po={poDecide} onClose={() => setPoDecide(null)} />
       <MdSignatureStampDialog open={signatureOpen} onClose={() => setSignatureOpen(false)} />
     </Box>
   );

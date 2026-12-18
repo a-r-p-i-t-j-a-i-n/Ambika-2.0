@@ -196,9 +196,9 @@ const InvoicesPaymentsStep = () => {
       listLabel="Invoices"
       queueLabel="Awaiting Invoice"
       title="Awaiting Vendor Invoice — Step 1.10"
-      subtitle="QC-accepted GRNs not yet (fully) invoiced — Create Invoice and upload the vendor's invoice copy. Its voucher is prepared automatically and goes to 1.11 to Sign & Approve"
+      subtitle="QC-accepted GRNs not yet (fully) invoiced — Upload Vendor Invoice with the vendor's invoice copy. Its voucher is prepared automatically and goes to 1.11 to Sign & Approve"
       preferQueue={STEP_QUEUES["invoices-payments"].preferQueue}
-      action={{ label: "Create Invoice", icon: <ReceiptText size={14} />, Dialog: VendorInvoiceFormDialog, props: (r) => ({ presetQc: r.record }) }}
+      action={{ label: "Upload Vendor Invoice", icon: <ReceiptText size={14} />, Dialog: VendorInvoiceFormDialog, props: (r) => ({ presetQc: r.record }) }}
       gridProps={{
         numberHeader: "GRN No", dateHeader: "QC Done", showAmount: false, emptyText: "No accepted material is waiting for an invoice",
         extraColumns: [{ field: "pendingQty", headerName: "Qty to Invoice", width: 120, align: "right", headerAlign: "right", sortable: false, renderCell: (p) => p.value ?? "—" }],
@@ -456,7 +456,7 @@ const QUICK_ACTIONS = [
   { key: "indent", label: "Create Indent", icon: ClipboardList },
   { key: "po", label: "Create Purchase Order", icon: ShoppingBag },
   { key: "grn", label: "Create GRN", icon: PackageCheck },
-  { key: "voucher", label: "Create Passing Voucher", icon: Banknote },
+  { key: "voucher", label: "Create Bill Passing Voucher", icon: Banknote },
 ];
 // The step each Quick Action belongs to — an action is hidden along with its
 // step when the MD switches that step off in the Delegation Suite.

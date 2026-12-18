@@ -15,6 +15,8 @@ import PdfViewerModal from '../common/PdfViewerModal';
 import { SignatureBox, StampView, AuthorizationBlockPreview } from './SignatureStampPreview';
 import { useProtectedImage, defaultAssetPath } from './signatureAssets';
 import { PFMS } from '../pfmsTheme';
+import useSigningLocation from './signingLocation/useSigningLocation';
+import SigningLocationPreview from './signingLocation/SigningLocationPreview';
 
 const STEPS = ['Signature & stamp', 'Preview & confirm'];
 const METHODS = { DEFAULT: 'DEFAULT', DRAW: 'DRAW', UPLOAD: 'UPLOAD' };
@@ -52,10 +54,16 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
   const defStamp = useProtectedImage(open && profile.stamp ? defaultAssetPath('stamp') : '', profile.stamp?.sha256);
 
   const activeRef = method === METHODS.DRAW ? drawRef : uploadRef;
+  // The signing location is read only on the confirm step — a fresh fix, never earlier.
+  const loc = useSigningLocation(open && step === 1, `${documentType}:${documentId}`);
 
-  useEffect(() => {
+  // Every opening starts clean (step 1, default signature, stamp on). Done while rendering — the same reset the
+  // effect used to make after the render — so no setState runs inside an effect.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
     if (open) { setStep(0); setSignatureDataUrl(''); setMethod(METHODS.DEFAULT); setIncludeStamp(true); }
-  }, [open]);
+  }
   useEffect(() => () => { if (pdfPreview?.url) URL.revokeObjectURL(pdfPreview.url); }, [pdfPreview]);
 
   const handleMethodChange = (_e, next) => {
@@ -82,6 +90,7 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
     signatureType: SIGNATURE_TYPE[method],
     ...(method === METHODS.DEFAULT ? {} : { signatureImageBase64: signatureDataUrl }),
     includeStamp,
+    ...(loc.payload || {}),
   });
 
   const handlePreviewPdf = async () => {
@@ -94,11 +103,18 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
   };
 
   const handleConfirmSign = async () => {
+    if (isLoading) return; // one approval per click — never a second request in flight
+    if (loc.stale()) {
+      loc.refresh();
+      enqueueSnackbar('Your location was refreshed — check it, then confirm again', { variant: 'info' });
+      return;
+    }
     try {
       await signDocument(body()).unwrap();
       enqueueSnackbar('Document signed — MD Approved', { variant: 'success' });
       onClose?.(true);
     } catch (err) {
+      if (/signing location/i.test(err?.data?.message || '')) loc.refresh(); // expired / invalid location token
       enqueueSnackbar(err?.data?.message || 'Failed to sign document', { variant: 'error' });
     }
   };
@@ -183,6 +199,7 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
                 <Typography component="li" variant="body2">This action — and exactly which signature and stamp were used — is recorded in the audit trail.</Typography>
               </Box>
             </Alert>
+            <Box sx={{ mb: 1.5 }}><SigningLocationPreview loc={loc} testId="sign-location" /></Box>
             <AuthorizationBlockPreview companyName={profile.companyName} stamp={stampPreview} signature={signaturePreview} testId="sign-confirm-preview" />
             <Button size="small" variant="outlined" sx={{ mt: 1.5 }} onClick={handlePreviewPdf} disabled={previewing}
               startIcon={previewing ? <CircularProgress size={14} /> : <Eye size={15} />} data-testid="sign-preview-pdf">
@@ -204,7 +221,7 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
             <Button onClick={() => onClose?.(false)} disabled={isLoading}>Cancel</Button>
             <Button variant="contained" color="success"
               startIcon={isLoading ? <CircularProgress size={16} color="inherit" /> : <CheckCircle2 size={16} />}
-              onClick={handleConfirmSign} disabled={isLoading}>
+              onClick={handleConfirmSign} disabled={isLoading || !loc.canConfirm} data-testid="sign-confirm">
               Sign Document
             </Button>
           </>

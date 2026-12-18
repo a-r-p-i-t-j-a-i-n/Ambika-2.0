@@ -38,6 +38,8 @@ import { buildPoPdfBuffer } from './purchaseOrder.pdf.js';
 // The PDF builders, exported here as well for existing importers / tests.
 export { buildOtherPoPdfBuffer, buildJslPoPdfBuffer } from './purchaseOrder.pdf.js';
 import { signatureAssetsService } from '../../approvals/signatureAssets.service.js';
+import { buildSigningMetadata, automaticSigningMetadata } from '../../../common/geo/signingLocation.js';
+import { isMdForDirectSave } from './poDirectSave.js';
 import { resolvePoTerms, defaultPoTerms, normalizePoTerms, poTermsFormat } from './poTerms.js';
 import { resolvePoDelivery } from './poLeadTime.js';
 import {
@@ -1266,7 +1268,7 @@ export const purchaseOrderService = {
     }
     // `submit: true` — "Save & Submit for Approval" from the edit form: the edit
     // and the submission land in the one conditional save below.
-    const { vendorId: _v, items, submit, ...rest } = data;
+    const { vendorId: _v, items, submit, locationToken: _lt, locationSkipped: _ls, ...rest } = data;
     const submitting = submit === true && !isPoSubmitted(po);
     let newLines = null;
     Object.assign(po, rest); // applies poFormatType (if sent) before recompute
@@ -1497,7 +1499,7 @@ export const purchaseOrderService = {
   // out, it is computed from the user record. Either way the service itself
   // enforces who may decide — procurement.approve, or being a doer of the PO
   // Approval step in Doer Assignment — and maker-checker (poApproval.js).
-  async approve(id, data, user, { permissions, autoRelease = false } = {}) {
+  async approve(id, data, user, { permissions, autoRelease = false, locationScope } = {}) {
     const approved = data.decision !== 'REJECTED';
     // autoRelease: "Send for PO Release" — the PO is approved as it is sent (there is
     // no separate PO approval step any more), so the approver / maker-checker checks
@@ -1524,6 +1526,17 @@ export const purchaseOrderService = {
     if (!autoRelease && (newVendor ? !designated : !canApprovePos(perms, { isApprovalDoer }))) {
       throw new AppError(newVendor ? NEW_VENDOR_APPROVE_FORBIDDEN : PO_APPROVE_FORBIDDEN, 403);
     }
+    // Where this approval is signed from (null when the caller sent none — direct save, send-for-release, older clients).
+    // Checked up front so a bad / foreign / expired token refuses the approval before anything changes.
+    // Only a signature the MD (or an approver) places at their own device carries a place:
+    //  - the approver's own decision → their token (scope: this PO, or `PO:new` for a PO created in the same step);
+    //  - an automatic approval (Send for PO Release by the buyer, or after a rate change) → AUTOMATIC, no place;
+    //    unless the MD themself is sending the PO and confirmed a location — then it is the MD's signing event.
+    const scope = locationScope || `PO:${id}`;
+    const mdSendsIt = autoRelease && isMdForDirectSave(user) && Boolean(data.locationToken || data.locationSkipped);
+    const signingLocation = !approved ? null
+      : autoRelease && !mdSendsIt ? automaticSigningMetadata()
+        : buildSigningMetadata(data, user, { scope });
     const approval = {
       decidedBy: user?.name || '',
       decidedById: user?._id,
@@ -1532,6 +1545,7 @@ export const purchaseOrderService = {
       // The signature / stamp versions this approval applies to the PO's PDF —
       // kept so a later change of the defaults never alters an approved PO.
       ...(approved ? { signatory: await poSignatorySnapshot() } : {}),
+      ...(signingLocation ? { signingLocation } : {}),
     };
 
     // Atomically flip DRAFT → APPROVED/REJECTED, filtered on approvalStatus still
@@ -1689,7 +1703,7 @@ export const purchaseOrderService = {
    * gets the ordinary PDF — so this never hands out a signed copy of a PO to
    * someone who could not approve it. Returns { buffer, signed }.
    */
-  async approvalPreviewPdf(id, user, { permissions } = {}) {
+  async approvalPreviewPdf(id, user, { permissions, locationToken, locationSkipped } = {}) {
     const po = await VendorPurchaseOrder.findOne({ _id: id, isDeleted: { $ne: true } }).lean();
     if (!po) throw new AppError('Purchase Order not found', 404);
     const company = await loadPdfCompany();
@@ -1714,7 +1728,7 @@ export const purchaseOrderService = {
     const preview = {
       ...draft,
       approvalStatus: PO_APPROVAL_STATUS.APPROVED,
-      approval: { decidedBy: user?.name || '', decidedAt: new Date() },
+      approval: { decidedBy: user?.name || '', decidedAt: new Date(), signingLocation: buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `PO:${id}` }) || undefined },
       approvalPreview: true,
     };
     return { buffer: await buildPoPdfBuffer(preview, company), signed: true };

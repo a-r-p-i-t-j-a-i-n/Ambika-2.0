@@ -1227,7 +1227,7 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
         </TCell>
         <TCell col={colOf.invoice} wide={wide} locked={grnLocked}>
           <TextField size="small" type="number" fullWidth value={it.invoiceQty} sx={pfmsNoSpinSx}
-            onChange={(e) => setItem(idx, { invoiceQty: e.target.value })} onWheel={(e) => e.target.blur()}
+            onChange={(e) => setItem(idx, { invoiceQty: e.target.value, receivedQty: e.target.value })} onWheel={(e) => e.target.blur()}
             inputProps={{ ...QTY_INPUT, 'aria-label': 'Invoice Qty' }} />
         </TCell>
         <TCell col={colOf.received} wide={wide} locked={grnLocked}>

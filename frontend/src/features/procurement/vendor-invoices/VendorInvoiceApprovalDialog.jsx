@@ -49,10 +49,10 @@ const Section = ({ title, children }) => (
   </Box>
 );
 
-const Amount = ({ label, value, strong, minus }) => (
+const Amount = ({ label, value, strong, minus, plus }) => (
   <Stack direction="row" justifyContent="space-between" alignItems="baseline">
     <Typography sx={{ fontSize: strong ? '0.86rem' : '0.78rem', fontWeight: strong ? 800 : 500, color: strong ? INK : SUB }}>{label}</Typography>
-    <Typography sx={{ fontSize: strong ? '0.86rem' : '0.78rem', fontWeight: 700, color: INK }}>{minus ? '− ' : ''}{fmtINR(value)}</Typography>
+    <Typography sx={{ fontSize: strong ? '0.86rem' : '0.78rem', fontWeight: 700, color: INK }}>{minus ? '− ' : plus ? '+ ' : ''}{fmtINR(value)}</Typography>
   </Stack>
 );
 
@@ -179,6 +179,9 @@ const ApprovalForm = ({ invoice: given, onClose }) => {
             <Box sx={{ mt: 1, pt: 1, borderTop: `1px dashed ${LINE}` }}>
               <Amount label="Taxable value" value={inv.taxableAmount} />
               <Amount label="GST" value={inv.gstAmount} />
+              {Number(inv.roundOffAmount) !== 0 && inv.roundOffAmount != null && (
+                <Amount label="Round off" value={Math.abs(inv.roundOffAmount)} minus={inv.roundOffAmount < 0} plus={inv.roundOffAmount > 0} />
+              )}
               <Amount label="Invoice amount" value={inv.invoiceAmount} strong />
               {inv.debitNoteRequired && Number(inv.debitNoteAmount) > 0 && <Amount label="Debit note" value={inv.debitNoteAmount} minus />}
               {Number(inv.advancePaid) > 0 && <Amount label="Advance already paid" value={inv.advancePaid} minus />}

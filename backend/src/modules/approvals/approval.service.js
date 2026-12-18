@@ -21,6 +21,7 @@ import { logger } from '../../utils/logger.js';
 import { notificationsService } from '../notifications/notification.service.js';
 import { resolveDesignatedApprovers } from '../procurement/approvers/purchaseApprovers.js';
 import { holdsApprovalRole } from './approval.middleware.js';
+import { buildSigningMetadata, resolveSigningLocation, signingCityOf } from '../../common/geo/signingLocation.js';
 
 /**
  * Generic Digital Approval & Signature engine — see approval.model.js for the
@@ -117,7 +118,7 @@ const DEFAULT_STAMP_BAND = ['AUTHORIZED FOR', 'PAYMENT'];
  *
  * `persist: false` (preview) writes nothing — no version row, no file.
  */
-const resolveSignature = async ({ signatureType, signatureImageBase64, includeStamp = true }, { adapter, designation, signedByName, signedAt, documentNumber, user, persist = true }) => {
+const resolveSignature = async ({ signatureType, signatureImageBase64, includeStamp = true }, { adapter, designation, signedByName, signedAt, documentNumber, user, persist = true, signingLocation = null }) => {
   const company = await loadPdfCompany();
   const refs = { signatureAssetId: null, signatureSha256: '', stampSource: APPROVAL_STAMP_SOURCE.NONE, stampAssetId: null, stampSha256: '' };
   let imageBuffer = null;
@@ -158,7 +159,7 @@ const resolveSignature = async ({ signatureType, signatureImageBase64, includeSt
     refs,
     signatureImageUrl,
     imageBuffer,
-    pdfSig: { imageBuffer, signedByName, designation, signedAt, stamp, stampBand: adapter.stampBand || DEFAULT_STAMP_BAND },
+    pdfSig: { imageBuffer, signedByName, designation, signedAt, stamp, stampBand: adapter.stampBand || DEFAULT_STAMP_BAND, location: signingCityOf(signingLocation) },
   };
 };
 
@@ -183,7 +184,22 @@ export const pdfSignatureOf = async (row, { stampBand } = {}) => {
     signedAt: row.signedAt || null,
     stamp,
     stampBand: stampBand || DEFAULT_STAMP_BAND,
+    // The place it was signed from — read back from the signing event, never re-detected.
+    location: signingCityOf(row.signingLocation),
   };
+};
+
+/**
+ * A location reading belongs to ONE signing event: if this document's history already holds an event taken from
+ * the very same reading (a signature removed, then signed again with an old dialog's token), refuse it — the new
+ * event needs a fresh reading.
+ */
+const assertLocationNotReused = (row, loc) => {
+  if (!loc?.capturedAt || loc.status === 'SKIPPED') return;
+  const at = new Date(loc.capturedAt).getTime();
+  if ((row.history || []).some((h) => h.signingLocation?.capturedAt && new Date(h.signingLocation.capturedAt).getTime() === at)) {
+    throw new AppError('The signing location is invalid or has expired — refresh the location and try again', 400);
+  }
 };
 
 /** Non-fatal — the approval ledger is the source of truth; this is a read-model courtesy. */
@@ -341,21 +357,27 @@ export const approvalService = {
    * stamp — nothing is stored, signed or versioned. Lets the MD check the
    * placement before approving.
    */
-  async previewSigned({ documentType, documentId, signatureImageBase64, signatureType, includeStamp }, user) {
+  async previewSigned({ documentType, documentId, signatureImageBase64, signatureType, includeStamp, locationToken, locationSkipped }, user) {
     const adapter = getApprovalDocument(documentType);
     const row = await findOrThrow(documentType, documentId);
     const level = currentLevel(row);
     const { pdfSig } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
       adapter, designation: await resolveDesignation(level.roleKey), signedByName: user?.name || '',
       signedAt: new Date(), documentNumber: row.documentNumber || documentType, user, persist: false,
+      signingLocation: buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` }),
     });
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
     if (!doc) throw new AppError('Source document not found', 404);
     return { buffer: await adapter.buildPdfBuffer(doc, { signature: pdfSig }), fileName: `${safeFileToken(row.documentNumber || documentType)}-preview.pdf` };
   },
 
+  /** Browser position → city + a signed token to send with the sign request (see common/geo/signingLocation.js). Stores nothing. */
+  resolveLocation(position, user) {
+    return resolveSigningLocation(position, user);
+  },
+
   /** MD signs the document for the first time. */
-  async sign({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, remarks }, user) {
+  async sign({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, remarks, locationToken, locationSkipped }, user) {
     const adapter = getApprovalDocument(documentType);
     const row = await findOrThrow(documentType, documentId);
     if (row.status === APPROVAL_STATUS.APPROVED) throw new AppError('This document is already MD Approved', 400);
@@ -365,8 +387,11 @@ export const approvalService = {
     const signedByName = user?.name || '';
     const designation = await resolveDesignation(level.roleKey);
     const signedAt = new Date();
+    // Validated before anything is rendered or stored: a bad / foreign / expired / other-document token refuses the sign.
+    const signingLocation = buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` });
+    assertLocationNotReused(row, signingLocation);
     const { pdfSig, refs, signatureImageUrl } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
-      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user,
+      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user, signingLocation,
     });
 
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
@@ -388,6 +413,8 @@ export const approvalService = {
           signatureType,
           signatureVersion: nextVersion,
           ...refs,
+          // Set (or cleared) with every signing event — a re-sign never inherits an older place.
+          ...(signingLocation ? { signingLocation } : {}),
           signedAt,
           signedPdfUrl,
           signedPdfFileName: pdfFileName,
@@ -398,6 +425,7 @@ export const approvalService = {
             action: APPROVAL_HISTORY_ACTION.SIGNED, levelOrder: level.order, roleKey: level.roleKey,
             actorId: user?._id, actorName: signedByName, designation,
             signatureImageUrl, signatureType, signatureVersion: nextVersion, ...refs, pdfSnapshotUrl: signedPdfUrl,
+            ...(signingLocation ? { signingLocation } : {}),
             reason: remarks || '', timestamp: signedAt,
           },
         },
@@ -417,7 +445,7 @@ export const approvalService = {
   },
 
   /** MD replaces an existing signature — requires a reason, keeps full history. */
-  async replaceSignature({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, reason }, user) {
+  async replaceSignature({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, reason, locationToken, locationSkipped }, user) {
     if (!reason?.trim()) throw new AppError('A reason is required to replace a signature', 400);
     const adapter = getApprovalDocument(documentType);
     const row = await findOrThrow(documentType, documentId);
@@ -429,8 +457,11 @@ export const approvalService = {
     const designation = await resolveDesignation(level.roleKey);
     const signedAt = new Date();
     const previousPdfUrl = row.signedPdfUrl;
+    // A replacement is a new signing event: it carries its own location (none if none was given).
+    const signingLocation = buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` });
+    assertLocationNotReused(row, signingLocation);
     const { pdfSig, refs, signatureImageUrl } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
-      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user,
+      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user, signingLocation,
     });
 
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
@@ -446,6 +477,7 @@ export const approvalService = {
     row.signatureVersion = nextVersion;
     Object.assign(row, refs);
     row.signedAt = signedAt;
+    row.signingLocation = signingLocation || undefined;
     row.signedPdfUrl = signedPdfUrl;
     row.signedPdfFileName = pdfFileName;
     row.updatedBy = user?._id;
@@ -453,6 +485,7 @@ export const approvalService = {
       action: APPROVAL_HISTORY_ACTION.SIGNATURE_REPLACED, levelOrder: level.order, roleKey: level.roleKey,
       actorId: user?._id, actorName: signedByName, designation,
       signatureImageUrl, signatureType, signatureVersion: nextVersion, ...refs, pdfSnapshotUrl: signedPdfUrl,
+      ...(signingLocation ? { signingLocation } : {}),
       previousPdfUrl, reason, timestamp: signedAt,
     });
     await row.save();
@@ -509,6 +542,7 @@ export const approvalService = {
     row.signatureType = undefined;
     Object.assign(row, { signatureAssetId: null, signatureSha256: '', stampSource: null, stampAssetId: null, stampSha256: '' });
     row.signedAt = null;
+    row.signingLocation = undefined; // the place belonged to the removed signature (it stays in history)
     row.signedPdfUrl = '';
     row.signedPdfFileName = '';
     row.updatedBy = user?._id;

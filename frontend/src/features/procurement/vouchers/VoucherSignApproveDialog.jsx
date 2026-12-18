@@ -14,6 +14,8 @@ import { isMdUser } from '../approvals/mdApprovalMeta';
 import { resolveFileUrl } from '../../../utils/fileUrl';
 import { fmtINR } from './voucherMeta';
 import { PFMS } from '../pfmsTheme';
+import useSigningLocation from '../approvals/signingLocation/useSigningLocation';
+import SigningLocationPreview from '../approvals/signingLocation/SigningLocationPreview';
 
 const toggleSx = { textTransform: 'none', fontWeight: 700, px: 1.5, py: 0.5, gap: 0.75 };
 const fileSrc = (url) => (url.startsWith('blob:') ? url : resolveFileUrl(url));
@@ -53,6 +55,8 @@ const VoucherSignApproveDialog = ({ voucher, onClose }) => {
   // signed → the stored signed PDF · the MD on a posted voucher → the PDF with
   // their seal & saved signature as approving will apply them · else → as it stands.
   const mode = signed ? 'signed' : (isMd && !isDraft ? 'preview' : 'plain');
+  // The MD's "Approve" signs — read where from, only while this approval is open (the Sign & Approve dialog reads its own).
+  const loc = useSigningLocation(isMd && !signed && !signOpen, `VOUCHER:${vid}`);
 
   useEffect(() => {
     if (!vid) return undefined;
@@ -94,18 +98,25 @@ const VoucherSignApproveDialog = ({ voucher, onClose }) => {
   // Approve: post the voucher (→ 1.12); the MD's approval also applies the seal + saved signature.
   // (posted is marked once the whole approval is through, so the preview isn't rendered in between)
   const approve = async () => {
+    if (busy) return; // one approval per click
+    if (isMd && loc.stale()) {
+      loc.refresh();
+      enqueueSnackbar('Your location was refreshed — check it, then approve again', { variant: 'info' });
+      return;
+    }
     setBusy(true);
     let posted = false;
     try {
       if (isDraft) { await postVoucher({ id: vid }).unwrap(); posted = true; }
       if (isMd) {
-        await signDocument({ documentType: 'VOUCHER', documentId: vid, signatureType: 'DEFAULT', includeStamp: true }).unwrap();
+        await signDocument({ documentType: 'VOUCHER', documentId: vid, signatureType: 'DEFAULT', includeStamp: true, ...(loc.payload || {}) }).unwrap();
         signedDone(true);
       } else {
         enqueueSnackbar(`Voucher ${no} approved — moved to Tally Entry (1.12). The MD's seal & signature follow on MD approval`, { variant: 'success' });
         onClose?.(true);
       }
     } catch (err) {
+      if (/signing location/i.test(err?.data?.message || '')) loc.refresh();
       enqueueSnackbar(err?.data?.message || 'Could not approve the voucher', { variant: 'error' });
     } finally {
       if (posted) setPostedHere(true);
@@ -178,7 +189,10 @@ const VoucherSignApproveDialog = ({ voucher, onClose }) => {
         )}
       </Box>
 
-      {/* Below the document: Approve, or Sign & Approve. */}
+      {/* Below the document: where the MD is signing from, then Approve, or Sign & Approve. */}
+      {isMd && !signed && !signOpen && (
+        <Box sx={{ flexShrink: 0, px: 2, pt: 1, borderTop: `1px solid ${PFMS.line}` }}><SigningLocationPreview loc={loc} testId="voucher-location" /></Box>
+      )}
       <Box sx={{ flexShrink: 0, px: 2, py: 1.25, display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', borderTop: `1px solid ${PFMS.line}` }}>
         <Typography sx={{ mr: 'auto', fontSize: '0.8rem', color: signed ? '#15803d' : PFMS.sub, fontWeight: signed ? 700 : 400 }}>{note}</Typography>
         {signed ? (
@@ -187,7 +201,7 @@ const VoucherSignApproveDialog = ({ voucher, onClose }) => {
           <>
             <Button variant="outlined" onClick={() => onClose?.(false)} disabled={busy}>Cancel</Button>
             {(isDraft || isMd) && (
-              <Button variant="outlined" color="success" onClick={approve} disabled={busy} data-testid="voucher-approve"
+              <Button variant="outlined" color="success" onClick={approve} disabled={busy || (isMd && !loc.canConfirm)} data-testid="voucher-approve"
                 startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <CheckCircle2 size={16} />}>Approve</Button>
             )}
             {isMd && (

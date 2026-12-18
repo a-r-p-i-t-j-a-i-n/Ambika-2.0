@@ -32,6 +32,8 @@ import PoApprovalStateChip from './PoApprovalStateChip';
 import { awaitsSubmission, awaitsApproval } from './poSubmission';
 import PurchaseOrderFormDrawer from './PurchaseOrderFormDrawer';
 import PurchaseOrderApprovalDialog from './PurchaseOrderApprovalDialog';
+import SendForReleaseDialog from './SendForReleaseDialog';
+import { isMdForDirectSave } from './poDirectSave';
 import PurchaseOrderReleaseDialog from './PurchaseOrderReleaseDialog';
 import PurchaseOrderPdfPreview from './PurchaseOrderPdfPreview';
 import BulkReleasePoDialog from './BulkReleasePoDialog';
@@ -200,6 +202,7 @@ const PurchaseOrderList = () => {
   const [editPo, setEditPo] = useState(null);
   const [reviseFromPo, setReviseFromPo] = useState(null);
   const [approvalOpen, setApprovalOpen] = useState(false);
+  const [sendPoRow, setSendPoRow] = useState(null); // the MD's send-for-release confirmation (signing location)
   const [releaseOpen, setReleaseOpen] = useState(false);
   const [bulkReleaseOpen, setBulkReleaseOpen] = useState(false);
   const [pdfOpen, setPdfOpen] = useState(false);
@@ -273,10 +276,13 @@ const PurchaseOrderList = () => {
   const onApprove = (r) => { setActivePo(r); setApprovalOpen(true); closeMenu(); };
   // Draft → Send for PO Release: approved at once (no PO approval step), unless a new
   // vendor or a pending rate change holds it — the server says which.
-  const onSubmit = async (r) => {
+  const onSubmit = async (r, loc = {}) => {
     closeMenu();
+    // The MD's send applies their signature → confirm where from first; anyone else's is automatic.
+    if (isMdForDirectSave(authUser) && !loc.locationToken && !loc.locationSkipped) { setSendPoRow(r); return; }
     try {
-      const res = await submitPo({ id: r._id }).unwrap();
+      const res = await submitPo({ id: r._id, ...loc }).unwrap();
+      setSendPoRow(null);
       enqueueSnackbar(res?.message || `${poDisplayNumber(r)} sent for PO release`, { variant: 'success' });
     } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to send the PO', { variant: 'error' }); }
   };
@@ -648,6 +654,7 @@ const PurchaseOrderList = () => {
         presetIndent={presetIndent} presetItemIds={presetItemIds}
         onClose={() => { setFormOpen(false); setEditPo(null); setReviseFromPo(null); setPresetIndent(null); setPresetItemIds(null); setSelectedPending(new Set()); }} />
       <PurchaseOrderApprovalDialog open={approvalOpen} po={activePo} onClose={() => { setApprovalOpen(false); setActivePo(null); }} />
+      <SendForReleaseDialog open={Boolean(sendPoRow)} po={sendPoRow} onConfirm={(loc) => onSubmit(sendPoRow, loc)} onClose={() => setSendPoRow(null)} />
       <PurchaseOrderReleaseDialog open={releaseOpen} po={activePo} onClose={() => { setReleaseOpen(false); setActivePo(null); }} />
       <PurchaseOrderPdfPreview open={pdfOpen} po={activePo} onClose={() => { setPdfOpen(false); setActivePo(null); }} />
       <BulkReleasePoDialog open={bulkReleaseOpen} presetIds={bulkReleaseIds}

@@ -16,6 +16,8 @@ import {
   updatePoSchema,
   updatePoTermsSchema,
   approvePoSchema,
+  approvalPreviewSchema,
+  submitPoSchema,
   releasePoSchema,
   bulkReleasePoSchema,
   releasePreviewSchema,
@@ -72,11 +74,12 @@ router.post('/:id/pdf', validate(mongoIdParamSchema, 'params'), c.generatePdf);
 router.post('/:id/approval-preview-pdf',
   attachUserPermissions,
   validate(mongoIdParamSchema, 'params'),
+  validate(approvalPreviewSchema),
   c.approvalPreviewPdf);
 // Terms & Conditions only — nothing else on the PO changes (MD-only once approved).
 router.patch('/:id/terms', validate(mongoIdParamSchema, 'params'), validate(updatePoTermsSchema), c.updateTerms);
 // Draft → submitted for approval (poSubmission.js). Approval stays a separate step.
-router.post('/:id/submit', validate(mongoIdParamSchema, 'params'), c.submit);
+router.post('/:id/submit', validate(mongoIdParamSchema, 'params'), validate(submitPoSchema), c.submit);
 // Approve / reject — decided entirely in the service, because who may decide
 // depends on the PO itself (poApproval.js):
 //   - a NEW-vendor PO: only the MD or the designated purchase approver;

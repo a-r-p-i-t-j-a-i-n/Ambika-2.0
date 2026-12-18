@@ -17,13 +17,22 @@ import { logger } from '../../../utils/logger.js';
 export const SEND_FOR_RELEASE_REMARKS = 'Sent for PO release — no separate PO approval step';
 
 /** Approve a sent PO for release when nothing holds it back. Returns the PO as it stands now. */
-export const approveForRelease = async (poOrId, user) => {
+/**
+ * `loc` — { locationToken, locationSkipped, locationScope } — is honoured only when the MD sends the PO themself
+ * (purchaseOrder.service approve(): an automatic approval records AUTOMATIC, never someone else's place).
+ */
+export const approveForRelease = async (poOrId, user, loc = {}) => {
   const po = poOrId && typeof poOrId === 'object' && poOrId._id
     ? poOrId
     : await VendorPurchaseOrder.findOne({ _id: poOrId, isDeleted: { $ne: true } }).lean();
   if (!po || po.approvalStatus !== 'DRAFT' || po.poStatus === 'CANCELLED' || !isPoSubmitted(po)) return po;
   try {
-    const out = await purchaseOrderService.approve(po._id, { decision: 'APPROVED', remarks: SEND_FOR_RELEASE_REMARKS }, user, { autoRelease: true });
+    const out = await purchaseOrderService.approve(
+      po._id,
+      { decision: 'APPROVED', remarks: SEND_FOR_RELEASE_REMARKS, locationToken: loc.locationToken, locationSkipped: loc.locationSkipped },
+      user,
+      { autoRelease: true, locationScope: loc.locationScope },
+    );
     return out || po;
   } catch (err) {
     // A pending rate change (or a concurrent edit) keeps it waiting — nothing lost.

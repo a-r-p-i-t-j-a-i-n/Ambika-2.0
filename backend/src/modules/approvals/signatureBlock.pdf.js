@@ -181,7 +181,40 @@ export const drawSignatureBox = (doc, x, y, w, h, sig, { pendingText = 'Signatur
   doc.restore();
 };
 
+const LOCATION_FONT = 9;
+const LOCATION_MIN_FONT = 7;
+export const LOCATION_LINE_H = 13;
+
+/** Normalised city a signature prints ('' = none). `sig.location` is the city string. */
+const locationOf = (sig) => String(sig?.location || '').replace(/\s+/g, ' ').trim();
+
+/**
+ * "Location: <city>" under the "Authorized Signatory" label, right-aligned with it.
+ * One line: the font shrinks (9 → 7pt) for a long name, then it is ellipsised, so
+ * it can never run past `w` or wrap into whatever sits below. Draws nothing for an
+ * empty city (a document signed before this existed, or signed without a location).
+ * Returns the height it used.
+ */
+export const renderSignatureWithLocation = (doc, sig, x, y, w, { align = 'right' } = {}) => {
+  const city = locationOf(sig);
+  if (!city) return 0;
+  const text = `Location: ${city}`;
+  doc.save();
+  let size = LOCATION_FONT;
+  doc.font(F(doc, 'regular')).fontSize(size);
+  while (size > LOCATION_MIN_FONT && doc.widthOfString(text) > w) { size -= 0.5; doc.fontSize(size); }
+  // PDFKit's own ellipsis does not truncate a single unbreakable-width line, so cut it by measuring.
+  let keep = city;
+  let shown = text;
+  while (keep.length > 1 && doc.widthOfString(shown) > w) { keep = keep.slice(0, -1).trimEnd(); shown = `Location: ${keep}...`; }
+  doc.fill('#636158').text(shown, x, y, { width: w, align, lineBreak: false });
+  doc.restore();
+  return LOCATION_LINE_H;
+};
+
 export const APPROVAL_BLOCK_H = 112;
+/** The block's height for this signature — taller only when it prints a location line. */
+export const approvalBlockH = (sig) => APPROVAL_BLOCK_H + (locationOf(sig) ? LOCATION_LINE_H : 0);
 
 /**
  * Full-width block for the approval engine's documents (Bill Passing Voucher,
@@ -208,4 +241,5 @@ export const drawApprovalBlock = (doc, { x, y, w, company = {}, sig = null, band
   drawSignatureBox(doc, rx, y + 16, rw, 52, sig, { pendingText });
   doc.moveTo(rx, y + 84).lineTo(rx + rw, y + 84).lineWidth(0.6).strokeColor('#D6DCE5').stroke();
   doc.font(F(doc, 'regular')).fontSize(8).fill('#636158').text('Authorized Signatory', rx, y + 89, { width: rw, align: 'right', lineBreak: false });
+  renderSignatureWithLocation(doc, sig, rx, y + 101, rw);
 };

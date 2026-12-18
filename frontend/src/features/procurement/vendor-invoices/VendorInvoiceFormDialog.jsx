@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Dialog, Box, Typography, TextField, Button, IconButton,
-  Autocomplete, CircularProgress, Paper, Chip, FormControlLabel, Switch,
+  Autocomplete, CircularProgress, Paper, Chip, FormControlLabel, Switch, Tooltip,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { X, Save, ReceiptText, Building2, FileText, Upload, ExternalLink, ListChecks } from 'lucide-react';
+import { X, Save, ReceiptText, Building2, FileText, Upload, ExternalLink, ListChecks, Plus, Minus } from 'lucide-react';
 import { useSnackbar } from 'notistack';
 import {
   useGetInvoiceableGrnsQuery,
@@ -12,12 +12,14 @@ import {
   useUpdateVendorInvoiceMutation,
   useApproveVendorInvoiceMutation,
   useGetInvoiceAdvancePositionQuery,
+  useGetVendorInvoiceByIdQuery,
 } from '../../../store/api/procurementApi';
 import { useUploadOrderDocumentMutation } from '../../../store/api/dispatchControlApi';
 import { fileHref } from '../indents/indentMeta';
 import { fmtINR, fmtDate } from './invoiceMeta';
 import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
 import { PFMS, pfmsCardSx } from '../pfmsTheme';
+import { ROUND_OFF, applyRoundOff, fmtAdjustment } from './invoiceRoundOff';
 
 /**
  * Create / edit a Vendor Invoice (Step 1.10). The user selects GRN No(s) — the
@@ -90,6 +92,59 @@ const Amt = ({ label, value, strong = false }) => (
   </Box>
 );
 
+// A compact 26px round-off step button.
+const ROUND_BTN_SX = { width: 26, height: 26, p: 0, borderRadius: '6px', border: '1px solid', flexShrink: 0 };
+
+/**
+ * The invoice total with its manual round-off controls: [−] ₹212.00 [+]. Minus =
+ * Round Down, plus = Round Up; the choice is always applied to the calculated
+ * total (never to the last rounded one), so clicking again changes nothing. The
+ * adjustment and a Reset show underneath only once a round off is active.
+ */
+const RoundOffAmount = ({ label, calculated, mode, onMode, disabled = false, lockedReason = '' }) => {
+  const r = applyRoundOff(calculated, mode);
+  const noItems = !(calculated > 0);
+  const downToZero = calculated > 0 && Math.floor(Math.round(calculated * 100) / 100) <= 0; // below ₹1
+  const off = disabled || noItems;
+  const btn = (m, title, Icon, extraOff = false) => {
+    const active = mode === m;
+    const dead = off || extraOff;
+    return (
+      <Tooltip title={lockedReason || (extraOff && !off ? 'Invoice total is below ₹1' : title)} arrow>
+        <span>
+          <IconButton size="small" aria-label={title} aria-pressed={active} disabled={dead} data-testid={`vi-round-${m.toLowerCase()}`}
+            onClick={() => onMode(m)}
+            sx={{ ...ROUND_BTN_SX, borderColor: active ? 'primary.main' : PFMS.line, color: active ? '#fff' : 'primary.main', bgcolor: active ? 'primary.main' : '#fff',
+              '&:hover': { bgcolor: active ? 'primary.dark' : alpha(PFMS.brand, 0.08) }, '&.Mui-disabled': { borderColor: PFMS.lineSoft, color: PFMS.faint, bgcolor: '#fff' } }}>
+            <Icon size={14} strokeWidth={2.6} />
+          </IconButton>
+        </span>
+      </Tooltip>
+    );
+  };
+  return (
+    <Box data-testid="vi-round-off" sx={{ textAlign: 'right' }}>
+      <Typography sx={{ fontSize: '0.66rem', fontWeight: 800, letterSpacing: 0.3, lineHeight: 1.3, color: 'primary.main', whiteSpace: 'nowrap' }}>{label}</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 0.75 }}>
+        {btn(ROUND_OFF.DOWN, 'Round Down', Minus, downToZero)}
+        <Typography data-testid="vi-round-amount" sx={{ fontWeight: 800, lineHeight: 1.25, fontSize: '1.05rem', color: 'primary.dark', whiteSpace: 'nowrap', minWidth: 72, textAlign: 'center' }}>{fmtINR(r.rounded)}</Typography>
+        {btn(ROUND_OFF.UP, 'Round Up', Plus)}
+      </Box>
+      {mode !== ROUND_OFF.NONE && (
+        <Typography component="div" sx={{ fontSize: '0.7rem', lineHeight: 1.3, color: PFMS.sub, whiteSpace: 'nowrap' }}>
+          <span data-testid="vi-round-adjustment">Round Off: {fmtAdjustment(r.adjustment)}</span>
+          {!disabled && (
+            <Box component="button" type="button" data-testid="vi-round-reset" onClick={() => onMode(ROUND_OFF.NONE)} title="Restore the calculated amount"
+              sx={{ ml: 0.75, p: 0, border: 0, bgcolor: 'transparent', cursor: 'pointer', font: 'inherit', fontWeight: 700, color: 'primary.main', textDecoration: 'underline' }}>
+              Reset
+            </Box>
+          )}
+        </Typography>
+      )}
+    </Box>
+  );
+};
+
 // A section's one-line title, with anything else on that line (`extra`).
 const SectionTitle = ({ icon, color = 'primary.main', children, extra }) => (
   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.25, minHeight: 24, flexWrap: 'wrap' }}>
@@ -148,6 +203,7 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
   const [doc, setDoc] = useState(null);
   const [dnDoc, setDnDoc] = useState(null);
   const [tried, setTried] = useState(false); // Create / Save pressed — missing required fields show red
+  const [roundMode, setRoundMode] = useState(ROUND_OFF.NONE); // manual round off of the invoice total: NONE | DOWN | UP
 
   const [createInv, { isLoading: creating }] = useCreateVendorInvoiceMutation();
   const [updateInv, { isLoading: updating }] = useUpdateVendorInvoiceMutation();
@@ -173,10 +229,15 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
     { skip: !open || !piId },
   );
   const advancePosition = advRes?.data || null;
+  // The server says whether a voucher already holds this invoice's amounts (the
+  // list row doesn't carry it) — the round off can then no longer be changed.
+  const { data: detailRes } = useGetVendorInvoiceByIdQuery(invoice?._id, { skip: !open || !isEdit });
+  const roundLocked = isEdit && Boolean(invoice?.roundOffLocked ?? detailRes?.data?.roundOffLocked);
 
   useEffect(() => {
     if (!open) return;
     setTried(false);
+    setRoundMode(invoice?.roundOffMode || ROUND_OFF.NONE);
     if (invoice) {
       setForm({
         invoiceNumber: invoice.invoiceNumber || '', invoiceDate: invoice.invoiceDate ? invoice.invoiceDate.slice(0, 10) : todayStr(),
@@ -219,7 +280,10 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
     const c = calcRow(it);
     return { taxable: round2(a.taxable + c.taxable), gst: round2(a.gst + c.gst), total: round2(a.total + c.total) };
   }, { taxable: 0, gst: 0, total: 0 }), [items]);
-  const invoiceAmount = itemTotals.total;
+  // The calculated total is never changed; the round off is a separate adjustment
+  // applied once to it (always from itemTotals.total, so it cannot accumulate).
+  const roundOff = useMemo(() => applyRoundOff(itemTotals.total, roundMode), [itemTotals.total, roundMode]);
+  const invoiceAmount = roundOff.rounded;
   const debitNote = form.debitNoteRequired ? num(form.debitNoteAmount) : 0;
   // Preview of the server's allocation rule: min(available advance, invoice − debit
   // note). The server recomputes it on save; an invoice that already has a voucher
@@ -274,7 +338,8 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
         skuId: it.skuId || undefined, skuCode: it.skuCode, itemName: it.itemName, unit: it.unit,
         invoiceQty: round2(it.invoiceQty), rate: round2(it.rate), gstRate: round2(it.gstRate), remarks: it.remarks?.trim() || '',
       })),
-      taxableAmount: itemTotals.taxable, gstAmount: itemTotals.gst, invoiceAmount: round2(invoiceAmount),
+      // invoiceAmount = the calculated total; the server applies roundOffMode to it itself.
+      taxableAmount: itemTotals.taxable, gstAmount: itemTotals.gst, invoiceAmount: round2(itemTotals.total), roundOffMode: roundMode,
       tdsAmount: round2(form.tdsAmount), otherCharges: round2(form.otherCharges),
       debitNoteRequired: form.debitNoteRequired,
       debitNoteNumber: form.debitNoteNumber.trim(),
@@ -431,7 +496,8 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
                   <Box data-testid="vi-items-totals" sx={{ ml: 'auto', display: 'flex', alignItems: 'flex-end', gap: 2.5 }}>
                     <Amt label="TAXABLE" value={itemTotals.taxable} />
                     <Amt label="GST" value={itemTotals.gst} />
-                    <Amt label="INVOICE AMOUNT" value={itemTotals.total} strong />
+                    <RoundOffAmount label="INVOICE AMOUNT" calculated={itemTotals.total} mode={roundMode} onMode={setRoundMode}
+                      disabled={roundLocked} lockedReason={roundLocked ? 'Round off is locked — this invoice already has a voucher' : ''} />
                   </Box>
                 </>
               )}>
@@ -528,7 +594,19 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
       {/* Footer — the net payable sum, then the actions. */}
       <Box sx={{ flexShrink: 0, px: 2, py: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1.5, bgcolor: '#fff', borderTop: `1px solid ${PFMS.line}` }}>
         <Box data-testid="vi-form-summary" sx={{ mr: 'auto', display: 'flex', alignItems: 'flex-end', gap: 2.25, flexWrap: 'wrap' }}>
-          <Amt label="INVOICE" value={invoiceAmount} />
+          {roundOff.adjustment !== 0 && (
+            <Box data-testid="vi-footer-round-off" sx={{ textAlign: 'right' }}>
+              <Typography sx={{ fontSize: '0.66rem', fontWeight: 800, letterSpacing: 0.3, lineHeight: 1.3, color: PFMS.sub, whiteSpace: 'nowrap' }}>CALCULATED</Typography>
+              <Typography sx={{ fontWeight: 800, lineHeight: 1.25, fontSize: '0.88rem', color: PFMS.ink, whiteSpace: 'nowrap' }}>{fmtINR(roundOff.original)}</Typography>
+            </Box>
+          )}
+          {roundOff.adjustment !== 0 && (
+            <Box sx={{ textAlign: 'right' }}>
+              <Typography sx={{ fontSize: '0.66rem', fontWeight: 800, letterSpacing: 0.3, lineHeight: 1.3, color: PFMS.sub, whiteSpace: 'nowrap' }}>ROUND OFF</Typography>
+              <Typography data-testid="vi-footer-adjustment" sx={{ fontWeight: 800, lineHeight: 1.25, fontSize: '0.88rem', color: roundOff.adjustment < 0 ? '#b45309' : '#0f766e', whiteSpace: 'nowrap' }}>{fmtAdjustment(roundOff.adjustment)}</Typography>
+            </Box>
+          )}
+          <Amt label={roundOff.adjustment !== 0 ? '= INVOICE' : 'INVOICE'} value={invoiceAmount} />
           <Amt label="− DEBIT NOTE" value={debitNote} />
           <Amt label="− ADVANCE ADJUSTED" value={advancePaid} />
           <Amt label="= NET PAYABLE" value={netPayable} strong />

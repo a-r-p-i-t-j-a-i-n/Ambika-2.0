@@ -101,6 +101,8 @@ import {
 import { isMdForDirectSave } from "./poDirectSave";
 import { awaitsSubmission } from "./poSubmission";
 import PoTermsDialog from "./PoTermsDialog";
+import useSigningLocation from "../approvals/signingLocation/useSigningLocation";
+import SigningLocationPreview from "../approvals/signingLocation/SigningLocationPreview";
 import {
   RATE_STATUS,
   RATE_LINE_LABEL,
@@ -377,6 +379,10 @@ const PurchaseOrderFormDrawer = ({
   const [termsFor, setTermsFor] = useState(null);
   // Review before Send for PO Release / Save PO Directly: { saveMode }.
   const [review, setReview] = useState(null);
+  // The MD's own Send for PO Release / Save PO Directly applies THEIR signature: read where they are while the
+  // review is open (scope: this PO when editing one, else the PO(s) about to be created). Anyone else's send is
+  // an automatic approval — no location is read from their device (the server would not use it either).
+  const signLoc = useSigningLocation(Boolean(review) && canDirectSave, po?._id ? `PO:${po._id}` : "PO:new");
   // By vendor: the review checklist — { [vendor group key]: true } once that PO
   // was previewed and ticked as reviewed. Send for PO Release needs every PO ticked.
   const [reviewedPos, setReviewedPos] = useState({});
@@ -1575,6 +1581,7 @@ const PurchaseOrderFormDrawer = ({
 
     const direct = saveMode === "DIRECT" && canDirectSave;
     const sendMode = direct ? "DIRECT" : saveMode === "SUBMIT" ? "SUBMIT" : "DRAFT";
+    const locBody = sendMode === "DRAFT" ? {} : signLoc.payload || {};
     const created = [];
     const failed = [];
     setPendingMode(saveMode);
@@ -1583,6 +1590,7 @@ const PurchaseOrderFormDrawer = ({
         const res = await createFromItemsQuiet({
           ...groupPayload(g),
           saveMode: sendMode,
+          ...locBody,
         }).unwrap();
         created.push({ g, po: res?.data });
       } catch (err) {
@@ -1765,6 +1773,7 @@ const PurchaseOrderFormDrawer = ({
     const payload = buildPayload();
     const direct = isCreate && saveMode === "DIRECT" && canDirectSave;
     const sendMode = direct ? "DIRECT" : saveMode === "SUBMIT" ? "SUBMIT" : "DRAFT";
+    const locBody = sendMode === "DRAFT" ? {} : signLoc.payload || {};
     // A direct save comes back APPROVED with its final number; if the server's
     // approval step didn't go through, the PO is still saved as a draft.
     const notifyCreated = (saved) => {
@@ -1796,7 +1805,7 @@ const PurchaseOrderFormDrawer = ({
       let created;
       if (isRevise) {
         // New draft PO from the cancelled one — source indents derived server-side.
-        const res = await revisePo({ id: reviseFrom._id, ...payload, saveMode: sendMode === "SUBMIT" ? "SUBMIT" : "DRAFT" }).unwrap();
+        const res = await revisePo({ id: reviseFrom._id, ...payload, saveMode: sendMode === "SUBMIT" ? "SUBMIT" : "DRAFT", ...locBody }).unwrap();
         enqueueSnackbar(
           sendMode === "SUBMIT"
             ? `Revised PO ${poDisplayNumber(res?.data || {})} ${res?.data?.approvalStatus === "APPROVED" ? "sent for PO release" : "sent — it waits for approval first"}`
@@ -1806,7 +1815,7 @@ const PurchaseOrderFormDrawer = ({
         created = res?.data;
       } else if (isEdit) {
         const submitting = sendMode === "SUBMIT" && awaitsSubmission(po);
-        await updatePo({ id: po._id, ...payload, ...(submitting ? { submit: true } : {}) }).unwrap();
+        await updatePo({ id: po._id, ...payload, ...(submitting ? { submit: true, ...locBody } : {}) }).unwrap();
         enqueueSnackbar(
           submitting ? "Purchase order updated and sent for PO release" : "Purchase order updated",
           { variant: "success" },
@@ -1816,6 +1825,7 @@ const PurchaseOrderFormDrawer = ({
         const res = await createFromItems({
           ...payload,
           saveMode: sendMode,
+          ...locBody,
         }).unwrap();
         notifyCreated(res?.data);
         created = res?.data;
@@ -1824,6 +1834,7 @@ const PurchaseOrderFormDrawer = ({
           ...payload,
           indentId: indent._id,
           saveMode: sendMode,
+          ...locBody,
         }).unwrap();
         notifyCreated(res?.data);
         created = res?.data;
@@ -4778,6 +4789,7 @@ const PurchaseOrderFormDrawer = ({
                   </Box>
                 ))}
               </Box>
+              {canDirectSave && <Box sx={{ mt: 1.5 }}><SigningLocationPreview loc={signLoc} testId="po-review-location" /></Box>}
             </DialogContent>
             <DialogActions sx={{ p: 2, gap: 1 }}>
               <Button onClick={() => setReview(null)} disabled={busy}>Back to edit</Button>
@@ -4785,8 +4797,16 @@ const PurchaseOrderFormDrawer = ({
                 variant="contained"
                 color={direct ? "success" : "primary"}
                 startIcon={busy ? <CircularProgress size={16} color="inherit" /> : direct ? <CheckCircle2 size={16} /> : <Send size={16} />}
-                onClick={() => handleSubmit(review.saveMode, { confirmed: true })}
-                disabled={busy}
+                onClick={() => {
+                  // A reading kept open too long has expired: take a new one, keep the form as it is, confirm again.
+                  if (signLoc.stale()) {
+                    signLoc.refresh();
+                    enqueueSnackbar("Your location was refreshed — check it, then confirm again", { variant: "info" });
+                    return;
+                  }
+                  handleSubmit(review.saveMode, { confirmed: true });
+                }}
+                disabled={busy || !signLoc.canConfirm}
                 data-testid="po-review-confirm"
               >
                 {direct ? "Confirm & Save Directly" : isEdit ? "Confirm & Send" : `Confirm & Send ${list.length === 1 ? "PO" : `${list.length} POs`} for Release`}

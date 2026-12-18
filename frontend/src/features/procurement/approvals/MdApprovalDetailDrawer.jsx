@@ -1,22 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Drawer, Box, Typography, IconButton, Button, Divider, Alert, CircularProgress, Grid,
   Table, TableHead, TableBody, TableRow, TableCell,
 } from '@mui/material';
 import { X, ExternalLink, Eye, CheckCircle2, ShieldCheck, Wallet, History, PenTool } from 'lucide-react';
-import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
-import { useSnackbar } from 'notistack';
 import {
-  useGetApprovalQuery, useGetGrnByIdQuery, useGetVoucherByIdQuery, useGetProformaInvoiceByIdQuery,
-  usePreviewSignedDocumentMutation, useSignDocumentMutation,
+  useGetGrnByIdQuery, useGetVoucherByIdQuery, useGetProformaInvoiceByIdQuery,
 } from '../../../store/api/procurementApi';
-import SignDocumentDialog from './SignDocumentDialog';
-import PdfViewerModal from '../common/PdfViewerModal';
 import PurchaseOrderApprovalDialog from '../purchase-orders/PurchaseOrderApprovalDialog';
 import { fmtDate, fmtTime } from './approvalMeta';
-import { isMdUser, fmtINR, isEngineRow, MD_PHASE_BY_KEY } from './mdApprovalMeta';
+import { fmtINR, isEngineRow, MD_PHASE_BY_KEY } from './mdApprovalMeta';
+import { fmtAdjustment } from '../vendor-invoices/invoiceRoundOff';
 import MdViewStatusChip from './MdViewStatusChip';
+import useEngineReview from './useEngineReview';
+import EngineReviewDialogs from './EngineReviewDialogs';
 import { expenseTypeOf, expenseTypeMeta } from '../vouchers/voucherMeta';
 import { PFMS, pfmsTableHeadSx } from '../pfmsTheme';
 
@@ -138,6 +136,7 @@ const VoucherContent = ({ id }) => {
           <Grid item xs={6}><Field label="Vendor Invoice" value={v.invoiceNumber} /></Grid>
           <Grid item xs={6}><Field label="PO / GRN" value={[v.poNumber, ...(v.grnNumbers || [])].filter(Boolean).join(' · ')} /></Grid>
           <Grid item xs={4}><Field label="Invoice Amount" value={fmtINR(v.invoiceAmount)} /></Grid>
+          {Number(v.roundOffAmount) !== 0 && v.roundOffAmount != null && <Grid item xs={4}><Field label="Round Off (incl.)" value={fmtAdjustment(v.roundOffAmount)} /></Grid>}
           <Grid item xs={4}><Field label="Advance" value={fmtINR(v.advancePaid)} /></Grid>
           <Grid item xs={4}><Field label="Debit Note" value={fmtINR(v.debitNoteAmount)} /></Grid>
         </>
@@ -291,50 +290,9 @@ const MdApprovalDetailDrawer = ({ row, onClose }) => {
 
 const EngineApprovalDrawer = ({ row, onClose }) => {
   const navigate = useNavigate();
-  const isMd = useSelector((s) => isMdUser(s.auth.user));
-  const [signOpen, setSignOpen] = useState(false);
-  const [pdf, setPdf] = useState(null);
   const open = Boolean(row);
-
-  const { data: apRes, isFetching: apLoading } = useGetApprovalQuery(
-    { documentType: row?.documentType, documentId: row?.documentId },
-    { skip: !open },
-  );
-  const approval = apRes?.data;
-  const signed = approval ? approval.status === 'APPROVED' : row?.engineStatus === 'APPROVED';
-  const pending = !signed;
-  const pdfUrl = signed ? (approval?.signedPdfUrl || row?.signedPdfUrl) : (approval?.unsignedPdfUrl || row?.unsignedPdfUrl);
-  // Passing Voucher / GRN: the MD gets ONE "Review & Approve" — the document's
-  // current PDF with the MD's seal & saved signature as approving applies them
-  // (nothing saved), with "Approve" (applies them) and "Sign & Approve" (the sign
-  // dialog: draw / upload, stamp on or off). No preview → the stored PDF, then
-  // straight to signing. PI keeps View PDF + Approve.
-  const { enqueueSnackbar } = useSnackbar();
-  const [previewSigned] = usePreviewSignedDocumentMutation();
-  const [signDocument, { isLoading: approving }] = useSignDocumentMutation();
-  const reviewAndApprove = ['VOUCHER', 'GRN'].includes(row?.documentType) && pending && isMd;
-  useEffect(() => () => { if (pdf?.blob) URL.revokeObjectURL(pdf.url); }, [pdf]);
-  const openReview = async () => {
-    const title = `${row.documentNumber} — review, then approve`;
-    setPdf({ url: '', loading: true, title, sign: true });
-    try {
-      const blob = await previewSigned({ documentType: row.documentType, documentId: row.documentId, signatureType: 'DEFAULT', includeStamp: true }).unwrap();
-      setPdf({ url: URL.createObjectURL(blob), blob: true, title: `${row.documentNumber} — with your seal & signature (preview), then approve`, sign: true });
-    } catch {
-      if (pdfUrl) setPdf({ url: pdfUrl, title, sign: true });
-      else { setPdf(null); setSignOpen(true); }
-    }
-  };
-  // Approve from the review: the company seal + the MD's saved signature.
-  const approveWithDefault = async () => {
-    try {
-      await signDocument({ documentType: row.documentType, documentId: row.documentId, signatureType: 'DEFAULT', includeStamp: true }).unwrap();
-      enqueueSnackbar(`${row.documentNumber} approved — seal & signature applied`, { variant: 'success' });
-      setPdf(null);
-    } catch (err) {
-      enqueueSnackbar(err?.data?.message || 'Could not approve the document', { variant: 'error' });
-    }
-  };
+  const review = useEngineReview(row, open);
+  const { isMd, setSignOpen, approval, apLoading, signed, pending, pdfUrl, reviewAndApprove, openReview, setPdf } = review;
 
   return (
     <Drawer anchor="right" open={open} onClose={onClose}
@@ -450,23 +408,7 @@ const EngineApprovalDrawer = ({ row, onClose }) => {
             )}
           </Box>
 
-          <SignDocumentDialog open={signOpen} documentType={row.documentType} documentId={row.documentId}
-            documentTitle={row.documentNumber} onClose={() => setSignOpen(false)} />
-          <PdfViewerModal
-            open={Boolean(pdf)} url={pdf?.url} title={pdf?.title} loading={Boolean(pdf?.loading)} onClose={() => setPdf(null)}
-            action={pdf?.sign && pending && isMd ? (
-              <>
-                <Button variant="outlined" color="success" startIcon={approving ? <CircularProgress size={15} color="inherit" /> : <CheckCircle2 size={15} />}
-                  data-testid="md-preview-approve-default" disabled={approving || Boolean(pdf?.loading)} onClick={approveWithDefault}>
-                  Approve
-                </Button>
-                <Button variant="contained" color="success" startIcon={<PenTool size={15} />} data-testid="md-preview-approve"
-                  disabled={approving} onClick={() => { setPdf(null); setSignOpen(true); }}>
-                  Sign &amp; Approve
-                </Button>
-              </>
-            ) : null}
-          />
+          <EngineReviewDialogs row={row} review={review} />
         </Box>
       )}
     </Drawer>

@@ -161,13 +161,18 @@ export const procurementApi = baseApi.injectEndpoints({
     // Approver's review PDF of a saved PO: signed (signature + stamp as on
     // approval) only for someone who may decide it. Returns { blob, signed }.
     approvalPreviewPurchaseOrderPdf: builder.mutation({
-      query: (id) => ({
-        url: `/procurement/purchase-orders/${id}/approval-preview-pdf`,
-        method: 'POST',
-        responseHandler: async (response) => (response.ok
-          ? { blob: await response.blob(), signed: response.headers.get('X-Signature-Preview') === 'applied' }
-          : response.json()),
-      }),
+      // arg: the PO id, or { id, locationToken?, locationSkipped? } to show the location being signed from.
+      query: (arg) => {
+        const { id, ...body } = typeof arg === 'object' ? arg : { id: arg };
+        return {
+          url: `/procurement/purchase-orders/${id}/approval-preview-pdf`,
+          method: 'POST',
+          body,
+          responseHandler: async (response) => (response.ok
+            ? { blob: await response.blob(), signed: response.headers.get('X-Signature-Preview') === 'applied' }
+            : response.json()),
+        };
+      },
     }),
     updatePurchaseOrder: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}`, method: 'PATCH', body }),
@@ -194,7 +199,7 @@ export const procurementApi = baseApi.injectEndpoints({
       invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'PurchaseOrderStats', 'FmsTasks', 'FollowUp', 'ProformaInvoice', { type: 'PurchaseOrder', id }],
     }),
     submitPurchaseOrder: builder.mutation({
-      query: ({ id }) => ({ url: `/procurement/purchase-orders/${id}/submit`, method: 'POST', body: {} }),
+      query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}/submit`, method: 'POST', body }), // body: { locationToken | locationSkipped } when the MD sends
       invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'PurchaseOrderStats', 'FmsTasks', { type: 'PurchaseOrder', id }],
     }),
     approvePurchaseOrder: builder.mutation({
@@ -709,6 +714,11 @@ export const procurementApi = baseApi.injectEndpoints({
       query: ({ documentType, documentId }) => `/approvals/${documentType}/${documentId}`,
       providesTags: (_r, _e, { documentType, documentId }) => [{ type: 'Approval', id: `${documentType}-${documentId}` }],
     }),
+    // Signing location: device position → { city, state, country, accuracy, lowAccuracy, token }. Stores nothing;
+    // the token goes with the sign / approve request (the server never trusts a city typed by the client).
+    resolveSigningLocation: builder.mutation({
+      query: (body) => ({ url: '/approvals/resolve-location', method: 'POST', body }),
+    }),
     signDocument: builder.mutation({
       query: ({ documentType, documentId, ...body }) => ({ url: `/approvals/${documentType}/${documentId}/sign`, method: 'POST', body }),
       invalidatesTags: (_r, _e, { documentType, documentId }) => approvalInvalidates(documentType, documentId),
@@ -939,6 +949,7 @@ export const {
 
   useGetApprovalQuery,
   useSignDocumentMutation,
+  useResolveSigningLocationMutation,
   useReplaceSignatureMutation,
   useRemoveSignatureMutation,
   usePreviewSignedDocumentMutation,

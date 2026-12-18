@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { baseSchemaFields, baseSchemaOptions } from '../../../database/BaseSchema.js';
+import { signingLocationSchema } from '../../../common/geo/signingLocation.js';
 import { PO_SUBMISSION_STATUS } from './poSubmission.js';
 
 const { Schema, model } = mongoose;
@@ -220,6 +221,9 @@ const vendorPurchaseOrderSchema = new Schema({
     decidedById: { type: Schema.Types.ObjectId, ref: 'User' },
     decidedAt:   { type: Date, default: null },
     remarks:     { type: String, trim: true, default: '' },
+    // Where the approver was when approving (city only; common/geo/signingLocation.js). Per approval,
+    // fixed at the moment of approval — the PDF always prints this, wherever it is opened from.
+    signingLocation: { type: signingLocationSchema(), default: undefined },
     // Signature / stamp images applied by this approval (immutable versions —
     // approvals/signatureAsset.model.js). The PDF of an approved PO prints these,
     // never later defaults. Absent on POs approved before it existed.

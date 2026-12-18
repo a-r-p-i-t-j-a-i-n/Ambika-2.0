@@ -270,6 +270,7 @@ export const voucherService = {
       poId: inv.poId, poNumber: inv.poNumber, grnId: inv.grnId, qcId: inv.qcId,
       ...invoiceGrnRefs(inv),
       invoiceAmount: round2(inv.invoiceAmount),
+      roundOffAmount: round2(inv.roundOffAmount),
       advancePaid: round2(inv.advancePaid),
       debitNoteAmount: round2(inv.debitNoteAmount),
       netPayableAmount,

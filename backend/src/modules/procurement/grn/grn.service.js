@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import PDFDocument from 'pdfkit';
 import GoodsReceiptNote, {
   GRN_STATUS, GRN_QC_STATUS, HOW_ITEM_RECEIVED, GRN_INVENTORY_TYPE_LABEL,
   GRN_STOCK_POSTING_STAGE, GRN_LINE_STOCK_STATUS,
@@ -24,10 +23,9 @@ import { AppError } from '../../../utils/apiResponse.js';
 import { generateGrnNumber, generateGrnUniqueId } from '../../../utils/docNumberGenerator.js';
 import { s3Enabled, buildKey, uploadBuffer } from '../../../common/uploads/s3.service.js';
 import { logger } from '../../../utils/logger.js';
-import env from '../../../config/env.js';
 import { registerApprovalDocument } from '../../approvals/approval.registry.js';
 import { approvalService } from '../../approvals/approval.service.js';
-import { drawApprovalBlock, APPROVAL_BLOCK_H } from '../../approvals/signatureBlock.pdf.js';
+import { buildGrnPdfBuffer } from './grnPdf.js';
 import { registerRestoreHook, binPlan } from '../../recycle-bin/recycleBin.restore.js';
 import { binDeleted, asUser, refuse } from '../recycleBin.js';
 
@@ -393,8 +391,6 @@ const overReceiptError = (l) => new AppError(
   409,
 );
 
-const receiptTypeLabel = (v) => String(v || '').replace(/_/g, ' ');
-
 // GRN states whose received qty counts toward the PO (stock already posted).
 const POSTED_GRN_STATUSES = [GRN_STATUS.RECEIVED, GRN_STATUS.PARTIAL_RECEIVED, GRN_STATUS.FULLY_RECEIVED];
 
@@ -539,193 +535,10 @@ const releasePoLocks = (poIds, lockedAt) => VendorPurchaseOrder.updateMany(
 const isVersionConflict = (err) => err?.name === 'VersionError' || err?.name === 'ParallelSaveError';
 
 // ─────────────────────────────────────────────────────────────
-// PDF — Goods Receiving & Inspection Report (A4)
+// PDF — Goods Receiving & Inspection Report (A4). Layout, measuring and rendering
+// live in grnPdf.js; this file only wires it to the approval engine below.
 // ─────────────────────────────────────────────────────────────
-const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
-
-export const buildGrnPdfBuffer = (grn, company = {}, signature = null) => new Promise((resolve, reject) => {
-  try {
-    const M = 40;
-    const doc = new PDFDocument({ size: 'A4', margin: M });
-    const chunks = [];
-    doc.on('data', (c) => chunks.push(c));
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-
-    const W = 595.28 - M * 2;
-    const navy = '#0b2545'; const blue = '#1d4ed8'; const line = '#dbe4f3';
-
-    // ── Header band: two fixed columns — company info (left ~58%), title (right) ──
-    // The band is measured first so the company address wraps within the left
-    // column and never overlaps the right-aligned report title.
-    const PW = 595.28;
-    const leftX = M;
-    const leftW = 300;                       // left column (company) — wraps here only
-    const titleX = M + 312;                  // 12px gutter after the left column
-    const titleW = PW - M - titleX;          // right column (title) — wraps here only
-    const padTop = 16;
-
-    const nameStr = company.name || env.COMPANY_NAME || '';
-    const addrStr = company.address || env.COMPANY_ADDRESS || '';
-    const gstStr = company.gstin ? `GSTIN: ${company.gstin}` : '';
-    const emailStr = company.email || env.COMPANY_EMAIL || '';
-    const TITLE = 'GOODS RECEIVING & INSPECTION REPORT';
-
-    const nameH = doc.font('Helvetica-Bold').fontSize(16).heightOfString(nameStr, { width: leftW });
-    doc.font('Helvetica').fontSize(8.5);
-    const addrH = addrStr ? doc.heightOfString(addrStr, { width: leftW }) : 0;
-    const titleH = doc.font('Helvetica-Bold').fontSize(14).heightOfString(TITLE, { width: titleW, align: 'right' });
-
-    let leftBottom = padTop + nameH + 4 + addrH;
-    if (gstStr) leftBottom += 12;
-    if (emailStr) leftBottom += 12;
-    const HEADER_H = Math.max(90, leftBottom, padTop + titleH) + 12;
-
-    doc.rect(0, 0, PW, HEADER_H).fill(navy);
-    // Left column — name + wrapping address + gstin + email.
-    doc.fill('#ffffff').font('Helvetica-Bold').fontSize(16).text(nameStr, leftX, padTop, { width: leftW });
-    let hy = padTop + nameH + 4;
-    doc.font('Helvetica').fontSize(8.5).fill('#cdd9f0');
-    if (addrStr)  { doc.text(addrStr, leftX, hy, { width: leftW }); hy += addrH; }
-    if (gstStr)   { doc.text(gstStr, leftX, hy, { width: leftW }); hy += 12; }
-    if (emailStr) { doc.text(emailStr, leftX, hy, { width: leftW }); hy += 12; }
-    // Right column — report title (right-aligned, vertically centred in the band).
-    doc.font('Helvetica-Bold').fontSize(14).fill('#ffffff')
-      .text(TITLE, titleX, Math.max(padTop, (HEADER_H - titleH) / 2), { width: titleW, align: 'right' });
-
-    let y = HEADER_H + 16;
-    const half = W / 2 - 8;
-    // ── GRN details + supplier cards — both sized to the taller column so the
-    // supplier address can wrap fully instead of being clipped. ──
-    const cardTop = y;
-    const liX = M + 10;
-    const riX = M + half + 16 + 10;
-    const cardInnerW = half - 20;
-
-    // Measure the supplier (right) column — vendor name + wrapping address.
-    const vNameH = doc.font('Helvetica-Bold').fontSize(10.5).heightOfString(grn.vendorName || '—', { width: cardInnerW });
-    doc.font('Helvetica').fontSize(8.5);
-    const vAddrStr = grn.vendorAddress || '';
-    const vAddrH = vAddrStr ? doc.heightOfString(vAddrStr, { width: cardInnerW - 42 }) : 11;
-
-    const leftBottomY = 66 + 13;                                  // last GRN line bottom
-    const rightBottomY = 22 + vNameH + 4 + 12 + Math.max(11, vAddrH);
-    const cardH = Math.max(86, leftBottomY, rightBottomY) + 8;
-
-    doc.roundedRect(M, cardTop, half, cardH, 6).stroke(line);
-    doc.roundedRect(M + half + 16, cardTop, half, cardH, 6).stroke(line);
-
-    // LEFT — GRN DETAILS
-    doc.font('Helvetica-Bold').fontSize(8).fill(blue).text('GRN DETAILS', liX, cardTop + 9);
-    doc.font('Helvetica-Bold').fontSize(11).fill(navy).text(grn.grnNumber || '', liX, cardTop + 22, { width: cardInnerW });
-    const poNoLabel = grn.isWithoutPo
-      ? 'Without PO'
-      : ((grn.poNumbers?.length ? grn.poNumbers : [grn.poNumber]).filter(Boolean).join(', ') || '—');
-    doc.font('Helvetica').fontSize(8.5).fill(navy)
-      .text(`Date: ${fmtDate(grn.grnDate)}`, liX, cardTop + 40)
-      .text(`PO No: ${poNoLabel}`, liX, cardTop + 53, { width: cardInnerW })
-      .text(`Challan No: ${grn.challanNumber || '—'}`, liX, cardTop + 66);
-
-    // RIGHT — SUPPLIER (fixed label column → labels + values align, address wraps)
-    doc.font('Helvetica-Bold').fontSize(8).fill(blue).text('SUPPLIER', riX, cardTop + 9);
-    let ry = cardTop + 22;
-    doc.font('Helvetica-Bold').fontSize(10.5).fill(navy).text(grn.vendorName || '—', riX, ry, { width: cardInnerW }); ry += vNameH + 4;
-    const sLabelW = 42, sValX = riX + sLabelW, sValW = cardInnerW - sLabelW;
-    doc.font('Helvetica').fontSize(8.5);
-    doc.fill('#475a8a').text('GST', riX, ry); doc.fill(navy).text(grn.vendorGST || '—', sValX, ry, { width: sValW }); ry += 12;
-    doc.fill('#475a8a').text('Address', riX, ry); doc.fill(navy).text(vAddrStr || '—', sValX, ry, { width: sValW });
-
-    y = cardTop + cardH + 14;
-
-    // Items table. Each line's own Material Receipt Type; a line saved before
-    // the type moved off the header reads the header's value.
-    const lineType = (it) => it.howItemReceived || grn.howItemReceived || '';
-    const cols = [
-      { key: 'sr', label: 'SR', w: 24, align: 'center' },
-      { key: 'name', label: 'DESCRIPTION OF GOODS', w: 178, align: 'left' },
-      // Wide enough for the longest label (FULL MATERIAL RECEIVED) on one line.
-      { key: 'receipt', label: 'RECEIPT TYPE', w: 108, align: 'left' },
-      { key: 'invoice', label: 'INVOICE QTY', w: 66, align: 'right' },
-      { key: 'received', label: 'RECEIVED QTY', w: 72, align: 'right' },
-      { key: 'unit', label: 'UNIT', w: W - 24 - 178 - 108 - 66 - 72, align: 'center' },
-    ];
-    const receiptCol = cols.find((c) => c.key === 'receipt');
-    const drawHead = () => {
-      doc.rect(M, y, W, 20).fill(navy);
-      let x = M; doc.font('Helvetica-Bold').fontSize(7.5).fill('#ffffff');
-      cols.forEach((c) => { doc.text(c.label, x + 4, y + 6.5, { width: c.w - 8, align: c.align }); x += c.w; });
-      y += 20;
-    };
-    drawHead();
-    const nameCol = cols.find((c) => c.key === 'name');
-    const PADY = 5;
-    // A multi-PO GRN shows each line's own PO number — a single-PO (or W/O PO)
-    // GRN's layout is completely unaffected (nothing extra is ever drawn).
-    const isMultiPo = !grn.isWithoutPo && (grn.poNumbers?.length || 0) > 1;
-    (grn.items || []).forEach((it, i) => {
-      // Measure the description: item name (primary) + optional batch / PO line
-      // (secondary). Row height auto-adjusts so long names wrap cleanly.
-      const itemName = it.itemName || '';
-      const subParts = [];
-      if (isMultiPo && it.poNumber) subParts.push(`PO: ${it.poNumber}`);
-      if (it.batchNo) subParts.push(`Batch: ${it.batchNo}`);
-      const subStr = subParts.join('  ·  ');
-      doc.font('Helvetica').fontSize(8.5);
-      const nameH = doc.heightOfString(itemName, { width: nameCol.w - 8 });
-      const subH = subStr ? 10 : 0;
-      const receiptStr = receiptTypeLabel(lineType(it)) || '—';
-      const receiptH = doc.font('Helvetica').fontSize(7.5).heightOfString(receiptStr, { width: receiptCol.w - 8 });
-      const rowH = Math.max(18, nameH + subH + PADY * 2 - 2, receiptH + PADY * 2 - 2);
-
-      if (y + rowH > 770) { doc.addPage(); y = M; drawHead(); }
-      if (i % 2 === 1) doc.rect(M, y, W, rowH).fill('#f8fafc');
-
-      const cells = { sr: String(i + 1), invoice: String(it.invoiceQty || 0), received: String(it.receivedQty || 0), unit: it.unit || 'Pcs' };
-      let x = M;
-      cols.forEach((c) => {
-        if (c.key === 'name') {
-          doc.font('Helvetica').fontSize(8.5).fill(navy).text(itemName, x + 4, y + PADY, { width: c.w - 8 });
-          if (subStr) {
-            doc.font('Helvetica').fontSize(7).fill('#64748b').text(subStr, x + 8, y + PADY + nameH + 1, { width: c.w - 12 });
-          }
-        } else if (c.key === 'receipt') {
-          doc.font('Helvetica').fontSize(7.5).fill(navy).text(receiptStr, x + 4, y + PADY, { width: c.w - 8 });
-        } else {
-          doc.font('Helvetica').fontSize(8.5).fill(navy).text(cells[c.key], x + 4, y + PADY, { width: c.w - 8, align: c.align, ellipsis: true });
-        }
-        x += c.w;
-      });
-      doc.moveTo(M, y + rowH).lineTo(M + W, y + rowH).strokeColor(line).lineWidth(0.5).stroke();
-      y += rowH;
-    });
-
-    y += 16;
-    if (y > 700) { doc.addPage(); y = M; }
-    const invoiceReceived = grn.invoiceNumber ? 'Yes' : 'No';
-    const allTypes = [...new Set((grn.items || []).map(lineType).filter(Boolean))];
-    const typeSummary = allTypes.length > 1 ? 'Per item (see table)' : receiptTypeLabel(allTypes[0] || grn.howItemReceived);
-    doc.font('Helvetica-Bold').fontSize(8.5).fill(navy).text(`Invoice Received: ${invoiceReceived}`, M, y);
-    doc.font('Helvetica').fontSize(8.5).text(`Invoice No: ${grn.invoiceNumber || '—'}   Material Receipt Type: ${typeSummary}`, M, y + 14);
-    doc.font('Helvetica-Bold').fontSize(8.5).text('Remarks:', M, y + 34);
-    doc.font('Helvetica').fontSize(8.5).text(grn.remarks || '—', M, y + 47, { width: W - 180 });
-
-    doc.font('Helvetica').fontSize(8).fill(navy).text(`Prepared By: ${grn.preparedBy || grn.receivedBy || '—'}`, M + W - 170, y + 34, { width: 170, align: 'right' });
-
-    // ── MD authorisation (Digital Approval & Signature engine) — always drawn
-    // so the unsigned PDF shows exactly where the stamp and signature will
-    // land; nothing is signed or stamped until the MD approves. ──
-    doc.font('Helvetica').fontSize(8.5);
-    let ay = y + 47 + doc.heightOfString(grn.remarks || '—', { width: W - 180 }) + 18;
-    const blockLimit = 841.89 - 44;
-    if (ay + APPROVAL_BLOCK_H > blockLimit) { doc.addPage(); ay = M; }
-    doc.page.margins.bottom = 0;
-    drawApprovalBlock(doc, {
-      x: M, y: ay, w: W, company, sig: signature || null,
-      band: signature?.stampBand || 'MD APPROVED', pendingText: 'Signature applied on MD approval',
-    });
-
-    doc.end();
-  } catch (err) { reject(err); }
-});
+export { buildGrnPdfBuffer };
 
 /** Resolve the company profile once, for the approval engine's PDF adapter. */
 const resolveCompanyForApproval = async () => {

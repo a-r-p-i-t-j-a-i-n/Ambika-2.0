@@ -34,6 +34,7 @@ import StatusChip from '../components/StatusChip';
 import NextStepBanner from '../components/NextStepBanner';
 import PurchaseOrderFormDrawer from './PurchaseOrderFormDrawer';
 import PurchaseOrderApprovalDialog from './PurchaseOrderApprovalDialog';
+import SendForReleaseDialog from './SendForReleaseDialog';
 import PurchaseOrderReleaseDialog from './PurchaseOrderReleaseDialog';
 import PurchaseOrderPdfPreview from './PurchaseOrderPdfPreview';
 import PoItemsTable from './PoItemsTable';
@@ -107,6 +108,7 @@ const PurchaseOrderDetail = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
   const [releaseOpen, setReleaseOpen] = useState(false);
   const [pdfOpen, setPdfOpen] = useState(false);
   const [previewPo, setPreviewPo] = useState(null);
@@ -310,6 +312,14 @@ const PurchaseOrderDetail = () => {
           }
         : { label: 'Create Follow-up', icon: <PhoneCall size={14} />, onClick: () => setFuFormOpen(true) };
 
+  const sendPo = async (loc = {}) => {
+    try {
+      const res = await submitPo({ id: po._id, ...loc }).unwrap();
+      setSendOpen(false);
+      enqueueSnackbar(res?.message || `${poDisplayNumber(po)} sent for PO release`, { variant: 'success' });
+    } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to send the PO', { variant: 'error' }); }
+  };
+
   // ── Guided "Next Action" (Issue 2 — no back-and-forth between PO/PI/GRN) ──
   const nextAction = (() => {
     // Saved as draft, not submitted: the buyer finishes it and submits it. It
@@ -321,12 +331,8 @@ const PurchaseOrderDetail = () => {
           label: 'Send for PO Release',
           icon: submittingPo ? <CircularProgress size={14} color="inherit" /> : <Send size={16} />,
           disabled: submittingPo,
-          onClick: async () => {
-            try {
-              const res = await submitPo({ id: po._id }).unwrap();
-              enqueueSnackbar(res?.message || `${poDisplayNumber(po)} sent for PO release`, { variant: 'success' });
-            } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to send the PO', { variant: 'error' }); }
-          },
+          // The MD's send applies their signature → confirm where from first; anyone else's is automatic.
+          onClick: () => (isMd ? setSendOpen(true) : sendPo()),
         },
       };
     }
@@ -879,6 +885,7 @@ const PurchaseOrderDetail = () => {
       <PurchaseOrderFormDrawer open={reviseOpen} reviseFrom={po}
         onClose={(created) => { setReviseOpen(false); if (created) navigate('/purchase-fms/purchase-orders'); }} />
       <PurchaseOrderApprovalDialog open={approvalOpen} po={po} onClose={() => setApprovalOpen(false)} />
+      <SendForReleaseDialog open={sendOpen} po={po} busy={submittingPo} onConfirm={sendPo} onClose={() => setSendOpen(false)} />
       <PurchaseOrderReleaseDialog open={releaseOpen} po={po} onClose={() => setReleaseOpen(false)} />
       <PurchaseOrderPdfPreview open={pdfOpen} po={previewPo || po} onClose={() => { setPdfOpen(false); setPreviewPo(null); }} />
       <FollowUpFormDrawer open={fuFormOpen} presetPo={po} onClose={() => setFuFormOpen(false)} />
