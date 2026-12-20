@@ -1,4 +1,10 @@
 /**
+ * SUPERSEDED (2026-12-20) for every PO CREATION path: creating / saving / sending a PO (Save PO Directly, Send for PO
+ * Release, by the MD or anyone) is no longer an MD signing event — no location is read, sent or stored, the approval is
+ * AUTOMATIC and the PDF unsigned. Those sections below (direct save / send / release-keeps-city / the review and send
+ * dialogs) now fail by design; poCreationNoSigning.e2e.mjs + backend/src/scripts/e2ePoSigningFixture.js are the specs
+ * for that. Only the new-vendor drawer / explicit-approval parts still describe live behaviour.
+ *
  * Browser + API spec — the signing location on the PO signing paths the first spec (signingLocation.e2e.mjs)
  * could not reach: the MD's "Save PO Directly", "Send for PO Release" (by the MD, and by anyone else =
  * an automatic approval that must NEVER record the MD's / anyone's place), release keeping the original

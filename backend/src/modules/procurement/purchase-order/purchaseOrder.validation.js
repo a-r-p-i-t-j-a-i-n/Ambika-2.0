@@ -101,8 +101,6 @@ export const createPoSchema = Joi.object({
   remarks:       Joi.string().trim().max(1000).allow('', null),
   termsAndConditions: termsAndConditions,
   items:         Joi.array().items(poItemSchema).min(1).required(),
-  // The MD's signing location for a direct save / send for release (ignored for anyone else).
-  ...signingLocationFields,
 });
 
 // ── Create multi-indent (one vendor, items from one or more approved indents) ──
@@ -135,10 +133,11 @@ export const createMultiPoSchema = Joi.object({
 export const createFromItemsSchema = createMultiPoSchema.fork(
   ['indentIds'],
   (s) => s.optional(),
-).keys({ saveMode, ...signingLocationFields });
+).keys({ saveMode });
 
-// Send a saved draft for PO release: only the MD's signing location (when the MD sends it).
-export const submitPoSchema = Joi.object({ ...signingLocationFields });
+// Send a saved draft for PO release: nothing to send. A signing location is never part of creating / sending a PO
+// (any that an old client still sends is stripped, never read).
+export const submitPoSchema = Joi.object({});
 
 // ── Revise a cancelled PO into a new draft (item indentId optional — defaults to
 // the source PO's indent server-side, so manually-added lines are tolerated). ──
@@ -194,8 +193,6 @@ export const updatePoSchema = Joi.object({
   items:         Joi.array().items(poItemSchema).min(1),
   // "Save & Submit for Approval" — submit a not-yet-submitted draft with this edit.
   submit:        Joi.boolean(),
-  // The MD's signing location when this send applies their signature (see approvals/approval.validation.js).
-  ...signingLocationFields,
 }).min(1);
 
 // ── Terms & Conditions only (PO form / detail "Edit Terms & Conditions") ──
@@ -214,6 +211,13 @@ export const approvePoSchema = Joi.object({
 
 // The approver's review PDF may show the location they are about to sign from.
 export const approvalPreviewSchema = Joi.object({ ...signingLocationFields });
+
+// The MD's Review & Sign of a PO the system approved: his own location token (or his explicit choice to go on
+// without one) and optional remarks — nothing else. The signer, time, signature and stamp are all server-side.
+export const reviewSignSchema = Joi.object({
+  remarks: Joi.string().trim().max(1000).allow('', null),
+  ...signingLocationFields,
+});
 
 // ── Release ──
 const emailList = Joi.array().items(Joi.string().trim().email({ tlds: false }));

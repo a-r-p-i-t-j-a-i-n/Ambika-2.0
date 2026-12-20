@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import VendorPurchaseOrder, {
   PO_APPROVAL_STATUS,
   PO_RELEASE_STATUS,
@@ -28,18 +29,22 @@ import { generateVendorPoNumber, generateVendorPoDraftNumber } from '../../../ut
 import { assertPurchasable, assertPurchaseUnits } from '../purchase-item-guard.js';
 import { pricingHistoryService } from '../../vendors/pricingHistory.service.js';
 import { inventoryService } from '../../inventory/inventory.service.js';
-import { s3Enabled, buildKey, uploadBuffer } from '../../../common/uploads/s3.service.js';
+import { s3Enabled, buildKey, uploadBuffer, deleteObject } from '../../../common/uploads/s3.service.js';
 import { emailService } from '../../../services/email.service.js';
 import { logger } from '../../../utils/logger.js';
 import { laterStepsOf, assertNothingAfter, deleteReason } from '../laterSteps.js';
 import env from '../../../config/env.js';
 import { loadPdfCompany, loadPoTermsDefaults, isRenderablePdfImage } from '../../pricing/company-pdf-assets.js';
+import { assertStampAvailable, stampAvailableFor } from '../../approvals/stampPolicy.js';
 import { buildPoPdfBuffer } from './purchaseOrder.pdf.js';
 // The PDF builders, exported here as well for existing importers / tests.
 export { buildOtherPoPdfBuffer, buildJslPoPdfBuffer } from './purchaseOrder.pdf.js';
 import { signatureAssetsService } from '../../approvals/signatureAssets.service.js';
 import { buildSigningMetadata, automaticSigningMetadata } from '../../../common/geo/signingLocation.js';
-import { isMdForDirectSave } from './poDirectSave.js';
+import {
+  poCarriesSignature, poIsApproved, poAwaitsMdReview, poSigningEvent, PO_REVIEW_STATUS,
+} from './poSigning.js';
+import { holdsApprovalRole } from '../../approvals/approval.middleware.js';
 import { resolvePoTerms, defaultPoTerms, normalizePoTerms, poTermsFormat } from './poTerms.js';
 import { resolvePoDelivery } from './poLeadTime.js';
 import {
@@ -79,6 +84,17 @@ export const parseLeadDays = (leadTime) => {
 };
 
 const JSL_GST_RATE = 18; // JSL POs are GST @ 18%
+
+/**
+ * A NEW JSL PO line is described by Grade / Width / Finish (the PO prints those, not the item name): a line with a
+ * quantity but none of them cannot be saved — the PO form never sends one, and an API client gets the same rule.
+ * (Discounts are not required: an empty one is "none entered".)
+ */
+const assertJslLines = (items = []) => {
+  const bad = (items || []).find((it) => Number(it.quantity) > 0
+    && !['grade', 'width', 'finish'].some((k) => String(it[k] || '').trim()));
+  if (bad) throw new AppError(`A JSL line needs its Grade, Width or Finish — "${bad.itemName || bad.skuCode || 'item'}" has none`, 400);
+};
 
 /** Server-authoritative line + total computation, branched by PO format. */
 const computeLines = (items = [], format = 'OTHER') => {
@@ -351,9 +367,11 @@ const assertPoVendor = async (indents, lines, vendorId, opts = {}) => {
   // `opts.checkEligibility` (default true) — check the vendor chosen for the open items is an active Vendor
   // Master vendor (off when a draft edit leaves its saved vendor alone). Same rule for JSL and OTHER POs.
   // `opts.poFormatType` 'JSL' also holds the PO to its fixed vendor (Jindal).
+  // `opts.jindalNeedsJsl` (NEW POs only) is the reverse: a PO on Jindal must be JSL — never stored in the Other
+  // layout. Not applied to edits, so POs saved before this rule stay editable.
   // `opts.ownPoId` — items whose vendor was written by THIS PO (vendorFromPoId) count as open again,
   // so a draft's own vendor can still be changed.
-  const { checkEligibility = true, ownPoId = null, poFormatType = 'OTHER' } = opts;
+  const { checkEligibility = true, ownPoId = null, poFormatType = 'OTHER', jindalNeedsJsl = false } = opts;
   const reopened = (item) => {
     if (!ownPoId || !item?.vendorFromPoId || String(item.vendorFromPoId) !== String(ownPoId)) return item;
     const plain = item.toObject ? item.toObject() : { ...item };
@@ -390,9 +408,12 @@ const assertPoVendor = async (indents, lines, vendorId, opts = {}) => {
   // is not a Vendor Master vendor, so it is refused here exactly as before.)
   const open = checkEligibility ? entries.filter((e) => !itemVendorLocked(e.indent, e.item)) : [];
   let vendor = null;
-  if (open.length || poFormatType === 'JSL') vendor = await Vendor.findOne({ _id: vendorId }).select('name isActive isDeleted').lean();
+  if (open.length || poFormatType === 'JSL' || jindalNeedsJsl) vendor = await Vendor.findOne({ _id: vendorId }).select('name isActive isDeleted').lean();
   if (poFormatType === 'JSL' && !isJslVendorName(vendor?.name)) {
     problems.push(`A JSL purchase order is always raised on Jindal Stainless Ltd — "${vendor?.name || 'this vendor'}" cannot be the vendor of a JSL PO. Use the Other format`);
+  }
+  if (jindalNeedsJsl && poFormatType !== 'JSL' && isJslVendorName(vendor?.name)) {
+    problems.push(`A purchase order on "${vendor.name}" must use the JSL format — it cannot be saved in the Other format`);
   }
   problems.push(...poPickedVendorProblems(open, vendor));
   if (problems.length) throw new AppError(problems.join('; '), 400);
@@ -665,16 +686,16 @@ const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-di
  */
 export const resolvePoSignatory = async (po, company) => {
   if (po?.approvalStatus !== PO_APPROVAL_STATUS.APPROVED) return company;
-  const s = po.approval?.signatory;
+  // The approval's own signatory, or — for a PO the system approved and the MD later reviewed — the review's.
+  const s = poSigningEvent(po).signatory;
   if (!s?.recordedAt) return company;
-  const [sig, stamp] = await Promise.all([
-    s.signatureAssetId ? signatureAssetsService.load(s.signatureAssetId) : null,
-    s.stampAssetId ? signatureAssetsService.load(s.stampAssetId) : null,
-  ]);
+  const sig = s.signatureAssetId ? await signatureAssetsService.load(s.signatureAssetId) : null;
+  // A PO's stamp is the official green CHECKED image (approvals/stampPolicy.js), taken from `company`; the
+  // payment stamp image is never used — so a legacy record that names it is ignored, not re-printed.
   return {
     ...company,
     signatureImage: sig?.data && isRenderablePdfImage(sig.data) ? sig.data : null,
-    stampImage: stamp?.data && isRenderablePdfImage(stamp.data) ? stamp.data : null,
+    stampImage: null,
   };
 };
 
@@ -685,8 +706,9 @@ const poSignatorySnapshot = async () => {
     recordedAt: new Date(),
     signatureAssetId: c.signatureImage ? c.signatureVersionId || null : null,
     signatureSha256: c.signatureImage ? c.signatureSha256 || '' : '',
-    stampAssetId: c.stampImage ? c.stampVersionId || null : null,
-    stampSha256: c.stampImage ? c.stampSha256 || '' : '',
+    // The official green CHECKED image this approval applies (a PO never records the payment stamp).
+    stampAssetId: c.checkedStampImage ? c.checkedStampVersionId || null : null,
+    stampSha256: c.checkedStampImage ? c.checkedStampSha256 || '' : '',
   };
 };
 
@@ -699,6 +721,29 @@ const termsToStore = async (text, fmt) => normalizePoTerms(text) || defaultPoTer
 // PO has been printing first.
 const pinLegacyTerms = async (po) => {
   if (po.termsAndConditions == null) po.termsAndConditions = resolvePoTerms(po, await loadPoTermsDefaults());
+};
+
+/**
+ * Store the MD-reviewed PO PDF as its OWN file — never over poPdfUrl, which is the copy the vendor received.
+ * Returns { url, fileName, discard } — `discard()` removes exactly this one file (used when the signing claim is lost
+ * to a concurrent request, so no orphan stays behind).
+ */
+const storeReviewedPdf = async (buffer, poNumber) => {
+  const fileName = `${String(poNumber || 'PO').replace(/[^\w.-]/g, '_')}-MD-reviewed.pdf`;
+  if (s3Enabled) {
+    const key = buildKey('purchase-orders', fileName);
+    await uploadBuffer({ buffer, key, contentType: 'application/pdf' });
+    return { url: `${SERVER_BASE}/api/v1/uploads/file?key=${encodeURIComponent(key)}`, fileName, discard: () => deleteObject(key) };
+  }
+  const dir = path.resolve(process.cwd(), 'uploads', 'purchase-orders');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const fp = path.join(dir, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${fileName}`);
+  fs.writeFileSync(fp, buffer);
+  return {
+    url: `${SERVER_BASE}/uploads/purchase-orders/${path.basename(fp)}`,
+    fileName,
+    discard: async () => { try { fs.unlinkSync(fp); } catch { /* already gone */ } },
+  };
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -925,6 +970,7 @@ export const purchaseOrderService = {
       await assertPurchasable(data.items);
 
       const poFormatType = data.poFormatType === 'JSL' ? 'JSL' : 'OTHER';
+      if (poFormatType === 'JSL') assertJslLines(data.items);
       const { lines, totals } = computeLines(data.items, poFormatType);
       // A line of a SKU bought in a Purchase Unit must be in that unit or its stock unit.
       await assertPurchaseUnits(lines);
@@ -1063,6 +1109,7 @@ export const purchaseOrderService = {
       await assertPurchasable(data.items);
 
       const poFormatType = data.poFormatType === 'JSL' ? 'JSL' : 'OTHER';
+      if (poFormatType === 'JSL') assertJslLines(data.items);
       const { lines, totals } = computeLines(data.items, poFormatType);
       // A line of a SKU bought in a Purchase Unit must be in that unit or its stock unit.
       await assertPurchaseUnits(lines);
@@ -1072,7 +1119,7 @@ export const purchaseOrderService = {
       assertLinesOnIndents(indents, lines, { requireItemId });
       assertItemsApproved(indents, lines);
       // One PO = one vendor, and it must be the vendor fixed (or an eligible vendor) for every item on it.
-      await assertPoVendor(indents, lines, party._id, { poFormatType });
+      await assertPoVendor(indents, lines, party._id, { poFormatType, jindalNeedsJsl: true });
       // Stamp each line's item-level display reference from its source indent item.
       stampLineDisplayNumbers(lines, indents);
 
@@ -1268,7 +1315,7 @@ export const purchaseOrderService = {
     }
     // `submit: true` — "Save & Submit for Approval" from the edit form: the edit
     // and the submission land in the one conditional save below.
-    const { vendorId: _v, items, submit, locationToken: _lt, locationSkipped: _ls, ...rest } = data;
+    const { vendorId: _v, items, submit, ...rest } = data;
     const submitting = submit === true && !isPoSubmitted(po);
     let newLines = null;
     Object.assign(po, rest); // applies poFormatType (if sent) before recompute
@@ -1499,7 +1546,10 @@ export const purchaseOrderService = {
   // out, it is computed from the user record. Either way the service itself
   // enforces who may decide — procurement.approve, or being a doer of the PO
   // Approval step in Doer Assignment — and maker-checker (poApproval.js).
-  async approve(id, data, user, { permissions, autoRelease = false, locationScope } = {}) {
+  // `signing: false` — this approval is part of creating the PO (the MD's Save PO Directly), not the approver's
+  // signing of it. Like `autoRelease` it records the AUTOMATIC status: no signature / stamp / signing location
+  // is applied and none is read from anyone's device. Only an explicit decision (the default) is a signing event.
+  async approve(id, data, user, { permissions, autoRelease = false, signing = true } = {}) {
     const approved = data.decision !== 'REJECTED';
     // autoRelease: "Send for PO Release" — the PO is approved as it is sent (there is
     // no separate PO approval step any more), so the approver / maker-checker checks
@@ -1526,25 +1576,24 @@ export const purchaseOrderService = {
     if (!autoRelease && (newVendor ? !designated : !canApprovePos(perms, { isApprovalDoer }))) {
       throw new AppError(newVendor ? NEW_VENDOR_APPROVE_FORBIDDEN : PO_APPROVE_FORBIDDEN, 403);
     }
-    // Where this approval is signed from (null when the caller sent none — direct save, send-for-release, older clients).
+    // Where this approval is signed from (null when the caller sent none — older clients).
     // Checked up front so a bad / foreign / expired token refuses the approval before anything changes.
-    // Only a signature the MD (or an approver) places at their own device carries a place:
-    //  - the approver's own decision → their token (scope: this PO, or `PO:new` for a PO created in the same step);
-    //  - an automatic approval (Send for PO Release by the buyer, or after a rate change) → AUTOMATIC, no place;
-    //    unless the MD themself is sending the PO and confirmed a location — then it is the MD's signing event.
-    const scope = locationScope || `PO:${id}`;
-    const mdSendsIt = autoRelease && isMdForDirectSave(user) && Boolean(data.locationToken || data.locationSkipped);
+    // Only an approver's explicit decision is a signing event and carries the place they signed from (their own
+    // token, scope = this PO). Every approval that is part of creating / sending the PO — Send for PO Release by
+    // anyone including the MD, the MD's Save PO Directly, the release after a rate change — is AUTOMATIC: no signer,
+    // no place, no signature or stamp on the PDF (poSigning.js), and never anyone's device location.
+    const signsPo = signing && !autoRelease;
     const signingLocation = !approved ? null
-      : autoRelease && !mdSendsIt ? automaticSigningMetadata()
-        : buildSigningMetadata(data, user, { scope });
+      : !signsPo ? automaticSigningMetadata()
+        : buildSigningMetadata(data, user, { scope: `PO:${id}` });
     const approval = {
       decidedBy: user?.name || '',
       decidedById: user?._id,
       decidedAt: new Date(),
       remarks: data.remarks || '',
       // The signature / stamp versions this approval applies to the PO's PDF —
-      // kept so a later change of the defaults never alters an approved PO.
-      ...(approved ? { signatory: await poSignatorySnapshot() } : {}),
+      // kept so a later change of the defaults never alters an approved PO. A system approval applies none.
+      ...(approved && signsPo ? { signatory: await poSignatorySnapshot() } : {}),
       ...(signingLocation ? { signingLocation } : {}),
     };
 
@@ -1598,6 +1647,9 @@ export const purchaseOrderService = {
           approvalStatus: approved ? PO_APPROVAL_STATUS.APPROVED : PO_APPROVAL_STATUS.REJECTED,
           poStatus: approved ? PO_STATUS.APPROVED : PO_STATUS.DRAFT,
           approval,
+          // A PO the system approved needs no MD approval, but is queued for his Review & Sign (reviewSign()).
+          // Recorded in the same atomic step as the approval; it never gates release, follow-up, GRN or payment.
+          ...(approved && !signsPo ? { mdReview: { status: PO_REVIEW_STATUS.PENDING, requestedAt: new Date() } } : {}),
           updatedBy: user?._id,
         },
       },
@@ -1656,6 +1708,115 @@ export const purchaseOrderService = {
   },
 
   /**
+   * The MD's Review & Sign of a PO the system approved (poSigning.js). A separate, later event from the approval:
+   *
+   *   - changes nothing operational: approvalStatus, poStatus, approval.*, poNumber, release, follow-up, PI, GRN
+   *     and payments are untouched; no vendor e-mail, no re-release, no notification, no second approval;
+   *   - signs with the MD's OWN signing location (his token, scope PO:<id>), the default signature and the official
+   *     CHECKED stamp, and records reviewer + time on `mdReview`;
+   *   - stores the signed PDF as its own file (mdReview.reviewedPdfUrl). A PO released before the review keeps the
+   *     copy the vendor received (poPdfUrl) exactly as it was sent; one not yet released prints signed when released;
+   *   - is claimed with ONE conditional update (mdReview.status PENDING → SIGNED), so concurrent requests sign it once;
+   *   - a failed attempt (bad / expired location, missing stamp, storage error) leaves it PENDING and retryable.
+   */
+  async reviewSign(id, data = {}, user) {
+    if (!holdsApprovalRole(user, 'MD')) throw new AppError('Only an MD user can review and sign a purchase order', 403);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const po = await VendorPurchaseOrder.findOne({ _id: id, isDeleted: { $ne: true } }).lean();
+      if (!po) throw new AppError('Purchase Order not found', 404);
+      if (po.mdReview?.status === PO_REVIEW_STATUS.SIGNED) {
+        const by = po.mdReview.reviewedBy ? ` by ${po.mdReview.reviewedBy}` : '';
+        const at = po.mdReview.reviewedAt ? ` on ${fmtDate(po.mdReview.reviewedAt)}` : '';
+        throw new AppError(`PO ${po.poNumber || ''} was already reviewed and signed${by}${at} — nothing was changed`.replace('PO  ', 'PO '), 409);
+      }
+      if (po.mdReview?.status !== PO_REVIEW_STATUS.PENDING) {
+        throw new AppError('This PO is not waiting for an MD review — only a PO the system approved is queued for it', 400);
+      }
+      if (!poIsApproved(po) || po.poStatus === PO_STATUS.CANCELLED) {
+        throw new AppError('Only an approved, active PO can be reviewed and signed', 400);
+      }
+
+      const company = await loadPdfCompany();
+      // The review prints the official stamp: with it unavailable, refuse (503) before anything is stored or changed —
+      // the PO stays pending review and the same request can be retried once the stamp is back.
+      assertStampAvailable('PURCHASE_ORDER', company);
+      // The MD's own location for THIS signing — a token he took for this PO (or his explicit choice to go on
+      // without). Nothing is read from the PO's creator, and nothing is inferred.
+      const signingLocation = buildSigningMetadata(data, user, { scope: `PO:${id}` });
+      if (!signingLocation) throw new AppError('The signing location is required — allow your location, or choose to continue without it', 400);
+      const signatory = await poSignatorySnapshot();
+      const reviewedAt = new Date();
+      const afterRelease = po.releaseStatus === PO_RELEASE_STATUS.RELEASED;
+      const review = {
+        ...po.mdReview,
+        status: PO_REVIEW_STATUS.SIGNED,
+        reviewedBy: user?.name || '',
+        reviewedById: user?._id,
+        reviewedAt,
+        remarks: data.remarks || '',
+        signingLocation,
+        signatory,
+        afterRelease,
+      };
+      const rendered = { ...po, mdReview: review };
+      const buffer = await buildPoPdfBuffer(rendered, await resolvePoSignatory(rendered, company));
+      const stored = await storeReviewedPdf(buffer, po.poNumber);
+
+      const claimed = await VendorPurchaseOrder.findOneAndUpdate(
+        {
+          _id: id, isDeleted: { $ne: true }, approvalStatus: PO_APPROVAL_STATUS.APPROVED, poStatus: { $ne: PO_STATUS.CANCELLED },
+          'mdReview.status': PO_REVIEW_STATUS.PENDING,
+          // Judged against the release state the PDF was prepared for (afterRelease is part of the record).
+          releaseStatus: po.releaseStatus,
+        },
+        {
+          $set: {
+            'mdReview.status': PO_REVIEW_STATUS.SIGNED,
+            'mdReview.reviewedBy': review.reviewedBy,
+            'mdReview.reviewedById': review.reviewedById,
+            'mdReview.reviewedAt': reviewedAt,
+            'mdReview.remarks': review.remarks,
+            'mdReview.signingLocation': signingLocation,
+            'mdReview.signatory': signatory,
+            'mdReview.afterRelease': afterRelease,
+            'mdReview.reviewedPdfUrl': stored.url,
+            'mdReview.reviewedPdfFileName': stored.fileName,
+            // Not released yet: poPdfUrl is only the last preview render (release() renders the vendor's copy afresh,
+            // now signed), so point it at the signed one rather than leave a stale unsigned preview. A released PO's
+            // poPdfUrl is the copy the vendor received and is never touched.
+            ...(afterRelease ? {} : { poPdfUrl: stored.url, poPdfFileName: stored.fileName }),
+            updatedBy: user?._id,
+          },
+          $push: {
+            activityTimeline: {
+              action: 'MD_REVIEW',
+              description: afterRelease
+                ? `MD reviewed and signed ${po.poNumber || ''} — the released copy is unchanged; the signed PDF is a separate version`.replace('  ', ' ')
+                : `MD reviewed and signed ${po.poNumber || ''}`.replace('  ', ' '),
+              actorId: user?._id,
+            },
+          },
+        },
+        { new: true },
+      );
+      if (claimed) return claimed;
+
+      // Lost the claim: remove exactly the file this attempt stored, then say why (or retry if only the release moved).
+      await stored.discard();
+      const now = await VendorPurchaseOrder.findOne({ _id: id, isDeleted: { $ne: true } }).select('mdReview poStatus approvalStatus releaseStatus poNumber').lean();
+      if (!now) throw new AppError('Purchase Order not found', 404);
+      if (now.mdReview?.status === PO_REVIEW_STATUS.SIGNED) {
+        const by = now.mdReview.reviewedBy ? ` by ${now.mdReview.reviewedBy}` : '';
+        const at = now.mdReview.reviewedAt ? ` on ${fmtDate(now.mdReview.reviewedAt)}` : '';
+        throw new AppError(`PO ${now.poNumber || ''} was already reviewed and signed${by}${at} — nothing was changed`.replace('PO  ', 'PO '), 409);
+      }
+      if (!poAwaitsMdReview(now)) throw new AppError('This PO can no longer be reviewed', 409);
+      // Still pending, so the release state changed under us — go round again against the new state.
+    }
+    throw new AppError('The PO was changing while it was being signed — refresh and try again', 409);
+  },
+
+  /**
    * Generate the PO PDF, store to S3 (or local fallback) and persist its URL.
    *
    * A released PO's stored PDF is the copy the vendor received, so an on-demand
@@ -1672,7 +1833,11 @@ export const purchaseOrderService = {
       return { poPdfUrl: po.poPdfUrl, poPdfFileName: po.poPdfFileName || fileName };
     }
 
-    const buffer = await buildPoPdfBuffer(po, await resolvePoSignatory(po, await loadPdfCompany()));
+    const company = await loadPdfCompany();
+    // A PO an approver has signed is never stored without its required stamp. A draft's, and a PO the system approved
+    // without anyone signing it, prints the unsigned placeholders and needs no stamp.
+    if (poCarriesSignature(po)) assertStampAvailable('PURCHASE_ORDER', company);
+    const buffer = await buildPoPdfBuffer(po, await resolvePoSignatory(po, company));
 
     let poPdfUrl;
     if (s3Enabled) {
@@ -1710,10 +1875,34 @@ export const purchaseOrderService = {
     // The PO number is minted on approval; until then the draft number stands in.
     const draft = { ...po, poNumber: po.poNumber || po.draftNumber || 'DRAFT' };
     const awaiting = po.approvalStatus === PO_APPROVAL_STATUS.DRAFT && isPoSubmitted(po);
+    // A PO waiting for the MD's Review & Sign: the MD sees it exactly as signing it will print it (his own
+    // location, when he sent one). Anyone else — and the MD while the required stamp is unavailable — gets the
+    // ordinary unsigned PDF; nothing is stored and nothing is signed by looking.
+    if (poAwaitsMdReview(po)) {
+      const plain = async () => ({ buffer: await buildPoPdfBuffer(draft, await resolvePoSignatory(po, company)), signed: false });
+      if (!holdsApprovalRole(user, 'MD')) return plain();
+      if (!stampAvailableFor('PURCHASE_ORDER', company)) {
+        logger.error('[stamp] MD review PDF shown unsigned: the required PO stamp is unavailable');
+        return plain();
+      }
+      const preview = {
+        ...draft,
+        mdReview: {
+          ...po.mdReview,
+          status: PO_REVIEW_STATUS.SIGNED,
+          reviewedBy: user?.name || '',
+          reviewedAt: new Date(),
+          signingLocation: buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `PO:${id}` }) || undefined,
+        },
+        approvalPreview: true,
+      };
+      return { buffer: await buildPoPdfBuffer(preview, company), signed: true };
+    }
     if (!awaiting) {
+      if (poCarriesSignature(po)) assertStampAvailable('PURCHASE_ORDER', company);
       return {
         buffer: await buildPoPdfBuffer(draft, await resolvePoSignatory(po, company)),
-        signed: po.approvalStatus === PO_APPROVAL_STATUS.APPROVED,
+        signed: poCarriesSignature(po),
       };
     }
     const perms = permissions || await computeEffectivePermissions(user);
@@ -1723,6 +1912,13 @@ export const purchaseOrderService = {
       ? false
       : await isStepDoer({ ...PO_APPROVAL_STEP, entityId: po._id, userId: user?._id });
     if (poApprovalBlock(user, po, perms, { newVendor, designated, isApprovalDoer })) {
+      return { buffer: await buildPoPdfBuffer(draft, company), signed: false };
+    }
+    // The review render would show the approved look. With the required stamp unavailable it falls back to the
+    // honest unsigned render (signed: false → "withheld", placeholder text) instead of a stampless "signed" one, so the
+    // approver can still decide — approval does not depend on the signed PDF; the release will be refused until the stamp is back.
+    if (!stampAvailableFor('PURCHASE_ORDER', company)) {
+      logger.error('[stamp] approver review PDF shown unsigned: the required PO stamp is unavailable');
       return { buffer: await buildPoPdfBuffer(draft, company), signed: false };
     }
     const preview = {
@@ -1742,6 +1938,10 @@ export const purchaseOrderService = {
     if (po.releaseStatus === PO_RELEASE_STATUS.RELEASED) {
       throw new AppError('PO is already released', 400);
     }
+    // The release copy of a PO an approver signed carries its required stamp: with it unavailable, refuse (503) BEFORE any
+    // status change — nothing is released, and the same request can be retried. A PO approved without a signing event
+    // is released unsigned and needs no stamp.
+    if (poCarriesSignature(po)) assertStampAvailable('PURCHASE_ORDER', await loadPdfCompany());
 
     po.releaseStatus = PO_RELEASE_STATUS.RELEASED;
     po.poStatus = PO_STATUS.RELEASED_TO_VENDOR;
@@ -1823,6 +2023,9 @@ export const purchaseOrderService = {
         if (po.approvalStatus !== PO_APPROVAL_STATUS.APPROVED || po.poStatus !== PO_STATUS.APPROVED) {
           throw new AppError('Invalid status — PO must be approved and awaiting release', 400);
         }
+        // Required stamp unavailable → this PO is NOT released (listed under "failed" with the 503 message); the
+        // others in the batch are independent.
+        if (poCarriesSignature(po)) assertStampAvailable('PURCHASE_ORDER', await loadPdfCompany());
 
         // 1) Flip the release status — this is the release, and it stands
         // regardless of what happens with the PDF/email below.

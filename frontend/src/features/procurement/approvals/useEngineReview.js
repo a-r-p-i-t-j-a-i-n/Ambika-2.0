@@ -41,7 +41,9 @@ const useEngineReview = (row, open = Boolean(row)) => {
     try {
       const blob = await previewSigned({ documentType: row.documentType, documentId: row.documentId, signatureType: 'DEFAULT', includeStamp: true }).unwrap();
       setPdf({ url: URL.createObjectURL(blob), blob: true, title: `${row.documentNumber} — with your seal & signature (preview), then approve`, sign: true });
-    } catch {
+    } catch (err) {
+      // The required stamp is unavailable (503): say so — the stored PDF below is shown unstamped, and signing is refused until it is back.
+      if (err?.status === 503 && err?.data?.message) enqueueSnackbar(err.data.message, { variant: 'error' });
       if (pdfUrl) setPdf({ url: pdfUrl, title, sign: true });
       else { setPdf(null); setSignOpen(true); }
     }

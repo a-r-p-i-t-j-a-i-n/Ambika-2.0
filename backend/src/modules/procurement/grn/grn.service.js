@@ -4,8 +4,8 @@ import GoodsReceiptNote, {
   GRN_STATUS, GRN_QC_STATUS, HOW_ITEM_RECEIVED, GRN_INVENTORY_TYPE_LABEL,
   GRN_STOCK_POSTING_STAGE, GRN_LINE_STOCK_STATUS,
 } from './grn.model.js';
-import VendorPurchaseOrder, { PO_STATUS, PO_FOLLOWUP_STATUS, PO_PI_STATUS } from '../purchase-order/purchaseOrder.model.js';
-import PurchaseFollowUp from '../follow-up/followUp.model.js';
+import VendorPurchaseOrder, { PO_STATUS, PO_PI_STATUS } from '../purchase-order/purchaseOrder.model.js';
+import { followUpUnblocked } from '../purchase-order/poPiRequired.js';
 import ProformaInvoice from '../proforma-invoice/proformaInvoice.model.js';
 import IncomingQC, { QC_STATUS } from '../incoming-qc/incomingQc.model.js';
 import VendorInvoice, { INVOICE_STATUS } from '../vendor-invoice/vendorInvoice.model.js';
@@ -798,27 +798,23 @@ export const grnService = {
       throw new AppError('All selected Purchase Orders must belong to the same vendor', 400);
     }
 
-    // Rule 1/1b: gate each PO independently — material followed up to
-    // READY_FOR_GRN, PI settled, Final Material Date present, not already fully
-    // received. A multi-PO GRN only proceeds once every selected PO qualifies.
+    // Rule 1/1b: gate each PO independently — released (or already receiving),
+    // PI settled, not already fully received. The material Follow-up (Step 1.05)
+    // is OPTIONAL: it never gates a GRN, and no Final Material Date is needed.
+    // A multi-PO GRN only proceeds once every selected PO qualifies.
     for (const po of pos) {
-      if (po.followUpStatus !== PO_FOLLOWUP_STATUS.READY_FOR_GRN || !isPiSettledForGrn(po.piStatus)) {
-        throw new AppError(`PO ${po.poNumber}: GRN can only be created when the PO is READY_FOR_GRN and its PI is approved or marked Not Required`, 400);
-      }
-      if (po.poStatus !== PO_STATUS.PARTIAL_RECEIVED) {
-        let hasFinalMaterialDate = !!(po.readyForGrnAt && po.finalMaterialDate);
-        if (po.readyForGrnAt && !po.finalMaterialDate) {
-          const fu = await PurchaseFollowUp.findOne({
-            poId: po._id, isDeleted: { $ne: true }, finalMaterialDate: { $ne: null },
-          }).sort('-updatedAt').select('finalMaterialDate').lean();
-          hasFinalMaterialDate = !!fu?.finalMaterialDate;
-        }
-        if (!hasFinalMaterialDate) {
-          throw new AppError(`PO ${po.poNumber}: Final Material Date is required before creating a GRN.`, 400);
-        }
-      }
       if (po.poStatus === PO_STATUS.FULLY_RECEIVED) {
         throw new AppError(`PO ${po.poNumber} is already fully received`, 400);
+      }
+      if (![PO_STATUS.RELEASED_TO_VENDOR, PO_STATUS.PARTIAL_RECEIVED].includes(po.poStatus)) {
+        throw new AppError(`PO ${po.poNumber}: GRN can only be created for a PO that is released to the vendor`, 400);
+      }
+      if (!isPiSettledForGrn(po.piStatus)) {
+        throw new AppError(`PO ${po.poNumber}: GRN can only be created when its PI is approved or marked Not Required`, 400);
+      }
+      // PI Required = Yes keeps its order: PI → advance (any amount) → then goods.
+      if (!followUpUnblocked(po)) {
+        throw new AppError(`PO ${po.poNumber} is marked "PI Required: Yes" — record its PI and an advance payment (any amount) before the GRN`, 400);
       }
     }
     // One payment path per PO: a PO paid as an expense voucher takes no GRN.

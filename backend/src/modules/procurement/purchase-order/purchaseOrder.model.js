@@ -236,6 +236,34 @@ const vendorPurchaseOrderSchema = new Schema({
     },
   },
 
+  // ── MD review (poSigning.js) ──
+  // A normal PO the system approved needs no approval from the MD, but is queued for his Review & Sign. This is
+  // its own state — it never changes approvalStatus / poStatus / approval.* and blocks nothing. No defaults: it
+  // is set only when a PO is approved by the system (purchaseOrder.service approve()), so every PO approved
+  // before this existed has none and is not queued. signingLocation / signatory are the MD's OWN, taken at the
+  // review; approval.signingLocation stays AUTOMATIC as recorded.
+  mdReview: {
+    status:      { type: String, enum: ['PENDING', 'SIGNED'] },
+    requestedAt: { type: Date },
+    reviewedBy:     { type: String, trim: true },
+    reviewedById:   { type: Schema.Types.ObjectId, ref: 'User' },
+    reviewedAt:     { type: Date },
+    remarks:        { type: String, trim: true },
+    signingLocation: { type: signingLocationSchema(), default: undefined },
+    signatory: {
+      recordedAt:       { type: Date },
+      signatureAssetId: { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion' },
+      signatureSha256:  { type: String, trim: true },
+      stampAssetId:     { type: Schema.Types.ObjectId, ref: 'SignatureAssetVersion' },
+      stampSha256:      { type: String, trim: true },
+    },
+    // True when the PO had already gone to the vendor when it was signed: the released copy is kept as it was
+    // sent (poPdfUrl), and the signed PDF below is a separate, clearly labelled version.
+    afterRelease:         { type: Boolean },
+    reviewedPdfUrl:       { type: String, trim: true },
+    reviewedPdfFileName:  { type: String, trim: true },
+  },
+
   // ── Release information ──
   releasedBy:              { type: String, trim: true, default: '' },
   releasedById:            { type: Schema.Types.ObjectId, ref: 'User' },
@@ -251,7 +279,7 @@ const vendorPurchaseOrderSchema = new Schema({
   // ── Step 1.5 — material follow-up linkage (additive) ──
   followUpStatus:       { type: String, enum: Object.values(PO_FOLLOWUP_STATUS), default: PO_FOLLOWUP_STATUS.NOT_STARTED, index: true },
   readyForGrnAt:        { type: Date, default: null },
-  finalMaterialDate:    { type: Date, default: null }, // confirmed delivery date — gates GRN
+  finalMaterialDate:    { type: Date, default: null }, // confirmed delivery date (optional; from the follow-up) — does NOT gate GRN
   // Short-lived lock held while a GRN against this PO is being completed, so two
   // GRNs can never both receive the same remaining quantity (see grn.service).
   grnPostingLockAt:     { type: Date, default: null },

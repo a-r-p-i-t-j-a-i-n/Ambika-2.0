@@ -6,7 +6,7 @@ import {
 } from '@mui/material';
 import { DataGrid } from '@mui/x-data-grid';
 import {
-  Search, Plus, Eye, Pencil, Send, Ban,
+  Search, Plus, Eye, Pencil, Send, Ban, FileDown,
   Banknote, FileStack, Coins, CheckCheck, Wallet,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -14,6 +14,7 @@ import {
   useGetVouchersQuery,
   useGetVoucherStatsQuery,
   useDeleteVoucherMutation,
+  useGenerateVoucherPdfMutation,
 } from '../../../store/api/procurementApi';
 import { useGetPartiesQuery } from '../../../store/api/partyApi';
 import { useGetVendorsQuery } from '../../../store/api/vendorApi';
@@ -23,6 +24,8 @@ import { useDebouncedSearch } from '../components/useDebouncedSearch';
 import { VoucherStatusChip, VoucherTypeChip, VOUCHER_STATUSES, VOUCHER_TYPES, EXPENSE_CATEGORIES, PAYMENT_MODES, fmtINR, fmtDate, expenseTypeOf, expenseTypeMeta } from './voucherMeta';
 import VoucherFormDialog from './VoucherFormDialog';
 import VoucherSignApproveDialog from './VoucherSignApproveDialog';
+import VoucherPdfPreview from './VoucherPdfPreview';
+import { useSnackbar } from 'notistack';
 import { useSelector } from 'react-redux';
 import { isMdUser } from '../approvals/mdApprovalMeta';
 import PfmsKpiCard from '../components/PfmsKpiCard';
@@ -119,6 +122,18 @@ const VoucherList = ({ embedded = false }) => {
   const isMd = useSelector((st) => isMdUser(st.auth.user));
   const [signVoucher, setSignVoucher] = useState(null);
   const canSign = (r) => r.voucherStatus === 'DRAFT' || (isMd && r.voucherStatus === 'POSTED' && r.approvalStatus === 'READY_FOR_MD_APPROVAL');
+  // View PDF (⋮): prepare the voucher's PDF the way the voucher page's Preview does — it never
+  // signs or changes the voucher (an MD-approved one returns its signed PDF untouched) — then show it.
+  const { enqueueSnackbar } = useSnackbar();
+  const [generatePdf] = useGenerateVoucherPdfMutation();
+  const [pdfVoucher, setPdfVoucher] = useState(null);
+  const onPdf = async (r) => {
+    closeMenu();
+    try {
+      const res = (await generatePdf({ id: r._id }).unwrap())?.data || {};
+      setPdfVoucher({ ...r, voucherPdfUrl: res.voucherPdfUrl || r.voucherPdfUrl, voucherPdfFileName: res.voucherPdfFileName || r.voucherPdfFileName });
+    } catch (err) { enqueueSnackbar(err?.data?.message || 'Could not prepare the voucher PDF', { variant: 'error' }); }
+  };
   const onEdit = (r) => { setEditVoucher(r); setFormOpen(true); closeMenu(); };
 
   // Delete — any status, with the step's delete permission (MD has all). The
@@ -138,6 +153,7 @@ const VoucherList = ({ embedded = false }) => {
       a.push({ key: 'post', label: 'Post Voucher', icon: <Send size={16} />, fn: () => onView(r) });
       a.push({ key: 'cancel', label: 'Cancel', icon: <Ban size={16} />, fn: () => onView(r) });
     }
+    if (r.voucherStatus !== 'CANCELLED') a.push({ key: 'pdf', label: 'View PDF', icon: <FileDown size={16} />, fn: () => onPdf(r) });
     if (canDeleteRecord) a.push(del.action(r));
     return a;
   };
@@ -171,12 +187,12 @@ const VoucherList = ({ embedded = false }) => {
         onQuickView={() => setQuickRow(p.row)} onMenu={(e) => openMenu(e, p.row)}>
         {canSign(p.row) && (
           <Button size="small" variant="contained" disableElevation startIcon={<Send size={14} />}
-            data-testid="voucher-sign-approve" aria-label={`${p.row.voucherStatus === 'DRAFT' ? 'Approve' : 'Sign & Approve'} ${p.row.voucherNumber}`}
+            data-testid="voucher-sign-approve" aria-label={`${p.row.voucherStatus === 'DRAFT' ? 'Create Bill Passing Voucher' : 'Sign & Approve'} ${p.row.voucherNumber}`}
             onClick={(e) => { e.stopPropagation(); setSignVoucher(p.row); }}
-            sx={{ px: 1, py: 0.25, minHeight: 30, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}>{p.row.voucherStatus === 'DRAFT' ? 'Approve' : 'Sign & Approve'}</Button>
+            sx={{ px: 1, py: 0.25, minHeight: 30, fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}>{p.row.voucherStatus === 'DRAFT' ? 'Create Bill Passing Voucher' : 'Sign & Approve'}</Button>
         )}
       </RowActionsCell>
-    ), { width: rowActionsWidth(124) }),
+    ), { width: rowActionsWidth(205) }),
   ];
 
   return (
@@ -332,6 +348,7 @@ const VoucherList = ({ embedded = false }) => {
       </Paper>
 
       {signVoucher && <VoucherSignApproveDialog key={signVoucher._id} voucher={signVoucher} onClose={() => setSignVoucher(null)} />}
+      <VoucherPdfPreview open={Boolean(pdfVoucher)} voucher={pdfVoucher} onClose={() => setPdfVoucher(null)} />
       <RowActionsMenu ref={menuRef} actionsFor={actionsFor} />
       {del.dialog}
 

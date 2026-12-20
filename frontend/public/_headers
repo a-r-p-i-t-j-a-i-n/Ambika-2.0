@@ -20,4 +20,4 @@
   X-Content-Type-Options: nosniff
   Content-Security-Policy: frame-ancestors 'self' https://msambika.netlify.app
   Referrer-Policy: strict-origin-when-cross-origin
-  Permissions-Policy: geolocation=(), microphone=(self), camera=()
+  Permissions-Policy: geolocation=(self), microphone=(self), camera=()

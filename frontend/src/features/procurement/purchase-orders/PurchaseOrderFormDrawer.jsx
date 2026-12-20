@@ -94,15 +94,18 @@ import {
   isPreselectedRow,
   previousVendorOptions,
   newVendorOptions,
-  effectiveItemVendorId,
   autoPoFormatOf,
-  isJslVendorName,
 } from "./itemVendor";
+import {
+  groupFormatOf,
+  jslRowProblem,
+  hasJslSpec,
+  carryJslFields,
+  jslLinePayload,
+} from "./poGroupFormat";
 import { isMdForDirectSave } from "./poDirectSave";
 import { awaitsSubmission } from "./poSubmission";
 import PoTermsDialog from "./PoTermsDialog";
-import useSigningLocation from "../approvals/signingLocation/useSigningLocation";
-import SigningLocationPreview from "../approvals/signingLocation/SigningLocationPreview";
 import {
   RATE_STATUS,
   RATE_LINE_LABEL,
@@ -321,6 +324,56 @@ const OtherHeaderRow = () => (
 );
 const JSL_GRID =
   "1.1fr 0.7fr 0.9fr 0.8fr 0.6fr 0.85fr 0.85fr 0.9fr 0.9fr 0.8fr 0.85fr 36px";
+// Column titles of the JSL rows on a Jindal card (same columns as the single-vendor JSL form).
+const JSL_HEADERS = [
+  { label: "Grade" },
+  { label: "Width" },
+  { label: "Finish" },
+  { label: "SKU" },
+  { label: "Qty", align: "right", inset: true },
+  { label: "Unit", inset: true },
+  { label: "Base Rate", align: "right", inset: true },
+  { label: "Upfront Disc.", align: "right", inset: true },
+  { label: "Bonanza Disc.", align: "right", inset: true },
+  { label: "Final Price", align: "right" },
+  { label: "Value", align: "right" },
+  { label: "" },
+];
+const JslHeaderRow = () => (
+  <Box
+    data-testid="po-jsl-header"
+    sx={{
+      display: { xs: "none", md: "grid" },
+      gridTemplateColumns: JSL_GRID,
+      gap: 1,
+      px: 1,
+      mb: 0.5,
+    }}
+  >
+    {JSL_HEADERS.map((h, i) => (
+      <Typography
+        key={i}
+        variant="caption"
+        sx={{
+          display: "block",
+          fontWeight: 800,
+          color: PFMS.ink,
+          textTransform: "uppercase",
+          fontSize: "0.66rem",
+          letterSpacing: "0.02em",
+          textAlign: h.align || "left",
+          ...(h.inset
+            ? h.align === "right"
+              ? { pr: INPUT_INSET }
+              : { pl: INPUT_INSET }
+            : {}),
+        }}
+      >
+        {h.label}
+      </Typography>
+    ))}
+  </Box>
+);
 
 const PurchaseOrderFormDrawer = ({
   open,
@@ -341,6 +394,7 @@ const PurchaseOrderFormDrawer = ({
   // everyone else saves a draft for PO Approval. The server enforces the same rule.
   const canDirectSave = useSelector((s) => isMdForDirectSave(s.auth.user));
   const [pendingMode, setPendingMode] = useState(""); // which create button is saving
+  const submittingRef = useRef(false); // by vendor: the POs are being created right now
 
   // Tracks which indent the JSL rows were last auto-built for, so a late-loading
   // vendor catalog re-matches rates without wiping manual edits or rebuilding.
@@ -379,10 +433,6 @@ const PurchaseOrderFormDrawer = ({
   const [termsFor, setTermsFor] = useState(null);
   // Review before Send for PO Release / Save PO Directly: { saveMode }.
   const [review, setReview] = useState(null);
-  // The MD's own Send for PO Release / Save PO Directly applies THEIR signature: read where they are while the
-  // review is open (scope: this PO when editing one, else the PO(s) about to be created). Anyone else's send is
-  // an automatic approval — no location is read from their device (the server would not use it either).
-  const signLoc = useSigningLocation(Boolean(review) && canDirectSave, po?._id ? `PO:${po._id}` : "PO:new");
   // By vendor: the review checklist — { [vendor group key]: true } once that PO
   // was previewed and ticked as reviewed. Send for PO Release needs every PO ticked.
   const [reviewedPos, setReviewedPos] = useState({});
@@ -644,8 +694,10 @@ const PurchaseOrderFormDrawer = ({
         applyIndent(presetIndent);
       }
     }
+    // Keyed by the indent's ID, not the object: saving one PO refetches the indent (new object, same indent), and
+    // that must not reset the form — a partial failure keeps the failed vendors' items and everything typed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, po, presetIndent, reviseFrom]);
+  }, [open, po, presetIndent?._id, reviseFrom]);
 
   // The selected vendor's default Lead Time (Vendor Master) starts the Lead Time /
   // Expected Delivery Date pair — however the vendor got picked (Vendor field,
@@ -1036,9 +1088,21 @@ const PurchaseOrderFormDrawer = ({
     if (isPreselectedRow(o)) return String(o.vendorId);
     return "";
   };
-  // The vendor whose rate a row fetches: its own by vendor, else the PO's vendor.
+  // By vendor: the name of the vendor an item is grouped under ("" = none yet) — it decides the PO's format.
+  const rowVendorNameOf = (row) => {
+    const key = vendorKeyOf(row);
+    if (!key) return "";
+    const o = approvedById.get(String(row.indentItemId));
+    return vendorById.get(key)?.name || (o && String(o.vendorId) === key ? o.vendorName : "") || "";
+  };
+  // By vendor: an item on a Jindal card is a JSL line (grade / width / finish / discounts), not an OTHER one.
+  const isJslRow = (row) => groupMode && groupFormatOf(rowVendorNameOf(row)) === "JSL";
+  // The vendor whose rate a row fetches: its own by vendor, else the PO's vendor. A Jindal row has no Vendor
+  // Master rate lookup — its base rate comes from the Jindal catalog (JSL rows), exactly as on the JSL form.
   const rateVendorOf = (row) =>
-    groupMode ? vendorKeyOf(row) : vendor?._id ? String(vendor._id) : "";
+    groupMode
+      ? isJslRow(row) ? "" : vendorKeyOf(row)
+      : vendor?._id ? String(vendor._id) : "";
   const dispatch = useDispatch();
   const lookupRate = (params) =>
     dispatch(
@@ -1058,7 +1122,7 @@ const PurchaseOrderFormDrawer = ({
             .map((it) => `${it.rid || ""}:${lookupKeyOf(rateVendorOf(it), it)}`)
             .join("§"),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, vendor?._id, poFormatType, groupMode, approvedById, itemVendorPicks],
+    [items, vendor?._id, poFormatType, groupMode, approvedById, itemVendorPicks, vendorById],
   );
   const sentRates = useRef(new Set()); // rid:key of the requests already out
   useEffect(() => {
@@ -1186,6 +1250,55 @@ const PurchaseOrderFormDrawer = ({
   })();
   const poGroups = vendorGroups.filter((g) => g.key);
   const unassignedGroup = vendorGroups.find((g) => !g.key) || null;
+  // Each card is a PO in its OWN vendor's format: Jindal → JSL, any other vendor → OTHER.
+  const groupFormat = (g) => groupFormatOf(g.vendor?.name);
+
+  // By vendor: a row that lands on a Jindal card gets its JSL fields once — grade / width / finish read from the
+  // item name + the catalog notes, base rate + unit from the Jindal catalog (the single-vendor JSL form's own
+  // rules). Nothing is made up: what cannot be read stays blank for the user, discounts start empty, and what the
+  // user typed is never overwritten (the catalog arriving late only fills a still-empty base rate, once).
+  useEffect(() => {
+    if (!open || !groupMode) return;
+    setItems((cur) => {
+      let changed = false;
+      const next = cur.map((it) => {
+        if (!it.indentItemId || !isJslRow(it)) return it;
+        const products = vendorById.get(vendorKeyOf(it))?.products || jslProducts();
+        const match = matchVendorProduct(products, { skuCode: it.skuCode, itemName: it.itemName });
+        if (!it.jslInit) {
+          changed = true;
+          const o = approvedById.get(String(it.indentItemId));
+          const spec = parseJslSpec(it.itemName, match?.notes);
+          const rate = Number(match?.rate);
+          return {
+            ...it,
+            jslInit: true,
+            grade: spec.grade || it.itemName || "",
+            width: spec.width,
+            finish: spec.finish,
+            baseRate: rate > 0 ? match.rate : "",
+            upfrontDiscount: "",
+            bonanzaDiscount: "",
+            jslUnit: match?.unit || o?.unit || "Kgs",
+            jslCatalogRate: rate > 0,
+            jslRateDone: products.length > 0,
+          };
+        }
+        if (!it.jslRateDone && products.length) {
+          changed = true;
+          const rate = Number(match?.rate);
+          return {
+            ...it,
+            jslRateDone: true,
+            ...(it.baseRate === "" && rate > 0 ? { baseRate: match.rate, jslCatalogRate: true } : {}),
+          };
+        }
+        return it;
+      });
+      return changed ? next : cur;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, groupMode, items, vendorOptions, itemVendorPicks, selectedApprovedItems]);
 
   // A vendor's PO details: its own once edited, else from the Vendor Master
   // (default lead time → delivery date, credit period → payment terms). Delivery
@@ -1269,16 +1382,18 @@ const PurchaseOrderFormDrawer = ({
       setApprovedVendorId("");
     }
     setPoFormatType(next);
-    // Rows are rebuilt in the new shape; the quantity already entered for an item carries over.
-    const qty = new Map(
-      items.filter((it) => it.indentItemId).map((it) => [String(it.indentItemId), it.quantity]),
+    // Rows are rebuilt in the new shape; the quantity already entered for an item carries over, and so does
+    // anything typed for the JSL fields (grade / width / finish / base rate / discounts) — a flip loses nothing.
+    const prevRows = new Map(
+      items.filter((it) => it.indentItemId).map((it) => [String(it.indentItemId), it]),
     );
     setItems(
-      buildRowsFromApproved(selectedApprovedItems, next).map((row) =>
-        row.indentItemId && qty.has(String(row.indentItemId))
-          ? { ...row, quantity: qty.get(String(row.indentItemId)) }
-          : row,
-      ),
+      buildRowsFromApproved(selectedApprovedItems, next).map((row) => {
+        const prev = row.indentItemId ? prevRows.get(String(row.indentItemId)) : null;
+        return prev
+          ? carryJslFields(prev, poFormatType, { ...row, quantity: prev.quantity }, next)
+          : row;
+      }),
     );
     // Terms left at the old format's default follow the new format's default.
     if (terms.edited && terms.text === termsDefaults?.[poFormatType])
@@ -1305,16 +1420,6 @@ const PurchaseOrderFormDrawer = ({
     applyFormat(autoFormat);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, autoFormat, poFormatType]);
-  // Some of the selected items go to Jindal and some elsewhere: one PO takes one format, so say so.
-  const mixedJindal =
-    autoFormat === "OTHER" &&
-    selectedApprovedItems.some((o) =>
-      isJslVendorName(
-        vendorById.get(effectiveItemVendorId(o, itemVendorPicks))?.name ||
-          (String(o.vendorId) === effectiveItemVendorId(o, itemVendorPicks) ? o.vendorName : ""),
-      ),
-    );
-
   const isJsl = poFormatType === "JSL";
   const defaultTerms = termsDefaults?.[poFormatType] || "";
   const effectiveTerms = terms.edited ? terms.text : defaultTerms;
@@ -1336,6 +1441,13 @@ const PurchaseOrderFormDrawer = ({
     return "";
   })();
 
+  // A Jindal card's line: JSL value (qty × final price) and its GST @ 18%.
+  const jslCardLine = (it) => {
+    const { value } = jslLineCalc(it);
+    const tax = (value * JSL_GST) / 100;
+    return { taxable: value, tax, total: value + tax };
+  };
+
   const totals = useMemo(() => {
     if (isJsl) {
       const taxable = items.reduce((s, it) => s + jslLineCalc(it).value, 0);
@@ -1344,13 +1456,17 @@ const PurchaseOrderFormDrawer = ({
     }
     const t = items.reduce(
       (acc, it) => {
-        const { taxable, tax } = lineCalc(it);
+        // By vendor, a Jindal card's line is a JSL line: value × (1 + 18%).
+        const { taxable, tax } = isJslRow(it)
+          ? jslCardLine(it)
+          : lineCalc(it);
         return { taxable: acc.taxable + taxable, tax: acc.tax + tax };
       },
       { taxable: 0, tax: 0 },
     );
     return { ...t, grand: t.taxable + t.tax };
-  }, [items, isJsl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, isJsl, groupMode, itemVendorPicks, vendorById]);
 
   const deliveryError = deliveryErrors(header);
   // Says when the Lead Time is the vendor's default, or what that default is
@@ -1417,25 +1533,7 @@ const PurchaseOrderFormDrawer = ({
     // Blank = the format's default (the server stores it on save).
     termsAndConditions: terms.edited ? terms.text : "",
     items: validItems.map((it) =>
-      isJsl
-        ? {
-            grade: it.grade?.trim() || "",
-            width: it.width?.trim() || "",
-            finish: it.finish?.trim() || "",
-            itemName: it.itemName?.trim() || "",
-            skuCode: it.skuCode?.trim() || "",
-            skuId: it.skuId || undefined,
-            indentId: it.indentId || undefined,
-            indentNumber: it.indentNumber || "",
-            indentItemId: it.indentItemId || undefined,
-            indentItemDisplayNumber: it.indentItemDisplayNumber || "",
-            quantity: Number(it.quantity),
-            unit: it.unit || "Kgs",
-            baseRate: Number(it.baseRate) || 0,
-            upfrontDiscount: Number(it.upfrontDiscount) || 0,
-            bonanzaDiscount: Number(it.bonanzaDiscount) || 0,
-          }
-        : otherLinePayload(it),
+      isJsl ? jslLinePayload(it, it.unit || "Kgs") : otherLinePayload(it),
     ),
   });
 
@@ -1446,7 +1544,9 @@ const PurchaseOrderFormDrawer = ({
     const v = g.vendor || {};
     return {
       vendorId: v._id,
-      poFormatType: "OTHER",
+      // The card's own vendor decides: Jindal → JSL (JSL lines below), any other vendor → OTHER. The server
+      // holds the same rule (a JSL PO only on Jindal, a Jindal PO only in JSL).
+      poFormatType: groupFormat(g),
       poDate: header.poDate,
       expectedDeliveryDate: t.expectedDeliveryDate,
       vendorName: v.name || "",
@@ -1461,10 +1561,16 @@ const PurchaseOrderFormDrawer = ({
       creditPeriod: Number(t.creditPeriod) || 0,
       remarks: String(t.remarks || "").trim(),
       termsAndConditions: t.terms?.edited ? t.terms.text : "",
-      items: g.rows
-        .map(({ it }) => it)
-        .filter((it) => it.itemName?.trim() && Number(it.quantity) > 0)
-        .map(otherLinePayload),
+      items:
+        groupFormat(g) === "JSL"
+          ? g.rows
+              .map(({ it }) => it)
+              .filter((it) => Number(it.quantity) > 0 && hasJslSpec(it))
+              .map((it) => jslLinePayload(it, it.jslUnit || "Kgs"))
+          : g.rows
+              .map(({ it }) => it)
+              .filter((it) => it.itemName?.trim() && Number(it.quantity) > 0)
+              .map(otherLinePayload),
     };
   };
 
@@ -1473,11 +1579,24 @@ const PurchaseOrderFormDrawer = ({
     const t = termsOfGroup(g);
     const name = g.vendor?.name || "Vendor";
     const rows = g.rows.map(({ it }) => it);
+    const jsl = groupFormat(g) === "JSL";
     const de = deliveryErrors(t);
     if (de.edd) return `${name}: Expected Delivery Date — ${de.edd}`;
     if (de.lead) return `${name}: Lead Time — ${de.lead}`;
     if (!rows.some((it) => it.itemName?.trim() && Number(it.quantity) > 0))
       return `${name}: add a quantity`;
+    if (jsl) {
+      // A Jindal PO: the single-vendor JSL form's rules — every line with a quantity needs its spec, amounts are
+      // numbers (no rate-change reasons here: JSL lines are not priced from the Vendor Master).
+      const bad = rows.map(jslRowProblem).find(Boolean);
+      if (bad) return `${name}: ${bad}`;
+      if (!rows.some((it) => Number(it.quantity) > 0 && hasJslSpec(it)))
+        return `${name}: enter the Grade, Width or Finish and a quantity`;
+      const over = rows.find((it) => Number(it.quantity) > Number(it.approvedQuantity || 0));
+      return over
+        ? `Qty for "${over.itemName}" cannot exceed approved ${over.approvedQuantity}`
+        : "";
+    }
     const noReason = rows.find(
       (it) =>
         Number(it.quantity) > 0 &&
@@ -1497,10 +1616,18 @@ const PurchaseOrderFormDrawer = ({
   // Preview PDF — render a temporary PDF from the current form (or, by vendor, one
   // vendor's PO), no DB save.
   const handlePreview = async (group = null) => {
+    // By vendor: a Jindal card whose JSL data is incomplete / invalid says why instead of previewing a half PO.
+    if (group && groupFormat(group) === "JSL") {
+      const bad = group.rows.map(({ it }) => jslRowProblem(it)).find(Boolean);
+      if (bad) {
+        enqueueSnackbar(`${group.vendor?.name || "Vendor"}: ${bad}`, { variant: "warning" });
+        return;
+      }
+    }
     const body = group ? groupPayload(group) : buildPayload();
     if (body.items.length === 0) {
       enqueueSnackbar(
-        isJsl
+        (group ? groupFormat(group) === "JSL" : isJsl)
           ? "Add at least one item with grade and quantity to preview"
           : "Add at least one item to preview",
         { variant: "warning" },
@@ -1536,6 +1663,8 @@ const PurchaseOrderFormDrawer = ({
   // By vendor: one PO per vendor, created one after another. A vendor whose PO is
   // refused keeps its items on the form (with the reason); created ones leave it.
   const submitByVendor = async (saveMode, confirmed = false) => {
+    // One run at a time: a second click / Enter while the POs are being created must not start them again.
+    if (submittingRef.current) return;
     const warn = (msg) => enqueueSnackbar(msg, { variant: "warning" });
     if (!selectedApprovedItems.length || !vendorGroups.length) {
       warn("Select at least one approved item");
@@ -1558,8 +1687,11 @@ const PurchaseOrderFormDrawer = ({
       return;
     }
     // Vendor rates must be in before saving, and a line a vendor prices in another
-    // unit / twice cannot be saved (same rules as the single-vendor form).
-    const lines = poGroups.flatMap((g) => g.rows.map(({ it }) => it));
+    // unit / twice cannot be saved (same rules as the single-vendor form). Jindal cards are JSL lines:
+    // no Vendor Master rate lookup (their base rate is typed / from the Jindal catalog).
+    const lines = poGroups
+      .filter((g) => groupFormat(g) !== "JSL")
+      .flatMap((g) => g.rows.map(({ it }) => it));
     if (lines.some((it) => awaitsRate(it, vendorKeyOf(it)))) {
       enqueueSnackbar(
         "Still fetching the vendor rates — try again in a moment",
@@ -1581,24 +1713,27 @@ const PurchaseOrderFormDrawer = ({
 
     const direct = saveMode === "DIRECT" && canDirectSave;
     const sendMode = direct ? "DIRECT" : saveMode === "SUBMIT" ? "SUBMIT" : "DRAFT";
-    const locBody = sendMode === "DRAFT" ? {} : signLoc.payload || {};
     const created = [];
     const failed = [];
     setPendingMode(saveMode);
-    for (const g of poGroups) {
-      try {
-        const res = await createFromItemsQuiet({
-          ...groupPayload(g),
-          saveMode: sendMode,
-          ...locBody,
-        }).unwrap();
-        created.push({ g, po: res?.data });
-      } catch (err) {
-        failed.push({
-          g,
-          message: err?.data?.message || "Failed to save purchase order",
-        });
+    submittingRef.current = true;
+    try {
+      for (const g of poGroups) {
+        try {
+          const res = await createFromItemsQuiet({
+            ...groupPayload(g),
+            saveMode: sendMode,
+          }).unwrap();
+          created.push({ g, po: res?.data });
+        } catch (err) {
+          failed.push({
+            g,
+            message: err?.data?.message || "Failed to save purchase order",
+          });
+        }
       }
+    } finally {
+      submittingRef.current = false;
     }
     // One refresh for all the POs just saved.
     if (created.length) dispatch(procurementApi.util.invalidateTags(PO_CREATED_TAGS));
@@ -1623,9 +1758,11 @@ const PurchaseOrderFormDrawer = ({
         { variant: direct && !approved ? "warning" : "success" },
       );
       const rateChanges = created
+        .filter(({ g }) => groupFormat(g) !== "JSL")
         .flatMap(({ g }) => g.rows)
         .filter(({ it }) => rateChangeOf(it).needsReason).length;
       const unitChanges = created
+        .filter(({ g }) => groupFormat(g) !== "JSL")
         .flatMap(({ g }) => g.rows)
         .filter(({ it }) => { const c = rateChangeOf(it); return c.needsReason && c.unitChange; }).length;
       if (rateChanges && !approved) {
@@ -1773,7 +1910,6 @@ const PurchaseOrderFormDrawer = ({
     const payload = buildPayload();
     const direct = isCreate && saveMode === "DIRECT" && canDirectSave;
     const sendMode = direct ? "DIRECT" : saveMode === "SUBMIT" ? "SUBMIT" : "DRAFT";
-    const locBody = sendMode === "DRAFT" ? {} : signLoc.payload || {};
     // A direct save comes back APPROVED with its final number; if the server's
     // approval step didn't go through, the PO is still saved as a draft.
     const notifyCreated = (saved) => {
@@ -1805,7 +1941,7 @@ const PurchaseOrderFormDrawer = ({
       let created;
       if (isRevise) {
         // New draft PO from the cancelled one — source indents derived server-side.
-        const res = await revisePo({ id: reviseFrom._id, ...payload, saveMode: sendMode === "SUBMIT" ? "SUBMIT" : "DRAFT", ...locBody }).unwrap();
+        const res = await revisePo({ id: reviseFrom._id, ...payload, saveMode: sendMode === "SUBMIT" ? "SUBMIT" : "DRAFT" }).unwrap();
         enqueueSnackbar(
           sendMode === "SUBMIT"
             ? `Revised PO ${poDisplayNumber(res?.data || {})} ${res?.data?.approvalStatus === "APPROVED" ? "sent for PO release" : "sent — it waits for approval first"}`
@@ -1815,7 +1951,7 @@ const PurchaseOrderFormDrawer = ({
         created = res?.data;
       } else if (isEdit) {
         const submitting = sendMode === "SUBMIT" && awaitsSubmission(po);
-        await updatePo({ id: po._id, ...payload, ...(submitting ? { submit: true, ...locBody } : {}) }).unwrap();
+        await updatePo({ id: po._id, ...payload, ...(submitting ? { submit: true } : {}) }).unwrap();
         enqueueSnackbar(
           submitting ? "Purchase order updated and sent for PO release" : "Purchase order updated",
           { variant: "success" },
@@ -1825,7 +1961,6 @@ const PurchaseOrderFormDrawer = ({
         const res = await createFromItems({
           ...payload,
           saveMode: sendMode,
-          ...locBody,
         }).unwrap();
         notifyCreated(res?.data);
         created = res?.data;
@@ -1834,7 +1969,6 @@ const PurchaseOrderFormDrawer = ({
           ...payload,
           indentId: indent._id,
           saveMode: sendMode,
-          ...locBody,
         }).unwrap();
         notifyCreated(res?.data);
         created = res?.data;
@@ -2364,8 +2498,134 @@ const PurchaseOrderFormDrawer = ({
     );
   };
 
+  // One JSL item row on a Jindal card — the single-vendor JSL form's own fields and calculation
+  // (final price = base rate − upfront − bonanza; value = qty × final price; GST @ 18% on the PO).
+  const renderJslRow = (it, idx) => {
+    const { finalPrice, value } = jslLineCalc(it);
+    const rateMissing =
+      it.jslInit && it.jslRateDone && !it.jslCatalogRate && !(Number(it.baseRate) > 0);
+    const num = (key, testId, label) => (
+      <TextField
+        size="small"
+        type="number"
+        placeholder="0.00"
+        value={it[key] ?? ""}
+        onChange={(e) => setItem(idx, { [key]: e.target.value })}
+        inputProps={{
+          min: 0,
+          step: 0.01,
+          style: { textAlign: "right" },
+          "data-testid": testId,
+          "aria-label": label,
+        }}
+        sx={NO_SPIN}
+      />
+    );
+    return (
+      <Box
+        key={idx}
+        data-testid="po-jsl-line"
+        data-sku={it.skuCode || ""}
+        sx={{ display: "flex", flexDirection: "column", gap: 0.5, px: 0.5 }}
+      >
+        <Box sx={{ display: "flex", gap: 1, alignItems: "baseline", flexWrap: "wrap", pl: { md: 1 } }}>
+          <Typography variant="caption" sx={{ color: "primary.main", fontWeight: 700 }}>
+            {it.indentItemDisplayNumber}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            — {it.itemName}
+          </Typography>
+        </Box>
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: { xs: "1fr", md: JSL_GRID },
+            gap: 1,
+            alignItems: "center",
+            p: { xs: 1.5, md: 0.5 },
+            px: { md: 1 },
+            borderRadius: "10px",
+            border: rateMissing ? "1px solid" : { xs: "1px solid", md: "none" },
+            borderColor: rateMissing ? "warning.main" : "divider",
+            bgcolor: rateMissing ? alpha("#f59e0b", 0.06) : "transparent",
+          }}
+        >
+          <TextField
+            size="small"
+            placeholder="Grade"
+            value={it.grade ?? ""}
+            onChange={(e) => setItem(idx, { grade: e.target.value })}
+            inputProps={{ "data-testid": "po-jsl-grade", "aria-label": "Grade" }}
+          />
+          <TextField
+            size="small"
+            placeholder="Width"
+            value={it.width ?? ""}
+            onChange={(e) => setItem(idx, { width: e.target.value })}
+            inputProps={{ "data-testid": "po-jsl-width", "aria-label": "Width" }}
+          />
+          <TextField
+            size="small"
+            placeholder="Finish"
+            value={it.finish ?? ""}
+            onChange={(e) => setItem(idx, { finish: e.target.value })}
+            inputProps={{ "data-testid": "po-jsl-finish", "aria-label": "Finish" }}
+          />
+          <Typography variant="body2" color="primary.main" fontWeight={700} sx={{ overflowWrap: "anywhere" }}>
+            {it.skuCode || "—"}
+          </Typography>
+          <TextField
+            size="small"
+            type="number"
+            placeholder="0"
+            value={it.quantity}
+            onChange={(e) => setItem(idx, { quantity: e.target.value })}
+            inputProps={{ min: 0, style: { textAlign: "right" }, "data-testid": "po-jsl-qty", "aria-label": "Quantity" }}
+            sx={NO_SPIN}
+          />
+          <TextField
+            size="small"
+            select
+            value={it.jslUnit || "Kgs"}
+            onChange={(e) => setItem(idx, { jslUnit: e.target.value })}
+            inputProps={{ "data-testid": "po-jsl-unit", "aria-label": "Unit" }}
+          >
+            {(JSL_UNITS.includes(it.jslUnit) || !it.jslUnit ? JSL_UNITS : [it.jslUnit, ...JSL_UNITS]).map((u) => (
+              <MenuItem key={u} value={u}>{u}</MenuItem>
+            ))}
+          </TextField>
+          {num("baseRate", "po-jsl-base-rate", "Base rate")}
+          {num("upfrontDiscount", "po-jsl-upfront", "Upfront discount")}
+          {num("bonanzaDiscount", "po-jsl-bonanza", "Bonanza discount")}
+          <Typography variant="body2" data-testid="po-jsl-final" sx={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+            {finalPrice.toFixed(2)}
+          </Typography>
+          <Typography variant="body2" data-testid="po-jsl-value" sx={{ textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+            {value.toFixed(2)}
+          </Typography>
+          <Tooltip title="Remove">
+            <span>
+              <IconButton size="small" color="error" onClick={() => removeApprovedRow(idx)}>
+                <Trash2 size={15} />
+              </IconButton>
+            </span>
+          </Tooltip>
+        </Box>
+        {rateMissing && (
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, pl: { md: 1 } }}>
+            <AlertTriangle size={13} color="#b45309" />
+            <Typography variant="caption" data-testid="po-jsl-rate-missing" sx={{ color: "#b45309", fontWeight: 600 }}>
+              Rate not found in {JSL_VENDOR_NAME} vendor master — enter base rate manually
+            </Typography>
+          </Box>
+        )}
+      </Box>
+    );
+  };
+
   // Column titles of the OTHER item rows (by vendor: inside each vendor's card).
   const otherHeaderRow = <OtherHeaderRow />;
+  const jslHeaderRow = <JslHeaderRow />;
 
   // By vendor: one card per vendor (= one PO) — the vendor, its delivery and
   // payment terms, its items and total — then the items that still need a vendor.
@@ -2445,7 +2705,11 @@ const PurchaseOrderFormDrawer = ({
       </Box>
     );
   };
-  const groupTotalOf = (g) => g.rows.reduce((sum, { it }) => sum + lineCalc(it).total, 0);
+  const groupTotalOf = (g) =>
+    g.rows.reduce(
+      (sum, { it }) => sum + (groupFormat(g) === "JSL" ? jslCardLine(it) : lineCalc(it)).total,
+      0,
+    );
   // Preview one vendor's PO; the checklist remembers it was opened.
   const previewGroup = (g) => {
     setPreviewedPos((cur) => ({ ...cur, [g.key]: true }));
@@ -2497,17 +2761,23 @@ const PurchaseOrderFormDrawer = ({
   const SHEET_PO_COLS = [{ key: "total", label: "PO Total · PDF", width: 150, center: true }];
   const renderVendorGroups = () => (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      {poGroups.length > 0 && (
+      {["OTHER", "JSL"].map((fmt) => {
+        // One sheet per format: the Other vendors' cards, then the Jindal (JSL) cards — each with its own columns.
+        const groups = poGroups.filter((g) => groupFormat(g) === fmt);
+        if (!groups.length) return null;
+        return (
         <Box
+          key={fmt}
           data-testid="po-vendor-sheet"
+          data-format={fmt}
           sx={{ overflow: "auto", maxHeight: { md: "62vh" }, border: "1px solid #e2e8f0", borderRadius: "10px" }}
         >
-          <Box component="table" sx={{ width: "100%", minWidth: 2390, borderCollapse: "separate", borderSpacing: 0 }}>
+          <Box component="table" sx={{ width: "100%", minWidth: fmt === "JSL" ? 2540 : 2390, borderCollapse: "separate", borderSpacing: 0 }}>
             <Box component="thead">
               <Box component="tr">
                 <Box component="th" sx={{ ...sheetHeadSx, width: 44, textAlign: "center" }}>#</Box>
-                <Box component="th" sx={{ ...sheetHeadSx, minWidth: 960, p: 0, pt: 0.75 }}>
-                  {otherHeaderRow}
+                <Box component="th" sx={{ ...sheetHeadSx, minWidth: fmt === "JSL" ? 1110 : 960, p: 0, pt: 0.75 }}>
+                  {fmt === "JSL" ? jslHeaderRow : otherHeaderRow}
                 </Box>
                 {[...SHEET_ROW_COLS, ...SHEET_PO_COLS].map((c) => (
                   <Box
@@ -2528,8 +2798,12 @@ const PurchaseOrderFormDrawer = ({
             </Box>
             <Box component="tbody">
               {(() => {
-                let serial = 0;
-                return poGroups.map((g, gi) => {
+                // Numbering carries on from the sheet above (Other rows first, then the Jindal ones).
+                let serial = fmt === "JSL"
+                  ? poGroups.filter((x) => groupFormat(x) !== "JSL").reduce((n, x) => n + x.rows.length, 0)
+                  : 0;
+                return groups.map((g, li) => {
+                  const gi = poGroups.indexOf(g);
                   const t = termsOfGroup(g);
                   const de = deliveryErrors(t);
                   const v = g.vendor || {};
@@ -2542,7 +2816,7 @@ const PurchaseOrderFormDrawer = ({
                         ? `Vendor default: ${defaultLead} day${defaultLead === 1 ? "" : "s"}`
                         : "";
                   // A clear line between vendors (= between POs).
-                  const groupTop = gi > 0 ? { borderTop: `2px solid ${alpha("#2563eb", 0.3)}` } : {};
+                  const groupTop = li > 0 ? { borderTop: `2px solid ${alpha("#2563eb", 0.3)}` } : {};
                   return g.rows.map(({ it, idx }, ri) => {
                     serial += 1;
                     const cell = { ...sheetCellSx, ...(ri === 0 ? groupTop : {}) };
@@ -2554,7 +2828,7 @@ const PurchaseOrderFormDrawer = ({
                         </Box>
                         {/* the item row adds its own 4px inside */}
                         <Box component="td" sx={{ ...cell, px: 0, py: "4px" }}>
-                          {renderOtherRow(it, idx)}
+                          {fmt === "JSL" ? renderJslRow(it, idx) : renderOtherRow(it, idx)}
                         </Box>
                         <Box component="td" sx={cell}>{renderRowVendor(it, g, gi)}</Box>
                         <Box component="td" sx={cell}>
@@ -2672,7 +2946,8 @@ const PurchaseOrderFormDrawer = ({
             </Box>
           </Box>
         </Box>
-      )}
+        );
+      })}
       {unassignedGroup && (
         <Box
           data-testid="po-no-vendor-group"
@@ -2784,8 +3059,12 @@ const PurchaseOrderFormDrawer = ({
               size="small"
               data-testid="po-review-count"
               label={`${reviewedCount} of ${poGroups.length} reviewed`}
-              color={allReviewed ? "success" : "default"}
-              sx={{ fontWeight: 700 }}
+              sx={{
+                fontWeight: 700,
+                ...(allReviewed
+                  ? { bgcolor: "#15803d", color: "#ffffff", "& .MuiChip-label": { color: "#ffffff" } }
+                  : { bgcolor: alpha("#0f172a", 0.08), color: "#334155", "& .MuiChip-label": { color: "#334155" } }),
+              }}
             />
           </Box>
           {poGroups.map((g, gi) => (
@@ -2934,10 +3213,10 @@ const PurchaseOrderFormDrawer = ({
                 onChange={(e) => handleFormatChange(e.target.value)}
                 disabled={isEdit || isRevise}
                 helperText={
-                  mixedJindal
-                    ? "Jindal items use the JSL format — raise them on a separate PO (this PO has other vendors too)"
-                    : groupMode
-                      ? approvedItemMode && !formatManual && selectedApprovedItems.length
+                  groupMode
+                    ? poGroups.some((g) => groupFormat(g) === "JSL")
+                      ? "Each vendor's PO has its own format — Jindal POs use JSL, the others Other"
+                      : approvedItemMode && !formatManual && selectedApprovedItems.length
                         ? "Set from the vendor"
                         : undefined
                       : isJsl
@@ -4728,7 +5007,9 @@ const PurchaseOrderFormDrawer = ({
       {(() => {
         const g = termsFor ? poGroups.find((x) => x.key === termsFor) : null;
         const t = g ? termsOfGroup(g) : null;
-        const def = termsDefaults?.OTHER || "";
+        // The card's own format decides which default terms apply (JSL for Jindal, Other for the rest).
+        const gFmt = g ? groupFormat(g) : "OTHER";
+        const def = termsDefaults?.[gFmt] || "";
         return (
           <PoTermsDialog
             open={Boolean(g)}
@@ -4739,7 +5020,7 @@ const PurchaseOrderFormDrawer = ({
             }}
             initialText={t?.terms?.edited ? t.terms.text : def}
             defaultText={def}
-            formatLabel={PO_FORMAT_LABEL.OTHER}
+            formatLabel={PO_FORMAT_LABEL[gFmt]}
             subtitle={g?.vendor?.name || ""}
             note="Printed on this vendor's PO only. The other vendors' POs keep their own terms."
           />
@@ -4749,7 +5030,7 @@ const PurchaseOrderFormDrawer = ({
       {/* Review before Send for PO Release / Save PO Directly */}
       {review && (() => {
         const list = groupMode
-          ? poGroups.map((g) => ({ key: g.key, p: groupPayload(g), total: g.rows.reduce((s, { it }) => s + lineCalc(it).total, 0) }))
+          ? poGroups.map((g) => ({ key: g.key, p: groupPayload(g), total: groupTotalOf(g), fmt: groupFormat(g) }))
           : [{ key: "one", p: buildPayload(), total: totals.grand }];
         const direct = review.saveMode === "DIRECT";
         const grand = list.reduce((s, x) => s + x.total, 0);
@@ -4768,11 +5049,16 @@ const PurchaseOrderFormDrawer = ({
                   : ". Each is approved now and waits in 1.04 to be released — a new-vendor PO or a rate change still needs approval first."}
               </Typography>
               <Box sx={{ display: "flex", flexDirection: "column", gap: 1.25 }}>
-                {list.map(({ key, p, total }, i) => (
+                {list.map(({ key, p, total, fmt }, i) => (
                   <Box key={key} data-testid="po-review-row" sx={{ border: "1px solid #e2e8f0", borderRadius: "10px", p: 1.5 }}>
                     <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1, flexWrap: "wrap" }}>
                       <Typography fontWeight={800}>
                         {list.length > 1 ? `PO ${i + 1} · ` : ""}{p.vendorName || "—"}
+                        {fmt && (
+                          <Box component="span" data-testid="po-review-format" sx={{ ml: 1, fontSize: "0.7rem", fontWeight: 800, color: fmt === "JSL" ? "#7c3aed" : "#475569" }}>
+                            {PO_FORMAT_LABEL[fmt]} format
+                          </Box>
+                        )}
                       </Typography>
                       <Typography fontWeight={800} color="primary.dark">{fmtINR(total)}</Typography>
                     </Box>
@@ -4789,7 +5075,6 @@ const PurchaseOrderFormDrawer = ({
                   </Box>
                 ))}
               </Box>
-              {canDirectSave && <Box sx={{ mt: 1.5 }}><SigningLocationPreview loc={signLoc} testId="po-review-location" /></Box>}
             </DialogContent>
             <DialogActions sx={{ p: 2, gap: 1 }}>
               <Button onClick={() => setReview(null)} disabled={busy}>Back to edit</Button>
@@ -4797,16 +5082,8 @@ const PurchaseOrderFormDrawer = ({
                 variant="contained"
                 color={direct ? "success" : "primary"}
                 startIcon={busy ? <CircularProgress size={16} color="inherit" /> : direct ? <CheckCircle2 size={16} /> : <Send size={16} />}
-                onClick={() => {
-                  // A reading kept open too long has expired: take a new one, keep the form as it is, confirm again.
-                  if (signLoc.stale()) {
-                    signLoc.refresh();
-                    enqueueSnackbar("Your location was refreshed — check it, then confirm again", { variant: "info" });
-                    return;
-                  }
-                  handleSubmit(review.saveMode, { confirmed: true });
-                }}
-                disabled={busy || !signLoc.canConfirm}
+                onClick={() => handleSubmit(review.saveMode, { confirmed: true })}
+                disabled={busy}
                 data-testid="po-review-confirm"
               >
                 {direct ? "Confirm & Save Directly" : isEdit ? "Confirm & Send" : `Confirm & Send ${list.length === 1 ? "PO" : `${list.length} POs`} for Release`}

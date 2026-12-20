@@ -48,7 +48,7 @@ const useSigningLocation = (active, scope = '') => {
       if (id !== seq.current) return;
       const code = err?.code
         || (err?.status === 502 ? SERVICE_ERROR.GEOCODE_FAILED : err?.status === 422 ? SERVICE_ERROR.CITY_UNRESOLVED : SERVICE_ERROR.UNKNOWN);
-      setState({ stage: LOCATION_STATE.ERROR, code, message: err?.data?.message || '' });
+      setState({ stage: LOCATION_STATE.ERROR, code, message: err?.data?.message || '', status: err?.status });
     } finally {
       api.current.reset(); // do not keep the coordinates in the request cache
     }

@@ -37,6 +37,7 @@ import { fmtINR, HOW_ITEM_RECEIVED, howReceivedLabel, isGrnCompleted } from './g
 import { DEFAULT_HOW_ITEM_RECEIVED, lineReceiptType } from './grnReceiptType';
 import { resolveGrnQcStage } from './grnQcStage';
 import GrnQcStatusChip from './GrnQcStatusChip';
+import { grnPoBlockReason } from './grnPoBlockReason';
 import StatusChip from '../components/StatusChip';
 import {
   pickGrnQc, emptyHeader, headerFromQc, linesFromGrn, mergeEnteredLines, lineKey, allLinesBalanced,
@@ -509,19 +510,34 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewError, setPreviewError] = useState('');
 
-  // READY_FOR_GRN POs whose PI step is settled — no PI (PI is optional), PI
-  // approved (the advance and its MD approval never hold GRN back), paid, or
-  // marked Not Required: the server's PI_SETTLED_FOR_GRN (comma list → server
-  // $in). We drop fully-received below.
+  // Released (or part-received) POs whose PI step is settled — no PI (PI is optional),
+  // PI approved (the advance and its MD approval never hold GRN back), paid, or
+  // marked Not Required: the server's PI_SETTLED_FOR_GRN (comma list → server $in).
+  // The material Follow-up (Step 1.05) is OPTIONAL — a PO needs no follow-up and no
+  // Final Material Date to be received. grnPoBlockReason is the one rule (also the
+  // PI-Required order), mirroring the server's check in grn.service create().
   const { data: posRes, isLoading: posLoading } = useGetPurchaseOrdersQuery(
-    { limit: 200, sort: '-releasedAt', followUpStatus: 'READY_FOR_GRN', piStatus: 'NOT_RECEIVED,PI_APPROVED,READY_FOR_ADVANCE_PAYMENT,PAYMENT_COMPLETED,PI_NOT_REQUIRED' },
+    { limit: 200, sort: '-releasedAt', poStatus: 'RELEASED_TO_VENDOR,PARTIAL_RECEIVED', piStatus: 'NOT_RECEIVED,PI_APPROVED,READY_FOR_ADVANCE_PAYMENT,PAYMENT_COMPLETED,PI_NOT_REQUIRED' },
     { skip: !open || isEdit },
   );
-  // Material delivery must be confirmed (Final Material Date present). A PO that
-  // already started receiving (PARTIAL_RECEIVED) keeps showing for back-compat.
-  const poOptions = (posRes?.data || []).filter((p) =>
-    p.poStatus !== 'FULLY_RECEIVED' && p.poStatus !== 'CANCELLED'
-    && (Boolean(p.finalMaterialDate) || p.poStatus === 'PARTIAL_RECEIVED'));
+  const poOptions = (posRes?.data || []).filter((p) => !grnPoBlockReason(p));
+
+  // A PO number typed in the picker that is not offered: look it up (any stage) and say WHY,
+  // instead of a bare "no options" — e.g. a PO still waiting for its first Follow-up.
+  const [poTyped, setPoTyped] = useState('');
+  const poQuery = poTyped.trim();
+  const missingTyped = poQuery.length >= 3
+    && !poOptions.some((p) => `${p.poNumber} ${p.vendorName}`.toLowerCase().includes(poQuery.toLowerCase()));
+  const { data: poLookupRes, isFetching: poLookupBusy } = useGetPurchaseOrdersQuery(
+    { limit: 5, search: poQuery },
+    { skip: !open || isEdit || !missingTyped },
+  );
+  const poNoOptionsText = (() => {
+    if (!missingTyped) return 'No released PO is waiting for goods receipt.';
+    if (poLookupBusy) return 'Checking…';
+    const hit = (poLookupRes?.data || [])[0];
+    return hit ? (grnPoBlockReason(hit) || `${hit.poNumber} is not ready for GRN.`) : `No PO matches "${poQuery}".`;
+  })();
 
   // Lines for ONE PO, tagged with that PO's own identity so a multi-PO GRN
   // never loses which line came from where.
@@ -1526,9 +1542,10 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
                     getOptionDisabled={(o) => pos.length > 0 && pos[0].vendorId && o.vendorId
                       && String(o.vendorId) !== String(pos[0].vendorId)}
                     onChange={(_e, v) => applyPos(v)}
-                    noOptionsText="No PO is ready for GRN (needs READY_FOR_GRN + payment completed)"
+                    onInputChange={(_e, v, why) => { if (why !== 'reset') setPoTyped(v); }}
+                    noOptionsText={poNoOptionsText}
                     renderInput={(params) => (
-                      <TextField {...params} size="small" label="Purchase Order(s) *" placeholder="Same vendor — READY_FOR_GRN only"
+                      <TextField {...params} size="small" label="Purchase Order(s) *" placeholder="Released POs of one vendor"
                         helperText="Pick one or more compatible POs of the same vendor"
                         InputProps={{ ...params.InputProps, endAdornment: (<>{posLoading ? <CircularProgress size={14} /> : null}{params.InputProps.endAdornment}</>) }} />
                     )}

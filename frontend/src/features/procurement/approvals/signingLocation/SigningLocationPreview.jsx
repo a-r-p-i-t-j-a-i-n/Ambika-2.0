@@ -60,6 +60,11 @@ const SigningLocationPreview = ({ loc, testId = 'signing-location' }) => {
           <Typography data-testid={`${testId}-error`} sx={{ mt: 0.5, fontSize: '0.8rem', color: 'warning.dark' }}>
             {MESSAGES[loc.code] || MESSAGES[SERVICE_ERROR.UNKNOWN]}
           </Typography>
+          {loc.code === SERVICE_ERROR.UNKNOWN && (loc.status || loc.message) && (
+            <Typography data-testid={`${testId}-error-detail`} sx={{ mt: 0.25, fontSize: '0.72rem', color: 'text.secondary' }}>
+              Details: {[loc.status && (loc.status === 'FETCH_ERROR' ? 'could not reach the server' : `server answered ${loc.status}`), loc.message].filter(Boolean).join(' — ')}
+            </Typography>
+          )}
           <FormControlLabel sx={{ mt: 0.5, mb: -0.5 }}
             control={<Checkbox size="small" checked={loc.skip} onChange={(e) => loc.setSkip(e.target.checked)} inputProps={{ 'data-testid': `${testId}-skip` }} />}
             label={<Typography sx={{ fontSize: '0.8rem' }}>Continue without a signing location — the signed PDF will not show one</Typography>} />

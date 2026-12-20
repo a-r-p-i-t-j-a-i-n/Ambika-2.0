@@ -112,22 +112,11 @@ const SOURCES = {
   },
 
   async GRN() {
-    // grn.service create() also needs a Final Material Date before the first
-    // GRN (the PO's own, else the latest follow-up's) — resolved the same way
-    // so the row only offers Create GRN when the server would accept it.
+    // The material Follow-up is optional, so a PO is offered for GRN without a
+    // Final Material Date (grn.service create() no longer asks for one).
     const items = await fromCatalog('GRN');
-    const needFu = items.filter((i) => i.doc.readyForGrnAt && !i.doc.finalMaterialDate).map((i) => i.doc._id);
-    const fuDated = needFu.length
-      ? idSet(await PurchaseFollowUp.find({ ...live, poId: { $in: needFu }, finalMaterialDate: { $ne: null } }).distinct('poId'))
-      : new Set();
     // Listed on the GRN table too (GrnList) — with the step's planned date and doer.
-    return withOpenTaskTiming('GRN', items.map(({ entityType, doc }) => ({
-      entityType,
-      doc: {
-        ...doc,
-        hasFinalMaterialDate: Boolean(doc.readyForGrnAt && (doc.finalMaterialDate || fuDated.has(String(doc._id)))),
-      },
-    })));
+    return withOpenTaskTiming('GRN', items);
   },
 
   INCOMING_QC: () => fromCatalog('INCOMING_QC'),

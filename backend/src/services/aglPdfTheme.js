@@ -108,16 +108,21 @@ const imageCache = new Map();
 const builtinImage = (file) => {
   if (!imageCache.has(file)) {
     try { imageCache.set(file, fs.readFileSync(path.join(ASSET_DIR, file))); } catch (err) {
+      // A failed read is NOT cached: one transient error must not leave stamps / logo missing until the next restart.
       logger.error(`[pdf] built-in image ${file} could not be read: ${err.message}`);
-      imageCache.set(file, null);
+      return null;
     }
   }
   return imageCache.get(file);
 };
 /** The AGL steel-plate logo printed in the document header. */
 export const builtinLogo = () => builtinImage('agl-logo.jpg');
-/** The AGL "AUTHORIZED FOR PAYMENT" stamp — the default until a stamp is uploaded. */
-export const builtinStamp = () => builtinImage('agl-stamp.png');
+/** The official purple "AUTHORIZED FOR PAYMENT" stamp — the default PAYMENT stamp until one is uploaded in Company Settings. */
+export const builtinPaymentStamp = () => builtinImage('agl-payment-stamp.png');
+/** The official green "CHECKED" stamp — printed on documents that are verified, not payment-authorising (PO, GRN). */
+export const builtinCheckedStamp = () => builtinImage('agl-checked-stamp.png');
+/** @deprecated name kept for existing callers — the payment stamp. */
+export const builtinStamp = builtinPaymentStamp;
 
 // ── Formatting ──
 const p2 = (n) => String(n).padStart(2, '0');

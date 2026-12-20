@@ -27,8 +27,8 @@ import { GrnStatusChip, GRN_STATUSES, fmtDate, isGrnDraft, isGrnCompleted } from
 import GrnQcStatusChip from './GrnQcStatusChip';
 import { resolveGrnQcStage } from './grnQcStage';
 import GrnFormDialog from './GrnFormDialog';
+import GrnPdfPreview from './GrnPdfPreview';
 import GrnDeleteDialog from './GrnDeleteDialog';
-import { resolveFileUrl } from '../../../utils/fileUrl';
 import PfmsKpiCard from '../components/PfmsKpiCard';
 import useStepOverdue from '../components/useStepOverdue';
 import OverdueKpiCard, { OverdueBanner } from '../components/OverdueKpiCard';
@@ -132,6 +132,7 @@ const GrnList = () => {
   const [qcGrn, setQcGrn] = useState(null); // a completed GRN opened for its QC (Do QC)
   const menuRef = useRef(null); // the ⋮ menu — RowActionsMenu owns its open state
   const [quickRow, setQuickRow] = useState(null); // row whose quick view is open
+  const [pdfGrn, setPdfGrn] = useState(null); // GRN whose PDF preview is open
   const [deleteTarget, setDeleteTarget] = useState(null);
   const { can } = usePermissions();
   const canDeleteGrn = can('procurement.deleteGrn');
@@ -181,7 +182,8 @@ const GrnList = () => {
 
   const onView = (r) => { navigate(`/procurement/grns/${r._id}?step=1.08`); closeMenu(); };
   const onEdit = (r) => { setEditGrn(r); setFormOpen(true); closeMenu(); };
-  const onPdf = (r) => { window.open(resolveFileUrl(r.grnPdfUrl), '_blank'); closeMenu(); };
+  // In-app review of the GRN's PDF (signed copy once the MD approved) — Open in tab / Download live in the dialog.
+  const onPdf = (r) => { setPdfGrn(r); closeMenu(); };
   const onCancel = async (r) => {
     closeMenu();
     try { await cancelGrn({ id: r._id }).unwrap(); enqueueSnackbar('GRN cancelled', { variant: 'info' }); }
@@ -241,7 +243,7 @@ const GrnList = () => {
       if (canEditGrn) a.push({ key: 'edit', label: 'Edit GRN', icon: <Pencil size={16} />, fn: () => onEdit(r) });
       a.push({ key: 'qc', label: 'Incoming QC', icon: <ClipboardCheck size={16} />, fn: () => { navigate(`/procurement/grns/${r._id}#qc`); closeMenu(); } });
     }
-    if (r.grnPdfUrl) a.push({ key: 'pdf', label: 'Download GRN PDF', icon: <FileDown size={16} />, fn: () => onPdf(r) });
+    if (r.grnPdfUrl) a.push({ key: 'pdf', label: 'View PDF', icon: <FileDown size={16} />, fn: () => onPdf(r) });
     if (canDeleteGrn && (isGrnDraft(r) || isGrnCompleted(r) || r.grnStatus === 'CANCELLED')) {
       a.push({ key: 'delete', label: isGrnDraft(r) ? 'Delete Draft' : 'Delete GRN', icon: <Trash2 size={16} />, fn: () => onDelete(r), danger: true });
     }
@@ -524,6 +526,7 @@ const GrnList = () => {
       }} />
       {/* Do QC: the same GRN + QC form, the GRN held read-only and its QC open. */}
       <GrnFormDialog open={Boolean(qcGrn)} grn={qcGrn} onClose={() => setQcGrn(null)} />
+      <GrnPdfPreview open={Boolean(pdfGrn)} grn={pdfGrn} onClose={() => setPdfGrn(null)} />
       <GrnDeleteDialog open={Boolean(deleteTarget)} grn={deleteTarget} onClose={() => setDeleteTarget(null)} />
       <RowQuickViewDialog open={Boolean(quickRow?.__pending)} onClose={() => setQuickRow(null)}
         title="Awaiting GRN" number={quickRow?.poNumber}

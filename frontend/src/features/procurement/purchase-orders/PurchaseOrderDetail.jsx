@@ -34,7 +34,6 @@ import StatusChip from '../components/StatusChip';
 import NextStepBanner from '../components/NextStepBanner';
 import PurchaseOrderFormDrawer from './PurchaseOrderFormDrawer';
 import PurchaseOrderApprovalDialog from './PurchaseOrderApprovalDialog';
-import SendForReleaseDialog from './SendForReleaseDialog';
 import PurchaseOrderReleaseDialog from './PurchaseOrderReleaseDialog';
 import PurchaseOrderPdfPreview from './PurchaseOrderPdfPreview';
 import PoItemsTable from './PoItemsTable';
@@ -57,9 +56,11 @@ import { useMyPoApprovalIds } from './useMyPoApprovalIds';
 import { usePermissions } from '../../../hooks/usePermission';
 
 import { GrnStatusChip } from '../grn/grnMeta';
+import { grnPoBlockReason } from '../grn/grnPoBlockReason';
 import GrnFormDialog from '../grn/GrnFormDialog';
 import FmsDoerCard from '../../fms-doers/FmsDoerCard';
 import PfmsDetailHeader from '../components/PfmsDetailHeader';
+import { MdReviewStatusChip } from '../approvals/MdViewStatusChip';
 import PfmsDetailsCard, { PfmsDetailsSection } from '../components/PfmsDetailsCard';
 import PfmsActivityHistory from '../components/PfmsActivityHistory';
 import { usePfmsViewingStep } from '../components/usePfmsViewingStep';
@@ -108,7 +109,6 @@ const PurchaseOrderDetail = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
-  const [sendOpen, setSendOpen] = useState(false);
   const [releaseOpen, setReleaseOpen] = useState(false);
   const [pdfOpen, setPdfOpen] = useState(false);
   const [previewPo, setPreviewPo] = useState(null);
@@ -156,12 +156,10 @@ const PurchaseOrderDetail = () => {
   // its own lifecycle (Draft → complete → QC) must resolve before a fresh
   // "Create GRN" is offered again.
   const activeGrn = grns.find((g) => g.grnStatus !== 'CANCELLED') || null;
-  // GRN gate: material confirmed (READY_FOR_GRN + Final Material Date) and PI
-  // settled — same list as the backend's isPiSettledForGrn (grn.service.js).
-  // An approved PI is settled: its advance payment / MD approval never blocks GRN.
-  const grnGateMet = data?.data?.followUpStatus === 'READY_FOR_GRN'
-    && Boolean(data?.data?.finalMaterialDate)
-    && ['NOT_RECEIVED', 'PI_NOT_REQUIRED', 'PI_APPROVED', 'READY_FOR_ADVANCE_PAYMENT', 'PAYMENT_COMPLETED'].includes(data?.data?.piStatus);
+  // GRN gate: PI settled (and the PI-Required order kept) — see grnPoBlockReason, the
+  // same rule as the backend's grn.service create(). The material Follow-up is OPTIONAL:
+  // it never gates GRN. An approved PI is settled: its advance payment / MD approval never blocks GRN.
+  const grnGateMet = Boolean(data?.data) && !grnPoBlockReason(data.data);
   // A new PO needs the full gate; one already partially received keeps receiving (back-compat).
   // Blocked while the active GRN is still a draft — it must be completed first.
   const canCreateGrn = activeGrn?.grnStatus !== 'DRAFT' && (
@@ -312,10 +310,9 @@ const PurchaseOrderDetail = () => {
           }
         : { label: 'Create Follow-up', icon: <PhoneCall size={14} />, onClick: () => setFuFormOpen(true) };
 
-  const sendPo = async (loc = {}) => {
+  const sendPo = async () => {
     try {
-      const res = await submitPo({ id: po._id, ...loc }).unwrap();
-      setSendOpen(false);
+      const res = await submitPo({ id: po._id }).unwrap();
       enqueueSnackbar(res?.message || `${poDisplayNumber(po)} sent for PO release`, { variant: 'success' });
     } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to send the PO', { variant: 'error' }); }
   };
@@ -331,8 +328,7 @@ const PurchaseOrderDetail = () => {
           label: 'Send for PO Release',
           icon: submittingPo ? <CircularProgress size={14} color="inherit" /> : <Send size={16} />,
           disabled: submittingPo,
-          // The MD's send applies their signature → confirm where from first; anyone else's is automatic.
-          onClick: () => (isMd ? setSendOpen(true) : sendPo()),
+          onClick: () => sendPo(),
         },
       };
     }
@@ -352,15 +348,8 @@ const PurchaseOrderDetail = () => {
       };
     }
     if (po.poStatus === 'RELEASED_TO_VENDOR') {
-      if (po.followUpStatus !== 'READY_FOR_GRN') {
-        return {
-          tone: 'warning',
-          text: activeFollowUp || readyFollowUp
-            ? 'Continue chasing the vendor for a confirmed delivery date.'
-            : 'Start tracking the vendor delivery with a material follow-up.',
-          primary: { label: followUpPrimary.label, icon: followUpPrimary.icon, onClick: followUpPrimary.onClick, disabled: followUpPrimary.disabled },
-        };
-      }
+      // The material Follow-up is OPTIONAL — it never blocks the next step; it is
+      // offered beside Create GRN below, and in the Follow-up card.
       // A created PI not yet in Advance Payment is the only PI state that
       // blocks GRN (see grnGateMet / isPiSettledForGrn). There is no PI
       // approval: with its document it goes to Advance Payment, whose MD
@@ -383,18 +372,28 @@ const PurchaseOrderDetail = () => {
       // No PI in progress (none created, explicitly skipped, or already paid)
       // — GRN can proceed. A PI remains available as an optional action, not a gate.
       if (canCreateGrn) {
+        const followUpOptional = po.followUpStatus !== 'READY_FOR_GRN' && followUpPrimary.onClick
+          ? { label: `${followUpPrimary.label} (optional)`, onClick: followUpPrimary.onClick, disabled: followUpPrimary.disabled } : null;
         return {
           tone: 'success',
           text: livePi?.piStatus === 'PAYMENT_COMPLETED'
             ? 'Payment is complete — create the GRN to receive stock.'
             : advancePending
-              ? 'Material delivery is confirmed — create the GRN to receive stock. The PI advance payment is recorded separately and does not hold the GRN.'
+              ? 'Create the GRN to receive stock. The PI advance payment is recorded separately and does not hold the GRN.'
             : isPiNotRequired
               ? 'PI was marked Not Required — create the GRN to receive stock.'
-              : 'Material delivery is confirmed — create the GRN to receive stock. A Proforma Invoice is optional and can still be added later.',
+              : 'Create the GRN to receive stock. A material follow-up and a Proforma Invoice are optional and can still be added.',
           primary: { label: 'Create GRN', icon: <PackageCheck size={16} />, onClick: () => setGrnFormOpen(true) },
           secondary: canCreatePi ? { label: 'Create PI', onClick: () => setPiFormOpen(true) }
-            : advancePending ? { label: 'Open PI', onClick: () => navigate(`/procurement/proforma-invoices/${livePi._id}`) } : null,
+            : advancePending ? { label: 'Open PI', onClick: () => navigate(`/procurement/proforma-invoices/${livePi._id}`) } : followUpOptional,
+        };
+      }
+      // PI Required = Yes with no PI yet: the PI comes first, then its advance, then the goods.
+      if (po.piRequired === true && !livePi && canCreatePi) {
+        return {
+          tone: 'info',
+          text: 'PI Required: Yes — create the Proforma Invoice, then record its advance payment (any amount). The GRN follows; the material follow-up is optional.',
+          primary: { label: 'Create PI', icon: <FileText size={16} />, onClick: () => setPiFormOpen(true) },
         };
       }
       if (advancePending) {
@@ -406,7 +405,7 @@ const PurchaseOrderDetail = () => {
       if (canCreatePi) {
         return {
           tone: 'info',
-          text: 'Material delivery is confirmed. A Proforma Invoice is optional — create one only if this vendor needs it.',
+          text: 'A Proforma Invoice is optional — create one only if this vendor needs it.',
           primary: { label: 'Create PI', icon: <FileText size={16} />, onClick: () => setPiFormOpen(true) },
           secondary: canMarkPiNotRequired ? { label: 'Mark PI Not Required', onClick: () => setPiNotReqOpen(true) } : null,
         };
@@ -440,20 +439,8 @@ const PurchaseOrderDetail = () => {
   // once an active GRN exists — `grnGate` already covers that case with its own
   // (Complete GRN / Create Next GRN / Create Incoming QC) call to action.
   const grnBlock = (po.poStatus === 'RELEASED_TO_VENDOR' && !canCreateGrn && !grnGate) ? (() => {
-    if (po.followUpStatus !== 'READY_FOR_GRN') {
-      return {
-        text: 'GRN is blocked because material delivery has not been confirmed yet.',
-        button: { label: followUpPrimary.label, onClick: followUpPrimary.onClick, disabled: followUpPrimary.disabled },
-      };
-    }
-    if (!po.finalMaterialDate) {
-      return {
-        text: 'GRN is blocked because the Final Material Date is missing.',
-        button: { label: 'Mark Ready for GRN', onClick: () => setFuReadyOpen(true) },
-      };
-    }
     return {
-      text: 'GRN is blocked because the Proforma Invoice is not approved yet.',
+      text: grnPoBlockReason(po) || 'GRN is blocked because the Proforma Invoice is not approved yet.',
       button: canCreatePi
         ? { label: 'Create PI', onClick: () => setPiFormOpen(true) }
         : livePi ? { label: 'Open PI', onClick: () => navigate(`/procurement/proforma-invoices/${livePi._id}`) } : null,
@@ -507,6 +494,9 @@ const PurchaseOrderDetail = () => {
             <PoStatusChip status={po.poStatus} />
             <PoApprovalStateChip po={po} />
             <PoReleaseChip status={po.releaseStatus} />
+            {/* MD Review & Sign — beside the approval, never instead of it (poSigning.js). */}
+            {po.mdReview?.status === 'SIGNED' && <MdReviewStatusChip status="REVIEWED" />}
+            {po.mdReview?.status === 'PENDING' && po.poStatus !== 'CANCELLED' && <MdReviewStatusChip status="PENDING_REVIEW" />}
           </>
         )}
         actions={(
@@ -515,6 +505,13 @@ const PurchaseOrderDetail = () => {
             <Button variant="outlined" size="small" startIcon={pdfGenerating ? <CircularProgress size={15} /> : <FileDown size={15} />} onClick={doPreviewPdf} disabled={pdfGenerating}>
               {po.poPdfUrl ? 'PO PDF' : 'Preview PDF'}
             </Button>
+            {/* Released before the MD signed it: the vendor's copy above is unchanged; his signed PDF is its own version. */}
+            {po.mdReview?.status === 'SIGNED' && po.mdReview.afterRelease && po.mdReview.reviewedPdfUrl && (
+              <Button variant="outlined" size="small" startIcon={<FileDown size={15} />} data-testid="po-reviewed-pdf"
+                onClick={() => { setPreviewPo({ ...po, poPdfUrl: po.mdReview.reviewedPdfUrl, poPdfFileName: po.mdReview.reviewedPdfFileName }); setPdfOpen(true); }}>
+                MD-reviewed PDF
+              </Button>
+            )}
             {canCancel && <Button variant="outlined" size="small" color="error" startIcon={<Ban size={15} />} onClick={handleCancel}>Cancel</Button>}
             {po.poStatus === 'CANCELLED' && (
               <Button variant="contained" size="small" startIcon={<RotateCcw size={15} />} onClick={() => setReviseOpen(true)}>Revise PO</Button>
@@ -885,7 +882,6 @@ const PurchaseOrderDetail = () => {
       <PurchaseOrderFormDrawer open={reviseOpen} reviseFrom={po}
         onClose={(created) => { setReviseOpen(false); if (created) navigate('/purchase-fms/purchase-orders'); }} />
       <PurchaseOrderApprovalDialog open={approvalOpen} po={po} onClose={() => setApprovalOpen(false)} />
-      <SendForReleaseDialog open={sendOpen} po={po} busy={submittingPo} onConfirm={sendPo} onClose={() => setSendOpen(false)} />
       <PurchaseOrderReleaseDialog open={releaseOpen} po={po} onClose={() => setReleaseOpen(false)} />
       <PurchaseOrderPdfPreview open={pdfOpen} po={previewPo || po} onClose={() => { setPdfOpen(false); setPreviewPo(null); }} />
       <FollowUpFormDrawer open={fuFormOpen} presetPo={po} onClose={() => setFuFormOpen(false)} />

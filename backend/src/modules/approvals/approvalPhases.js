@@ -44,6 +44,16 @@ export const ENGINE_PHASE_BY_TYPE = Object.fromEntries(
 
 export const VIEW = { PENDING: 'PENDING', APPROVED: 'APPROVED', REJECTED: 'REJECTED', COMPLETED: 'COMPLETED' };
 
+/**
+ * MD REVIEW is not MD APPROVAL. A normal PO the system approved needs no approval from the MD, but is queued for his
+ * Review & Sign (purchase-order/poSigning.js: mdReview). It is tracked beside the approval status — the row keeps its
+ * APPROVED / COMPLETED approval status — and is counted separately, so a pending review never reads as a pending approval.
+ *   PENDING_REVIEW   approved by the system, waiting for the MD to review and sign
+ *   REVIEWED         the MD has reviewed and signed it
+ */
+export const REVIEW = { PENDING: 'PENDING_REVIEW', DONE: 'REVIEWED' };
+export const REVIEW_STATUSES = Object.values(REVIEW);
+
 export const phaseOfRow = (row) => row?.phase || ENGINE_PHASE_BY_TYPE[row?.documentType] || null;
 
 // ── Purchase Orders ──────────────────────────────────────────────────────────
@@ -55,6 +65,17 @@ const PO_WORKFLOW_LABEL = {
   FULLY_RECEIVED: 'Fully received',
   CLOSED: 'Closed',
   CANCELLED: 'Cancelled after approval',
+};
+
+/**
+ * The MD-review state of a PO row, or null when the PO is not in the review track: a PO approved by an approver's own
+ * signing decision, a PO approved before reviews existed, or one cancelled before it was reviewed.
+ */
+export const classifyPoReview = (po) => {
+  if (po?.approvalStatus !== 'APPROVED') return null;
+  if (po.mdReview?.status === 'SIGNED') return REVIEW.DONE;
+  if (po.mdReview?.status === 'PENDING' && po.poStatus !== 'CANCELLED') return REVIEW.PENDING;
+  return null;
 };
 
 /** A missing submissionStatus is a PO from before submission existed — submitted. */
@@ -107,9 +128,11 @@ export const classifyRateChange = (rc) => {
   }
 };
 
-const emptyCounts = () => ({ total: 0, pending: 0, approved: 0, rejected: 0, completed: 0 });
-const bump = (c, status) => {
+const emptyCounts = () => ({ total: 0, pending: 0, approved: 0, rejected: 0, completed: 0, pendingReview: 0, reviewed: 0 });
+const bump = (c, status, review) => {
   c.total += 1;
+  if (review === REVIEW.PENDING) c.pendingReview += 1;
+  else if (review === REVIEW.DONE) c.reviewed += 1;
   if (status === VIEW.PENDING) c.pending += 1;
   else if (status === VIEW.APPROVED) c.approved += 1;
   else if (status === VIEW.REJECTED) c.rejected += 1;
@@ -121,7 +144,7 @@ export const summarizeByPhase = (rows) => {
   const by = Object.fromEntries(APPROVAL_PHASES.map((p) => [p.key, emptyCounts()]));
   for (const r of rows) {
     const key = phaseOfRow(r);
-    if (by[key]) bump(by[key], r.approvalStatus);
+    if (by[key]) bump(by[key], r.approvalStatus, r.reviewStatus);
   }
   return APPROVAL_PHASES.map((p) => ({
     key: p.key, label: p.label, code: p.code, gatesPayment: p.gatesPayment, ...by[p.key],

@@ -12,6 +12,8 @@ import { loadNonEngineApprovalRows } from './approvalSources.js';
 import { signatureAssetsService, sha256Of } from './signatureAssets.service.js';
 import { SIGNATURE_ASSET_KIND } from './signatureAsset.model.js';
 import { stampTopText, stampBottomText } from './signatureBlock.pdf.js';
+import { STAMP_KIND, DOCUMENT_STAMP_KIND, stampKindFor, assertStampAvailable } from './stampPolicy.js';
+import { builtinCheckedStamp } from '../../services/aglPdfTheme.js';
 import Role from '../access-control/role.model.js';
 import CompanySettings from '../pricing/company-settings.model.js';
 import { loadPdfCompany, isRenderablePdfImage } from '../pricing/company-pdf-assets.js';
@@ -114,12 +116,19 @@ const DEFAULT_STAMP_BAND = ['AUTHORIZED FOR', 'PAYMENT'];
  *                           Settings), or — none uploaded — the "Digitally
  *                           authorized <name>" box without an image
  *   DRAWN / UPLOADED        the image the MD supplied for this one document
- *   includeStamp (true)     the uploaded company stamp, or the generated stamp
+ *   includeStamp (true)     the stamp the DOCUMENT TYPE calls for (stampPolicy.js): the official green
+ *                           CHECKED image, or — for a payment authorisation — the uploaded / official
+ *                           purple "AUTHORIZED FOR PAYMENT" image. Both are images, none is drawn from
+ *                           code; an unmapped type gets no stamp.
  *
  * `persist: false` (preview) writes nothing — no version row, no file.
  */
-const resolveSignature = async ({ signatureType, signatureImageBase64, includeStamp = true }, { adapter, designation, signedByName, signedAt, documentNumber, user, persist = true, signingLocation = null }) => {
+const resolveSignature = async ({ signatureType, signatureImageBase64, includeStamp = true }, { documentType, adapter, designation, signedByName, signedAt, documentNumber, user, persist = true, signingLocation = null }) => {
   const company = await loadPdfCompany();
+  // Stamp required (mapped type) AND switched on: refuse with a 503 HERE — before a drawn / uploaded signature is
+  // versioned, before any PDF is rendered or stored, and before the approval is claimed — so nothing is half-saved
+  // and the same request can simply be retried. (includeStamp === false is the MD's own choice and is left alone.)
+  if (includeStamp !== false) assertStampAvailable(documentType, company);
   const refs = { signatureAssetId: null, signatureSha256: '', stampSource: APPROVAL_STAMP_SOURCE.NONE, stampAssetId: null, stampSha256: '' };
   let imageBuffer = null;
   let signatureImageUrl = '';
@@ -145,13 +154,21 @@ const resolveSignature = async ({ signatureType, signatureImageBase64, includeSt
 
   let stamp = null;
   if (includeStamp !== false) {
-    if (company.stampImage) {
+    const kind = stampKindFor(documentType);
+    if (kind === STAMP_KIND.CHECKED) {
+      // A document the MD only CHECKS (a GRN) gets the official green "CHECKED" image, never the payment stamp
+      // (and never a drawn one). Its availability was asserted above.
+      if (company.checkedStampImage) {
+        stamp = { checked: true, image: company.checkedStampImage };
+        Object.assign(refs, { stampSource: APPROVAL_STAMP_SOURCE.IMAGE, stampAssetId: company.checkedStampVersionId || null, stampSha256: company.checkedStampSha256 || sha256Of(company.checkedStampImage) });
+      }
+    } else if (kind !== STAMP_KIND.PAYMENT) {
+      // Unmapped document type: no stamp — the payment stamp is never a fallback.
+    } else if (company.stampImage) {
       stamp = { image: company.stampImage };
       Object.assign(refs, { stampSource: APPROVAL_STAMP_SOURCE.IMAGE, stampAssetId: company.stampVersionId || null, stampSha256: company.stampSha256 || sha256Of(company.stampImage) });
-    } else {
-      stamp = { generated: true };
-      refs.stampSource = APPROVAL_STAMP_SOURCE.GENERATED;
     }
+    // (a PAYMENT document with no usable stamp image was refused above — nothing is drawn from code in its place)
   }
 
   return {
@@ -169,14 +186,21 @@ const resolveSignature = async ({ signatureType, signatureImageBase64, includeSt
  * (e.g. the advance payment advice). Rows signed before versioning have no
  * references: they print the name box only, as they did.
  */
-export const pdfSignatureOf = async (row, { stampBand } = {}) => {
+export const pdfSignatureOf = async (row, { stampBand, documentType = row?.documentType } = {}) => {
   if (!row || row.status !== APPROVAL_STATUS.APPROVED) return null;
   const sig = row.signatureAssetId ? await signatureAssetsService.load(row.signatureAssetId) : null;
+  // The stamp follows the document type (stampPolicy.js); the row only says whether one was applied.
+  const stamped = row.stampSource === APPROVAL_STAMP_SOURCE.IMAGE || row.stampSource === APPROVAL_STAMP_SOURCE.GENERATED;
+  const kind = stamped ? stampKindFor(documentType) : null;
   let stamp = null;
-  if (row.stampSource === APPROVAL_STAMP_SOURCE.IMAGE) {
-    const st = row.stampAssetId ? await signatureAssetsService.load(row.stampAssetId) : null;
-    stamp = st?.data ? { image: st.data } : { generated: true };
-  } else if (row.stampSource === APPROVAL_STAMP_SOURCE.GENERATED) stamp = { generated: true };
+  // CHECKED: always the official green image (a GRN row never carries a payment image forward).
+  if (kind === STAMP_KIND.CHECKED) stamp = builtinCheckedStamp() ? { checked: true, image: builtinCheckedStamp() } : null;
+  else if (kind === STAMP_KIND.PAYMENT) {
+    if (row.stampSource === APPROVAL_STAMP_SOURCE.IMAGE) {
+      const st = row.stampAssetId ? await signatureAssetsService.load(row.stampAssetId) : null;
+      stamp = st?.data ? { image: st.data } : { generated: true };
+    } else if (row.stampSource === APPROVAL_STAMP_SOURCE.GENERATED) stamp = { generated: true };
+  }
   return {
     imageBuffer: sig?.data || null,
     signedByName: row.signedByName || '',
@@ -264,7 +288,7 @@ export const approvalService = {
    * filtered, counted and paged here. `summary` counts the rows in the current
    * module / vendor / date / search scope, before the status filter.
    */
-  async list({ status, documentType, phase, vendor, from, to, search, page = 1, limit = 25 } = {}) {
+  async list({ status, review, documentType, phase, vendor, from, to, search, page = 1, limit = 25 } = {}) {
     // Every phase is always loaded: the phase cards count all of them while the
     // table shows one. `documentType` (older callers) selects its engine phase.
     const adapters = getRegisteredApprovalDocuments();
@@ -314,7 +338,8 @@ export const approvalService = {
     const phaseFilter = phase || (documentType ? ENGINE_PHASE_BY_TYPE[documentType] : '') || '';
     const scoped = scopeApprovalRows(rows, { vendor, from, to, search });
     const inPhase = phaseFilter ? scoped.filter((r) => phaseOfRow(r) === phaseFilter) : scoped;
-    const filtered = sortApprovalRows(status ? inPhase.filter((r) => r.approvalStatus === status) : inPhase);
+    const byStatus = status ? inPhase.filter((r) => r.approvalStatus === status) : inPhase;
+    const filtered = sortApprovalRows(review ? byStatus.filter((r) => r.reviewStatus === review) : byStatus);
     const vendors = [...new Set(rows.map((r) => r.vendorName).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
     const pageNo = Math.max(1, Number(page) || 1);
@@ -346,6 +371,8 @@ export const approvalService = {
       signature: meta(s?.authorisedSignature),
       stamp: meta(s?.companyStamp),
       generatedStamp: { top: stampTopText(company), bottom: stampBottomText(company), band: DEFAULT_STAMP_BAND },
+      // Which official stamp each document type prints (stampPolicy.js) — the sign dialog previews the same one.
+      stampKinds: DOCUMENT_STAMP_KIND,
       companyName: s?.companyName || '',
       signerName: user?.name || '',
       designation: await resolveDesignation('MD'),
@@ -362,7 +389,7 @@ export const approvalService = {
     const row = await findOrThrow(documentType, documentId);
     const level = currentLevel(row);
     const { pdfSig } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
-      adapter, designation: await resolveDesignation(level.roleKey), signedByName: user?.name || '',
+      documentType, adapter, designation: await resolveDesignation(level.roleKey), signedByName: user?.name || '',
       signedAt: new Date(), documentNumber: row.documentNumber || documentType, user, persist: false,
       signingLocation: buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` }),
     });
@@ -391,7 +418,7 @@ export const approvalService = {
     const signingLocation = buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` });
     assertLocationNotReused(row, signingLocation);
     const { pdfSig, refs, signatureImageUrl } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
-      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user, signingLocation,
+      documentType, adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user, signingLocation,
     });
 
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
@@ -461,7 +488,7 @@ export const approvalService = {
     const signingLocation = buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` });
     assertLocationNotReused(row, signingLocation);
     const { pdfSig, refs, signatureImageUrl } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
-      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user, signingLocation,
+      documentType, adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user, signingLocation,
     });
 
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();

@@ -21,7 +21,7 @@ import { F } from '../../services/aglPdfTheme.js';
  *   { signedByName, designation, signedAt,
  *     imageBuffer?  — a signature image (drawn / uploaded / the default one);
  *                     without one the "Digitally authorized <name>" box is the signature
- *     stamp?        — { image: Buffer } | { generated: true } | null (no stamp) }
+ *     stamp?        — { image: Buffer, checked?: true } | { generated: true } (old payment docs only) | null (no stamp) }
  */
 
 export const STAMP_COLOR = '#6D28D9';
@@ -84,14 +84,14 @@ const arcText = (doc, text, cx, cy, radius, { size, bottom = false, spacing = 0.
   return total;
 };
 
-const star = (doc, cx, cy, r) => {
+const star = (doc, cx, cy, r, color = STAMP_COLOR) => {
   const pts = [];
   for (let i = 0; i < 10; i += 1) {
     const a = -Math.PI / 2 + (i * Math.PI) / 5;
     const rr = i % 2 ? r * 0.45 : r;
     pts.push([cx + rr * Math.cos(a), cy + rr * Math.sin(a)]);
   }
-  doc.polygon(...pts).fill(STAMP_COLOR);
+  doc.polygon(...pts).fill(color);
 };
 
 /**
@@ -99,11 +99,11 @@ const star = (doc, cx, cy, r) => {
  * name on the top arc, code · town on the bottom arc, a solid band across the
  * middle). Used whenever no stamp image has been uploaded.
  */
-export const drawGeneratedStamp = (doc, cx, cy, r, { company = {}, band = ['AUTHORIZED FOR', 'PAYMENT'] } = {}) => {
+export const drawGeneratedStamp = (doc, cx, cy, r, { company = {}, band = ['AUTHORIZED FOR', 'PAYMENT'], color = STAMP_COLOR } = {}) => {
   doc.save();
-  doc.lineWidth(1.6).dash(3, { space: 1.6 }).circle(cx, cy, r).stroke(STAMP_COLOR).undash();
-  doc.lineWidth(0.8).circle(cx, cy, r - 13).stroke(STAMP_COLOR);
-  doc.fill(STAMP_COLOR);
+  doc.lineWidth(1.6).dash(3, { space: 1.6 }).circle(cx, cy, r).stroke(color).undash();
+  doc.lineWidth(0.8).circle(cx, cy, r - 13).stroke(color);
+  doc.fill(color);
   const topSize = Math.max(5, r * 0.15);
   const top = stampTopText(company);
   const topSpan = top ? arcText(doc, top, cx, cy, r - 6.5, { size: topSize }) : 0;
@@ -111,8 +111,8 @@ export const drawGeneratedStamp = (doc, cx, cy, r, { company = {}, band = ['AUTH
   if (bottom) arcText(doc, bottom, cx, cy, r - 6.5, { size: topSize, bottom: true });
   if (topSpan && topSpan < Math.PI * 1.1) {
     const a = topSpan / 2 + 0.2;
-    star(doc, cx + (r - 6.5) * Math.cos(-Math.PI / 2 - a), cy + (r - 6.5) * Math.sin(-Math.PI / 2 - a), topSize * 0.55);
-    star(doc, cx + (r - 6.5) * Math.cos(-Math.PI / 2 + a), cy + (r - 6.5) * Math.sin(-Math.PI / 2 + a), topSize * 0.55);
+    star(doc, cx + (r - 6.5) * Math.cos(-Math.PI / 2 - a), cy + (r - 6.5) * Math.sin(-Math.PI / 2 - a), topSize * 0.55, color);
+    star(doc, cx + (r - 6.5) * Math.cos(-Math.PI / 2 + a), cy + (r - 6.5) * Math.sin(-Math.PI / 2 + a), topSize * 0.55, color);
   }
   // Centre band, slightly tilted like a hand-pressed stamp, wider than the ring.
   const lines = (Array.isArray(band) ? band : [band]).filter(Boolean);
@@ -120,7 +120,7 @@ export const drawGeneratedStamp = (doc, cx, cy, r, { company = {}, band = ['AUTH
   const bandH = lines.length > 1 ? r * 0.62 : r * 0.42;
   doc.save();
   doc.translate(cx, cy).rotate(-7);
-  doc.roundedRect(-bandW / 2, -bandH / 2, bandW, bandH, 2.5).fill(STAMP_COLOR);
+  doc.roundedRect(-bandW / 2, -bandH / 2, bandW, bandH, 2.5).fill(color);
   doc.lineWidth(0.6).roundedRect(-bandW / 2 + 1.6, -bandH / 2 + 1.6, bandW - 3.2, bandH - 3.2, 2).stroke('#ffffff');
   doc.fill('#ffffff').font('Helvetica-Bold');
   if (lines.length > 1) {
@@ -133,10 +133,21 @@ export const drawGeneratedStamp = (doc, cx, cy, r, { company = {}, band = ['AUTH
   doc.restore();
 };
 
-/** Stamp image or generated stamp, centred on (cx, cy) within radius r. */
+/**
+ * The stamp, centred on (cx, cy) within radius r. Official stamps are always IMAGES (approvals/stampPolicy.js):
+ *   { image }                 the official purple / green image, or the company's uploaded payment stamp
+ *   { checked: true, image }  the official green CHECKED image — a CHECKED stamp is NEVER drawn from code,
+ *                             and never falls back to any other stamp: no image → nothing is printed (and logged)
+ *   { generated: true }       only to re-print a payment document that was signed before the official images
+ *                             existed, and the last resort for an unreadable PAYMENT image
+ */
 export const drawStamp = (doc, stamp, cx, cy, r, { company, band } = {}) => {
   if (!stamp) return;
   if (stamp.image && safeImage(doc, stamp.image, cx - r, cy - r, { fit: [r * 2, r * 2], align: 'center', valign: 'center' }, 'stamp')) return;
+  if (stamp.checked) {
+    logger.error('[pdf] the official CHECKED stamp image is missing or unreadable — no stamp printed (the payment stamp is never substituted)');
+    return;
+  }
   if (stamp.generated || stamp.image) drawGeneratedStamp(doc, cx, cy, r, { company, band });
 };
 

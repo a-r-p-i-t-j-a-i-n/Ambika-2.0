@@ -13,13 +13,13 @@ import MdPhaseCard from './MdPhaseCard';
 import MdSignatureStampDialog from './MdSignatureStampDialog';
 import MdApprovalDetailsPanel from './MdApprovalDetailsPanel';
 import MdApprovalDetailDrawer from './MdApprovalDetailDrawer';
-import MdViewStatusChip from './MdViewStatusChip';
+import MdViewStatusChip, { MdReviewStatusChip } from './MdViewStatusChip';
 import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
 import { useDebouncedSearch } from '../components/useDebouncedSearch';
 import { PFMS, pfmsPageSx, pfmsTitleSx, pfmsSubtitleSx, ALL_WHEN_UNSET } from '../pfmsTheme';
 import { fmtDate } from './approvalMeta';
 import {
-  MD_VIEW_STATUS, MD_APPROVAL_PHASES, MD_PHASE_BY_KEY, fmtINR, isMdUser,
+  MD_VIEW_STATUS, MD_REVIEW_STATUS, isReviewStatus, MD_APPROVAL_PHASES, MD_PHASE_BY_KEY, fmtINR, isMdUser,
 } from './mdApprovalMeta';
 
 const BLUE = '#1d4ed8';
@@ -43,12 +43,17 @@ const PHASE_HEADERS = {
   VENDOR_INVOICE:  { amount: 'Invoice Amount', date: 'Invoice Date' },
   BILL_PASSING:    { amount: 'Payable', date: 'Voucher Date' },
 };
+// Pending Approval (the MD must decide / sign) and Pending Review (already approved by the system — the MD reviews
+// and signs, nothing waits on it) are different things and are counted apart. The two review tabs belong to
+// purchase orders only, so they show for the PO Approval phase / all phases.
 const STATUS_TABS = [
   { key: '', label: 'All', summaryKey: 'total', color: BLUE },
-  { key: 'PENDING', label: 'Pending', summaryKey: 'pending', color: MD_VIEW_STATUS.PENDING.color, chipBg: '#fef3c7' },
+  { key: 'PENDING', label: 'Pending Approval', summaryKey: 'pending', color: MD_VIEW_STATUS.PENDING.color, chipBg: '#fef3c7' },
+  { key: 'PENDING_REVIEW', label: 'Pending Review', summaryKey: 'pendingReview', color: MD_REVIEW_STATUS.PENDING_REVIEW.color, chipBg: MD_REVIEW_STATUS.PENDING_REVIEW.chipBg, review: true },
   { key: 'APPROVED', label: 'Approved', summaryKey: 'approved', color: MD_VIEW_STATUS.APPROVED.color, chipBg: '#dbeafe' },
   { key: 'REJECTED', label: 'Rejected', summaryKey: 'rejected', color: MD_VIEW_STATUS.REJECTED.color, chipBg: '#ffe4e6' },
   { key: 'COMPLETED', label: 'Completed', summaryKey: 'completed', color: MD_VIEW_STATUS.COMPLETED.color, chipBg: '#dcfce7' },
+  { key: 'REVIEWED', label: 'Reviewed & Signed', summaryKey: 'reviewed', color: MD_REVIEW_STATUS.REVIEWED.color, chipBg: MD_REVIEW_STATUS.REVIEWED.chipBg, review: true },
 ];
 const PAGE_SIZES = [5, 10, 25, 50, 100];
 // Adaptive pagination: a row is never shorter than ROW_MIN or taller than ROW_MAX; the rows that fit the table body are shown.
@@ -153,10 +158,14 @@ const MdApprovalList = ({ onBack } = {}) => {
     return () => { ro.disconnect(); clearTimeout(t); };
   }, [auto, applyFit]);
   const [searchInput, setSearchInput, search, resetSearch] = useDebouncedSearch('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilterRaw, setStatusFilter] = useState('');
   // The approval phase (PO Approval, Bill Passing …) — set by the phase selector or the Module filter.
   const [moduleFilter, setModuleFilter] = useState(DEFAULT_PHASE);
   const [vendorFilter, setVendorFilter] = useState(null);
+  // A review tab only means something for purchase orders: leaving the PO phase drops it.
+  const showReviewTabs = !moduleFilter || moduleFilter === 'PO_APPROVAL';
+  const statusFilter = !showReviewTabs && isReviewStatus(statusFilterRaw) ? '' : statusFilterRaw;
+  const reviewTab = isReviewStatus(statusFilter);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [selectedId, setSelectedId] = useState(null);
@@ -180,7 +189,9 @@ const MdApprovalList = ({ onBack } = {}) => {
     page: page + 1,
     limit: pagination.pageSize,
     search: search || undefined,
-    status: statusFilter || undefined,
+    // The review tabs filter the MD Review & Sign track (?review=), the others the approval status (?status=).
+    status: (!reviewTab && statusFilter) || undefined,
+    review: (reviewTab && statusFilter) || undefined,
     phase: moduleFilter || undefined,
     vendor: vendorFilter || undefined,
     ...(from ? { from: `${from}T00:00:00` } : {}),
@@ -312,7 +323,7 @@ const MdApprovalList = ({ onBack } = {}) => {
             {/* Status tabs — counts are the selected phase's, from the server */}
             <Box role="tablist" aria-label="Approval status" data-testid="md-status-tabs"
               sx={{ display: 'flex', gap: 0.25, borderBottom: `1px solid ${PFMS.line}`, mb: 1, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
-              {STATUS_TABS.map((t) => {
+              {STATUS_TABS.filter((t) => !t.review || showReviewTabs).map((t) => {
                 const on = statusFilter === t.key;
                 return (
                   <Box key={t.key || 'all'} role="tab" aria-selected={on} tabIndex={on ? 0 : -1} data-testid={`md-status-tab-${t.key || 'ALL'}`}
@@ -355,7 +366,7 @@ const MdApprovalList = ({ onBack } = {}) => {
                 {vendorFilter && <Chip size="small" label={`Vendor: ${vendorFilter}`} data-scope="vendor" onDelete={() => onFilterChange(setVendorFilter)(null)} sx={{ maxWidth: 240 }} />}
                 {(from || to) && <Chip size="small" label={`${from ? fmtDate(from) : '…'} – ${to ? fmtDate(to) : '…'}`} data-scope="dates" onDelete={() => { setFrom(''); setTo(''); resetPage(); }} />}
                 {search && <Chip size="small" label={`“${search}”`} data-scope="search" onDelete={() => { resetSearch(); resetPage(); }} sx={{ maxWidth: 240 }} />}
-                {statusFilter && <Chip size="small" label={MD_VIEW_STATUS[statusFilter].label} data-scope="status" onDelete={() => onFilterChange(setStatusFilter)('')} />}
+                {statusFilter && <Chip size="small" label={(MD_VIEW_STATUS[statusFilter] || MD_REVIEW_STATUS[statusFilter]).label} data-scope="status" onDelete={() => onFilterChange(setStatusFilter)('')} />}
                 <Button size="small" variant="text" startIcon={<RotateCcw size={14} />} onClick={clearAll} data-testid="md-table-reset"
                   sx={{ whiteSpace: 'nowrap', textTransform: 'none' }}>
                   Reset filters
@@ -424,6 +435,7 @@ const MdApprovalList = ({ onBack } = {}) => {
                   </Box>
                   <Box role="cell" sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.25 }}>
                     <MdViewStatusChip status={r.approvalStatus} />
+                    {r.reviewStatus && <MdReviewStatusChip status={r.reviewStatus} />}
                   </Box>
                 </Box>
               );

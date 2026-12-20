@@ -122,11 +122,16 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
   const signaturePreview = method === METHODS.DEFAULT
     ? { imageUrl: defSig.url, loading: defSig.loading, name: userName, designation: profile.designation }
     : { imageUrl: signatureDataUrl, name: userName, designation: profile.designation };
+  // Which official stamp this document type prints — the backend's stampPolicy.js, served in the profile.
+  const stampKind = profile.stampKinds?.[documentType] || null;
+  const checkedStamp = stampKind === 'CHECKED';
   const stampPreview = {
-    none: !includeStamp,
+    // An unmapped document type prints no stamp.
+    none: !includeStamp || (!profileLoading && !stampKind),
     imageUrl: defStamp.url,
-    loading: defStamp.loading,
+    loading: profileLoading || defStamp.loading,
     generated: profile.generatedStamp,
+    checked: checkedStamp,
     idSuffix: 'sign',
   };
 
@@ -178,10 +183,10 @@ const SignDocumentDialog = ({ open, onClose, documentType, documentId, documentT
               <Box sx={{ minWidth: 0, flex: 1 }}>
                 <FormControlLabel
                   control={<Switch checked={includeStamp} onChange={(e) => setIncludeStamp(e.target.checked)} inputProps={{ 'data-testid': 'sign-include-stamp' }} />}
-                  label={<Typography sx={{ fontSize: '0.85rem', fontWeight: 700 }}>Apply company stamp</Typography>}
+                  label={<Typography sx={{ fontSize: '0.85rem', fontWeight: 700 }}>{checkedStamp ? 'Apply "Checked" stamp' : 'Apply company stamp'}</Typography>}
                 />
                 <Typography sx={{ fontSize: '0.75rem', color: PFMS.sub }}>
-                  {profile.stamp ? 'The uploaded company stamp.' : 'No stamp image is uploaded — the built-in AGL stamp is used.'}
+                  {checkedStamp ? 'A green "CHECKED" stamp — this document is checked by the MD, not authorised for payment.' : profile.stamp ? 'The uploaded company stamp.' : 'No stamp image is uploaded — the built-in AGL stamp is used.'}
                 </Typography>
               </Box>
             </Box>

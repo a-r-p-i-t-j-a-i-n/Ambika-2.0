@@ -1,7 +1,7 @@
 import VendorPurchaseOrder from '../procurement/purchase-order/purchaseOrder.model.js';
 import RateChangeRequest from '../procurement/rate-change/rateChange.model.js';
 import {
-  PHASE_BY_KEY, classifyPo, classifyRateChange, RATE_CHANGE_LABEL,
+  PHASE_BY_KEY, classifyPo, classifyPoReview, classifyRateChange, RATE_CHANGE_LABEL,
 } from './approvalPhases.js';
 
 /**
@@ -22,7 +22,7 @@ const poRows = async () => {
       { approvalStatus: 'DRAFT', submissionStatus: { $ne: 'NOT_SUBMITTED' }, poStatus: { $ne: 'CANCELLED' } },
     ],
   })
-    .select('poNumber draftNumber poDate vendorName grandTotal approvalStatus poStatus submissionStatus submittedAt submittedBy newVendorApproval approval createdAt createdBy')
+    .select('poNumber draftNumber poDate vendorName grandTotal approvalStatus poStatus submissionStatus submittedAt submittedBy newVendorApproval approval mdReview releaseStatus createdAt createdBy')
     .populate('createdBy', 'name')
     .lean();
   const rows = [];
@@ -48,6 +48,14 @@ const poRows = async () => {
       decidedAt: decided ? po.approval?.decidedAt || null : null,
       decisionRemarks: decided ? po.approval?.remarks || '' : '',
       newVendor: Boolean(po.newVendorApproval?.isRequired),
+      // MD Review & Sign — its own track beside the approval status (approvalPhases.js REVIEW).
+      reviewStatus: classifyPoReview(po),
+      reviewRequestedAt: po.mdReview?.requestedAt || null,
+      reviewedByName: po.mdReview?.status === 'SIGNED' ? po.mdReview.reviewedBy || '' : '',
+      reviewedAt: po.mdReview?.status === 'SIGNED' ? po.mdReview.reviewedAt || null : null,
+      // Released to the vendor before the review: the copy the vendor has is unchanged; the signed PDF is a separate version.
+      releasedBeforeReview: Boolean(po.mdReview?.afterRelease),
+      reviewedPdfUrl: po.mdReview?.status === 'SIGNED' ? po.mdReview.reviewedPdfUrl || '' : '',
       detailPath: `/procurement/purchase-orders/${po._id}`,
     });
   }

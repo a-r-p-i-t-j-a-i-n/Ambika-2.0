@@ -18,6 +18,17 @@ export const MD_VIEW_STATUS = {
 export const MD_VIEW_STATUSES = Object.keys(MD_VIEW_STATUS);
 
 /**
+ * MD REVIEW is not MD APPROVAL. A normal PO the system approved needs no approval from the MD, but is queued for his
+ * Review & Sign. It is a track of its own, shown beside the approval status and counted separately, so a pending
+ * review never reads as a pending approval. Same keys as the backend (approvals/approvalPhases.js REVIEW).
+ */
+export const MD_REVIEW_STATUS = {
+  PENDING_REVIEW: { label: 'Pending Review',    tone: 'indigo', color: '#4338ca', chipBg: '#e0e7ff' },
+  REVIEWED:       { label: 'Reviewed & Signed', tone: 'green',  color: '#15803d', chipBg: '#dcfce7' },
+};
+export const isReviewStatus = (key) => Boolean(MD_REVIEW_STATUS[key]);
+
+/**
  * The approval phases of Purchase FMS — same keys, order and names as the
  * backend (modules/approvals/approvalPhases.js), which also sends the counts.
  * `hint` is the card's one-line explanation of who decides / what waits.

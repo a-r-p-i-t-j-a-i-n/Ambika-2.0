@@ -18,11 +18,13 @@ const BLUE = '#1d4ed8';
 const MdPhaseCard = ({ phase, counts = {}, active, onClick, toneName = 'blue', icon: Icon }) => {
   const tone = STEP_TONES[toneName] || STEP_TONES.blue;
   const pending = counts.pending ?? 0;
+  // MD Review & Sign (PO phase): shown on its own, never added into the pending-approval count.
+  const toReview = counts.pendingReview ?? 0;
   const label = `${phase.code} ${phase.label}`;
   return (
     <Box
       role="button" tabIndex={0} aria-pressed={!!active}
-      aria-label={`${label}: ${pending} pending`}
+      aria-label={`${label}: ${pending} pending${toReview ? `, ${toReview} to review` : ''}`}
       data-testid={`md-phase-${phase.value}`} data-phase-card="" data-active={active ? 'true' : 'false'}
       title={`${label}${phase.hint ? ` · ${phase.hint}` : ''}${phase.gatesPayment ? ' · payment waits for this approval' : ''}`}
       onClick={onClick}
@@ -48,6 +50,14 @@ const MdPhaseCard = ({ phase, counts = {}, active, onClick, toneName = 'blue', i
       }}>
         {pending}
       </Box>
+      {toReview > 0 && (
+        <Box data-phase-count="review" title={`${toReview} waiting for your review & signature (already approved — nothing is held back)`} sx={{
+          flexShrink: 0, minWidth: 28, height: 24, px: 0.75, borderRadius: '12px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 0.4,
+          bgcolor: '#e0e7ff', color: '#4338ca', fontSize: '0.74rem', fontWeight: 800, fontVariantNumeric: 'tabular-nums',
+        }}>
+          {toReview}<Box component="span" sx={{ fontSize: '0.64rem', fontWeight: 700 }}>review</Box>
+        </Box>
+      )}
     </Box>
   );
 };

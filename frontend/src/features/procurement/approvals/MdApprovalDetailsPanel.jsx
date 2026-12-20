@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Box, Typography, Button, IconButton, Tooltip, Alert, CircularProgress, Skeleton } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import {
-  FileText, Maximize2, X, TriangleAlert, Eye, ClipboardCheck, ExternalLink, FileX2, ShieldCheck, Wallet,
+  FileText, Maximize2, X, TriangleAlert, Eye, ClipboardCheck, ExternalLink, FileX2, ShieldCheck, Wallet, FileSignature,
 } from 'lucide-react';
 import {
   useGetGrnByIdQuery, useGetVoucherByIdQuery, useGetProformaInvoiceByIdQuery, useGetPurchaseOrderQuery,
@@ -15,7 +15,8 @@ import { fmtDate, fmtTime } from './approvalMeta';
 import { fmtINR, isEngineRow, isMdUser } from './mdApprovalMeta';
 import { fmtAdjustment } from '../vendor-invoices/invoiceRoundOff';
 import { useSelector } from 'react-redux';
-import MdViewStatusChip from './MdViewStatusChip';
+import MdViewStatusChip, { MdReviewStatusChip } from './MdViewStatusChip';
+import { resolveFileUrl } from '../../../utils/fileUrl';
 import StatusChip from '../components/StatusChip';
 import useEngineReview from './useEngineReview';
 import EngineReviewDialogs from './EngineReviewDialogs';
@@ -174,6 +175,9 @@ const MdApprovalDetailsPanel = ({ row, onExpand, onClose }) => {
     ? (review.pending ? 'PENDING' : row.approvalStatus === 'PENDING' ? 'APPROVED' : row.approvalStatus)
     : row.approvalStatus;
   const pending = status === 'PENDING';
+  // MD Review & Sign (purchase orders the system approved): its own track, beside the approval status.
+  const reviewPending = row.source === 'PO' && row.reviewStatus === 'PENDING_REVIEW';
+  const reviewed = row.source === 'PO' && row.reviewStatus === 'REVIEWED';
 
   // Warning / information banner — per the existing business rules of each approval.
   let banner = null;
@@ -185,6 +189,16 @@ const MdApprovalDetailsPanel = ({ row, onExpand, onClose }) => {
     banner = { severity: 'info', icon: ShieldCheck, text: `Recorded for audit only — the ${row.module} workflow is not held back while this is pending.` };
   } else if (row.source === 'RATE_CHANGE' && pending) {
     banner = { severity: 'warning', icon: TriangleAlert, text: 'The PO cannot be approved until this change is decided.' };
+  } else if (reviewPending) {
+    banner = {
+      severity: 'info', icon: ShieldCheck,
+      text: 'Approved automatically — no approval is needed from you and nothing is held back. Review & Sign adds your signature, stamp and location.',
+    };
+  } else if (reviewed) {
+    banner = {
+      severity: 'success', icon: ShieldCheck,
+      text: `Reviewed & signed${row.reviewedByName ? ` by ${row.reviewedByName}` : ''}.${row.releasedBeforeReview ? ' It had already gone to the vendor — that copy is unchanged; the signed PDF is a separate version.' : ''}`,
+    };
   } else if (row.source === 'PO' && pending) {
     banner = { severity: 'info', icon: ShieldCheck, text: 'Decided by the PO approvers or the MD. A new-vendor PO needs the MD or the purchase approver.' };
   } else if (row.source === 'VENDOR_INVOICE' && pending) {
@@ -195,6 +209,9 @@ const MdApprovalDetailsPanel = ({ row, onExpand, onClose }) => {
   let primary = null;
   if (pending && row.source === 'PO') {
     primary = { label: 'Review & Approve', icon: ClipboardCheck, testId: 'md-po-approve', onClick: () => setPoDialog(true) };
+  } else if (reviewPending && isMdUserNow) {
+    // The same review screen, in its sign-only mode: the PO is already approved, so there is nothing to approve or reject.
+    primary = { label: 'Review & Sign', icon: FileSignature, testId: 'md-po-review-sign', onClick: () => setPoDialog(true) };
   } else if (pending && engine && isMdUserNow) {
     primary = review.reviewAndApprove
       ? { label: 'Review & Approve', icon: ClipboardCheck, testId: 'md-review-approve', onClick: review.openReview }
@@ -246,7 +263,10 @@ const MdApprovalDetailsPanel = ({ row, onExpand, onClose }) => {
               {fmtINR(row.amount)}
             </Typography>
           </Box>
-          <Box sx={{ ml: 'auto' }}><MdViewStatusChip status={status} /></Box>
+          <Box sx={{ ml: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.5 }}>
+            <MdViewStatusChip status={status} />
+            {row.reviewStatus && <MdReviewStatusChip status={row.reviewStatus} />}
+          </Box>
         </Box>
 
         {banner && (
@@ -271,6 +291,8 @@ const MdApprovalDetailsPanel = ({ row, onExpand, onClose }) => {
             </Box>
           )}
           <InfoRow label="Workflow status" value={row.workflowLabel} />
+          {reviewPending && <InfoRow label="MD review" value="Pending — approved automatically" />}
+          {reviewed && <InfoRow label="MD review" value={join(`Reviewed & signed${row.reviewedByName ? ` by ${row.reviewedByName}` : ''}`, stamp(row.reviewedAt))} />}
           {!pending && <InfoRow label={decidedLabel} value={decidedBy} />}
           {!pending && <InfoRow label="Remarks" value={row.decisionRemarks} strong={false} />}
         </Box>
@@ -289,13 +311,17 @@ const MdApprovalDetailsPanel = ({ row, onExpand, onClose }) => {
         {/* Documents */}
         {docLabel && (
           <Box sx={{ mt: 1.25, display: 'flex', flexDirection: 'column', gap: 0.75 }} data-testid="md-details-documents">
-            <DocRow label={docLabel}
+            <DocRow label={row.source === 'PO' && row.releasedBeforeReview ? `${docLabel} (as released to the vendor)` : docLabel}
               disabled={row.source === 'PO' ? !poRecord?.poPdfUrl : !pdfUrl}
-              missing={row.source === 'PO' ? (poRecord ? 'PDF opens in Review & Approve' : '') : (review.apLoading ? '' : 'No PDF yet')}
+              missing={row.source === 'PO' ? (poRecord ? `PDF opens in ${reviewPending ? 'Review & Sign' : 'Review & Approve'}` : '') : (review.apLoading ? '' : 'No PDF yet')}
               onView={() => {
                 if (row.source === 'PO') setPoPdf(true);
                 else review.setPdf({ url: pdfUrl, title: `${row.documentNumber}${review.signed ? ' — signed' : ''}` });
               }} />
+            {reviewed && row.reviewedPdfUrl && (
+              <DocRow label={row.releasedBeforeReview ? 'MD-reviewed PDF (signed · separate version)' : 'MD-reviewed PDF (signed)'}
+                onView={() => setVendorPdf({ url: resolveFileUrl(row.reviewedPdfUrl), title: `${row.documentNumber} — MD reviewed & signed` })} />
+            )}
             {extra.vendorPiUrl && (
               <DocRow label="Vendor PI document" onView={() => setVendorPdf({ url: extra.vendorPiUrl, title: extra.vendorPiTitle })} />
             )}
@@ -330,7 +356,7 @@ const MdApprovalDetailsPanel = ({ row, onExpand, onClose }) => {
       {engine && <EngineReviewDialogs row={row} review={review} />}
       {row.source === 'PO' && (
         <>
-          <PurchaseOrderApprovalDialog open={poDialog} po={{ _id: row.documentId }} onClose={() => setPoDialog(false)} />
+          <PurchaseOrderApprovalDialog open={poDialog} po={{ _id: row.documentId }} mode={reviewPending ? 'review' : 'approve'} onClose={() => setPoDialog(false)} />
           <PurchaseOrderPdfPreview open={poPdf} po={poRecord} onClose={() => setPoPdf(false)} />
         </>
       )}

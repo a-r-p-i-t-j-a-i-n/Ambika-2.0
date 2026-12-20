@@ -199,13 +199,19 @@ export const procurementApi = baseApi.injectEndpoints({
       invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'PurchaseOrderStats', 'FmsTasks', 'FollowUp', 'ProformaInvoice', { type: 'PurchaseOrder', id }],
     }),
     submitPurchaseOrder: builder.mutation({
-      query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}/submit`, method: 'POST', body }), // body: { locationToken | locationSkipped } when the MD sends
+      query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}/submit`, method: 'POST', body }),
       invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'PurchaseOrderStats', 'FmsTasks', { type: 'PurchaseOrder', id }],
     }),
     approvePurchaseOrder: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}/approve`, method: 'POST', body }),
       // + the MD Approval dashboard (its PO Approval phase counts this PO).
       invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'RateChange', 'Vendor', 'Pricing', 'PurchaseOrderStats', { type: 'PurchaseOrder', id }, { type: 'Approval', id: 'LIST' }],
+    }),
+    // The MD's Review & Sign of a PO the system approved — a separate event from approval: it changes no status
+    // and releases nothing. arg: { id, locationToken | locationSkipped, remarks? }.
+    reviewSignPurchaseOrder: builder.mutation({
+      query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}/md-review/sign`, method: 'POST', body }),
+      invalidatesTags: (_r, _e, { id }) => ['PurchaseOrder', 'PurchaseOrderStats', { type: 'PurchaseOrder', id }, { type: 'Approval', id: 'LIST' }],
     }),
     releasePurchaseOrder: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/purchase-orders/${id}/release`, method: 'POST', body }),
@@ -587,6 +593,16 @@ export const procurementApi = baseApi.injectEndpoints({
       query: (body) => ({ url: '/procurement/vouchers', method: 'POST', body }),
       invalidatesTags: ['Voucher', 'VoucherStats', 'VendorInvoice'],
     }),
+    // Preview-only (Quick Action review, before the voucher exists): the PDF as a Blob; persists nothing.
+    previewVoucherPdf: builder.mutation({
+      query: (body) => ({
+        url: '/procurement/vouchers/preview-pdf',
+        method: 'POST',
+        body,
+        responseHandler: (response) => response.blob(),
+        cache: 'no-store',
+      }),
+    }),
     generateVoucherPdf: builder.mutation({
       query: ({ id }) => ({ url: `/procurement/vouchers/${id}/pdf`, method: 'POST' }),
       invalidatesTags: (_r, _e, { id }) => ['Voucher', { type: 'Voucher', id }],
@@ -836,6 +852,7 @@ export const {
   useGetPoTermsDefaultsQuery,
   useDeletePurchaseOrderMutation,
   useApprovePurchaseOrderMutation,
+  useReviewSignPurchaseOrderMutation,
   useSubmitPurchaseOrderMutation,
   useReleasePurchaseOrderMutation,
   useGeneratePurchaseOrderPdfMutation,
@@ -886,6 +903,7 @@ export const {
   useGetGrnsByPoQuery,
   useCreateGrnMutation,
   usePreviewGrnPdfMutation,
+  usePreviewVoucherPdfMutation,
   useUpdateGrnMutation,
   useDeleteGrnMutation,
   useGetGrnChangeCheckQuery,

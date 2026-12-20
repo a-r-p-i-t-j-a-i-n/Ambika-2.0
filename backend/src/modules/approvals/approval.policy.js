@@ -79,8 +79,11 @@ export const scopeApprovalRows = (rows, { documentType, phase, vendor, from, to,
  * GRN, Bill Passing Voucher, PI advance). The Purchase FMS header badge shows it.
  */
 export const summarizeApprovalRows = (rows) => {
-  const out = { total: rows.length, pending: 0, approved: 0, rejected: 0, completed: 0, paymentBlocked: 0, mdSignPending: 0 };
+  // pendingReview / reviewed: the MD's Review & Sign track (approvalPhases.js REVIEW) — counted on its own, never in `pending`.
+  const out = { total: rows.length, pending: 0, approved: 0, rejected: 0, completed: 0, paymentBlocked: 0, mdSignPending: 0, pendingReview: 0, reviewed: 0 };
   for (const r of rows) {
+    if (r.reviewStatus === 'PENDING_REVIEW') out.pendingReview += 1;
+    else if (r.reviewStatus === 'REVIEWED') out.reviewed += 1;
     if (r.approvalStatus === APPROVAL_VIEW_STATUS.PENDING) {
       out.pending += 1;
       if (r.gatesPayment) out.paymentBlocked += 1;
@@ -94,8 +97,9 @@ export const summarizeApprovalRows = (rows) => {
 
 /** Pending first (oldest request waits longest at the top), then the rest newest first. */
 export const sortApprovalRows = (rows) => [...rows].sort((a, b) => {
-  const ap = a.approvalStatus === APPROVAL_VIEW_STATUS.PENDING;
-  const bp = b.approvalStatus === APPROVAL_VIEW_STATUS.PENDING;
+  // Waiting for the MD — a decision or a Review & Sign — comes first.
+  const ap = a.approvalStatus === APPROVAL_VIEW_STATUS.PENDING || a.reviewStatus === 'PENDING_REVIEW';
+  const bp = b.approvalStatus === APPROVAL_VIEW_STATUS.PENDING || b.reviewStatus === 'PENDING_REVIEW';
   if (ap !== bp) return ap ? -1 : 1;
   const at = new Date(a.requestedAt || 0).getTime();
   const bt = new Date(b.requestedAt || 0).getTime();

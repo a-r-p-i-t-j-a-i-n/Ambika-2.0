@@ -1,7 +1,7 @@
 import Joi from 'joi';
 import { APPROVAL_DOCUMENT_TYPE, APPROVAL_SIGNATURE_TYPE } from './approval.model.js';
 import { APPROVAL_VIEW_STATUS } from './approval.policy.js';
-import { APPROVAL_PHASE_KEYS } from './approvalPhases.js';
+import { APPROVAL_PHASE_KEYS, REVIEW_STATUSES } from './approvalPhases.js';
 
 const objectId = Joi.string().regex(/^[0-9a-fA-F]{24}$/);
 
@@ -12,6 +12,8 @@ export const approvalParamSchema = Joi.object({
 
 export const approvalListQuerySchema = Joi.object({
   status:       Joi.string().valid(...Object.values(APPROVAL_VIEW_STATUS)).allow(''),
+  // MD Review & Sign track (approvalPhases.js REVIEW) — a PO queue beside the approval status.
+  review:       Joi.string().valid(...REVIEW_STATUSES).allow(''),
   documentType: Joi.string().valid(...Object.values(APPROVAL_DOCUMENT_TYPE)).allow(''),
   phase:        Joi.string().valid(...APPROVAL_PHASE_KEYS).allow(''),
   vendor:       Joi.string().trim().max(200).allow(''),

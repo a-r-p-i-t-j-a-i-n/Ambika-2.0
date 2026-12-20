@@ -18,10 +18,10 @@ export const SEND_FOR_RELEASE_REMARKS = 'Sent for PO release — no separate PO 
 
 /** Approve a sent PO for release when nothing holds it back. Returns the PO as it stands now. */
 /**
- * `loc` — { locationToken, locationSkipped, locationScope } — is honoured only when the MD sends the PO themself
- * (purchaseOrder.service approve(): an automatic approval records AUTOMATIC, never someone else's place).
+ * The approval recorded here is AUTOMATIC (purchaseOrder.service approve()): sending a PO is not an MD signing
+ * event, so no signing location is read or stored — whoever sends it, the MD included.
  */
-export const approveForRelease = async (poOrId, user, loc = {}) => {
+export const approveForRelease = async (poOrId, user) => {
   const po = poOrId && typeof poOrId === 'object' && poOrId._id
     ? poOrId
     : await VendorPurchaseOrder.findOne({ _id: poOrId, isDeleted: { $ne: true } }).lean();
@@ -29,9 +29,9 @@ export const approveForRelease = async (poOrId, user, loc = {}) => {
   try {
     const out = await purchaseOrderService.approve(
       po._id,
-      { decision: 'APPROVED', remarks: SEND_FOR_RELEASE_REMARKS, locationToken: loc.locationToken, locationSkipped: loc.locationSkipped },
+      { decision: 'APPROVED', remarks: SEND_FOR_RELEASE_REMARKS },
       user,
-      { autoRelease: true, locationScope: loc.locationScope },
+      { autoRelease: true },
     );
     return out || po;
   } catch (err) {

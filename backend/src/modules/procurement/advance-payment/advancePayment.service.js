@@ -464,7 +464,7 @@ export const advancePaymentService = {
     const detail = await this.getDetail(id);
     const company = await loadPdfCompany();
     // The MD's sign-off exactly as the PI was signed (recorded signature / stamp versions).
-    detail.mdSig = await pdfSignatureOf(detail.mdApproval);
+    detail.mdSig = await pdfSignatureOf(detail.mdApproval, { documentType: 'PROFORMA_INVOICE' });
     const buffer = await buildAdvancePaymentPdfBuffer(detail, company);
     return { buffer, fileName: `${detail.payment.paymentNumber.replace(/[^A-Za-z0-9._-]+/g, '-')}.pdf` };
   },

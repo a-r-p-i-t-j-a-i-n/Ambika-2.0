@@ -6,6 +6,7 @@ import { Router } from 'express';
 import { protect } from '../../../middleware/auth.middleware.js';
 import { attachUserPermissions, requirePermission } from '../../../middleware/permission.middleware.js';
 import validate from '../../../middleware/validate.js';
+import { requireApprovalRole } from '../../approvals/approval.middleware.js';
 import { purchaseOrderController as c } from './purchaseOrder.controller.js';
 import {
   createPoSchema,
@@ -17,6 +18,7 @@ import {
   updatePoTermsSchema,
   approvePoSchema,
   approvalPreviewSchema,
+  reviewSignSchema,
   submitPoSchema,
   releasePoSchema,
   bulkReleasePoSchema,
@@ -92,6 +94,13 @@ router.post('/:id/approve',
   validate(mongoIdParamSchema, 'params'),
   validate(approvePoSchema),
   c.approve);
+// MD Review & Sign of a PO the system approved (not an approval: it changes no status, releases nothing).
+// MD-only on the role itself — the same hard identity gate as signing a GRN / voucher — and again in the service.
+router.post('/:id/md-review/sign',
+  requireApprovalRole('MD'),
+  validate(mongoIdParamSchema, 'params'),
+  validate(reviewSignSchema),
+  c.reviewSign);
 router.post('/:id/release', validate(mongoIdParamSchema, 'params'), validate(releasePoSchema), c.release);
 router.post('/:id/cancel',  validate(mongoIdParamSchema, 'params'), validate(cancelPoSchema), c.cancel);
 router.post('/:id/revise',  validate(mongoIdParamSchema, 'params'), validate(revisePoSchema), c.revise);

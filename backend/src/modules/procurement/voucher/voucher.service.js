@@ -697,6 +697,46 @@ export const voucherService = {
     return { voucherPdfUrl, voucherPdfFileName: fileName };
   },
 
+  /**
+   * The purchase voucher PDF for an approved invoice BEFORE its voucher exists (Quick Action review).
+   * Same data and layout as the voucher created from it (see _insertPurchaseVoucher), but nothing is
+   * written: no voucher, no number, no approval, no stored file, and no signature / stamp / location —
+   * the PDF's own "Signature applied on MD approval" placeholder is what shows.
+   */
+  async previewPurchasePdf(data) {
+    const inv = await VendorInvoice.findOne({ _id: data.invoiceId, isDeleted: { $ne: true } }).lean();
+    if (!inv) throw new AppError('Vendor invoice not found', 404);
+    if (inv.invoiceStatus !== INVOICE_STATUS.PAYMENT_PENDING) {
+      throw new AppError('A voucher preview needs an approved (payment-pending) invoice', 400);
+    }
+    const netPayableAmount = round2(inv.netPayableAmount);
+    const doc = {
+      voucherNumber: '(assigned on creation)',
+      voucherType: VOUCHER_TYPE.PURCHASE,
+      voucherDate: data.voucherDate || new Date(),
+      invoiceId: inv._id, invoiceNumber: inv.invoiceNumber,
+      vendorId: inv.vendorId, vendorName: inv.vendorName,
+      poId: inv.poId, poNumber: inv.poNumber, grnId: inv.grnId, qcId: inv.qcId,
+      ...invoiceGrnRefs(inv),
+      invoiceAmount: round2(inv.invoiceAmount),
+      roundOffAmount: round2(inv.roundOffAmount),
+      advancePaid: round2(inv.advancePaid),
+      debitNoteAmount: round2(inv.debitNoteAmount),
+      netPayableAmount,
+      paidAmount: 0,
+      balanceAmount: netPayableAmount,
+      voucherStatus: VOUCHER_STATUS.DRAFT,
+      remarks: data.remarks || '',
+    };
+    let company = {};
+    try {
+      const CompanySettings = (await import('../../pricing/company-settings.model.js')).default;
+      const s = await CompanySettings.findOne().lean();
+      if (s) company = { name: s.companyName, address: s.companyAddress, gstin: s.companyGstin, phone: s.companyPhone, email: s.companyEmail };
+    } catch { /* fall back to env */ }
+    return buildVoucherPdfBuffer(await withVoucherPdfRefs(doc), company);
+  },
+
   async cancel(id, data, user) {
     const v = await findOrThrow(id);
     if (v.approvalStatus === 'MD_APPROVED') {

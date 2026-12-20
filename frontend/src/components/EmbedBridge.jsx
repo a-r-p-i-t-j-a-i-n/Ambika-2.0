@@ -7,6 +7,13 @@ import { setCredentials, logout } from '../store/slices/authSlice';
 import { baseApi } from '../store/api/baseApi';
 import { accessControlApi } from '../store/api/accessControlApi';
 import { isEmbedded, isShellMessage, postToShell, setHiddenSteps, setStepRights } from '../utils/embed';
+import {
+  classifySsoNetworkError,
+  classifySsoResponse,
+  shouldRetrySso,
+  ssoRetryDelayMs,
+  ticketUsable,
+} from '../utils/ssoSignIn';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // EmbedBridge — the ERP half of the Delegation Suite embedding.
@@ -26,12 +33,21 @@ import { isEmbedded, isShellMessage, postToShell, setHiddenSteps, setStepRights 
 //      ERP screens this user cannot open.
 // Until signed in it shows the loader in place of the app, so ProtectedRoute
 // never gets the chance to send the user to /login.
+//
+// A sign-in that fails because the ERP could not be reached for a moment (the
+// backend restarting, a gateway 502/504, a dropped connection) is retried a few
+// times with a growing pause BEFORE the Suite is told it failed (see
+// utils/ssoSignIn.js); and the failure the Suite is told about says what really
+// happened — no connection, a server error, a sign-in that is not set up, or a
+// refusal of the account — instead of always "network".
 // ─────────────────────────────────────────────────────────────────────────────
 
 const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api/v1').replace(/\/+$/, '');
 const DEFAULT_PATH = '/fms/my-tasks';
 const SSO_TIMEOUT_MS = 20000;
-const FAILURE_CODES = new Set(['no-account', 'inactive', 'invalid-ticket', 'incomplete-profile']);
+// erp:ready is announced once per page load. React.StrictMode (dev) runs the
+// boot effect twice, which used to send it twice and so start two sign-ins.
+let readyAnnounced = false;
 
 const isLoginPath = (path) => path.split('?')[0] === '/login';
 // Only paths inside this app: "/x" — never "//host" or a full URL.
@@ -56,6 +72,10 @@ const EmbeddedSession = ({ children }) => {
   const lastAppPathRef = useRef(isLoginPath(currentPath) ? DEFAULT_PATH : currentPath);
   // Only the newest ticket's result counts if two sign-ins ever overlap.
   const ssoSeqRef = useRef(0);
+  // One sign-in "episode" = attempts until success or a final failure; it bounds
+  // the retries even when a fresh ticket is fetched in between.
+  const ssoEpisodeRef = useRef({ attempts: 0, timeouts: 0 });
+  const ssoRetryTimerRef = useRef(null);
 
   useEffect(() => {
     pathRef.current = currentPath;
@@ -67,9 +87,12 @@ const EmbeddedSession = ({ children }) => {
     const signIn = async (ticket) => {
       ssoSeqRef.current += 1;
       const seq = ssoSeqRef.current;
+      clearTimeout(ssoRetryTimerRef.current);
+      const episode = ssoEpisodeRef.current;
+      episode.attempts += 1;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), SSO_TIMEOUT_MS);
-      let reason = 'network';
+      let failure;
       try {
         const res = await fetch(`${API_URL}/auth/sso`, {
           method: 'POST',
@@ -86,6 +109,7 @@ const EmbeddedSession = ({ children }) => {
           // can never look like a lost session).
           dispatch(baseApi.util.resetApiState());
           dispatch(setCredentials({ user, token }));
+          ssoEpisodeRef.current = { attempts: 0, timeouts: 0 };
           setStatus('ready');
           postToShell('erp:auth-ok', { email: user.email });
           if (isLoginPath(pathRef.current)) {
@@ -93,15 +117,29 @@ const EmbeddedSession = ({ children }) => {
           }
           return;
         }
-        if (FAILURE_CODES.has(body?.code)) reason = body.code;
+        failure = classifySsoResponse(res.status, body);
       } catch {
-        // Network error or timeout — reported as 'network'.
+        // No connection, connection cut, or our own timeout.
+        failure = classifySsoNetworkError({ timedOut: controller.signal.aborted });
       } finally {
         clearTimeout(timer);
       }
       if (seq !== ssoSeqRef.current) return;
+
+      if (failure.timedOut) episode.timeouts += 1;
+      if (shouldRetrySso(failure, episode)) {
+        // Transient: try again quietly — the Suite keeps showing "Opening ERP…".
+        // A ticket about to expire is replaced by a fresh one from the Suite.
+        ssoRetryTimerRef.current = setTimeout(() => {
+          if (seq !== ssoSeqRef.current) return;
+          if (ticketUsable(ticket)) signIn(ticket);
+          else postToShell('erp:need-auth');
+        }, ssoRetryDelayMs(episode.attempts));
+        return;
+      }
+      ssoEpisodeRef.current = { attempts: 0, timeouts: 0 };
       setStatus('failed');
-      postToShell('erp:auth-failed', { reason });
+      postToShell('erp:auth-failed', { reason: failure.reason });
     };
 
     const onMessage = (event) => {
@@ -120,7 +158,10 @@ const EmbeddedSession = ({ children }) => {
     };
 
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      clearTimeout(ssoRetryTimerRef.current);
+    };
   }, [dispatch, navigate]);
 
   // Boot: never reuse an ERP session someone else left in this browser — inside
@@ -128,7 +169,10 @@ const EmbeddedSession = ({ children }) => {
   useEffect(() => {
     dispatch(logout());
     dispatch(baseApi.util.resetApiState());
-    postToShell('erp:ready');
+    if (!readyAnnounced) {
+      readyAnnounced = true;
+      postToShell('erp:ready');
+    }
   }, [dispatch]);
 
   const signedIn = status === 'ready' && isAuthenticated;

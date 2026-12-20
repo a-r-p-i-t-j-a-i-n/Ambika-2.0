@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import PDFDocument from 'pdfkit';
 
 import {
-  amountInWords, numberToIndianWords, builtinLogo, builtinStamp, amt, amtShort, dmy,
+  amountInWords, numberToIndianWords, builtinLogo, builtinStamp, builtinPaymentStamp, builtinCheckedStamp, amt, amtShort, dmy,
 } from '../aglPdfTheme.js';
 import { isRenderablePdfImage } from '../../modules/pricing/company-pdf-assets.js';
 import { buildOtherPoPdfBuffer, buildJslPoPdfBuffer } from '../../modules/procurement/purchase-order/purchaseOrder.pdf.js';
@@ -49,8 +49,9 @@ test('amounts and dates print the way the reference documents do', () => {
   assert.equal(dmy(new Date('2026-12-03T05:00:00')), '03 / 12 / 2026');
 });
 
-test('the bundled logo and stamp are readable images PDFKit can embed', () => {
-  for (const img of [builtinLogo(), builtinStamp()]) {
+test('the bundled logo and the two official stamps are readable images PDFKit can embed', () => {
+  assert.ok(builtinStamp() === builtinPaymentStamp(), 'builtinStamp is the payment stamp');
+  for (const img of [builtinLogo(), builtinPaymentStamp(), builtinCheckedStamp()]) {
     assert.ok(Buffer.isBuffer(img) && img.length > 1000);
     assert.ok(isRenderablePdfImage(img));
   }
@@ -84,10 +85,13 @@ test('PO: the AGL logo is in the header; logoImage null leaves it out', async ()
   assert.equal(without, 0);
 });
 
-test('PO: an approved PO prints the stamp beside the digital authorisation', async () => {
-  const base = imageCount(await buildOtherPoPdfBuffer(po(), company));
-  const stamped = imageCount(await buildOtherPoPdfBuffer(po(), { ...company, stampImage: builtinStamp() }));
-  assert.ok(stamped > base, 'stamp image embedded');
+test('PO: an approved PO embeds the official green CHECKED image — never the payment stamp image', async () => {
+  const seen = [];
+  const orig = PDFDocument.prototype.image;
+  PDFDocument.prototype.image = function (src, ...rest) { if (Buffer.isBuffer(src)) seen.push(src); return orig.call(this, src, ...rest); };
+  try { await buildOtherPoPdfBuffer(po(), { ...company, stampImage: builtinPaymentStamp(), stampBuiltin: true }); } finally { PDFDocument.prototype.image = orig; }
+  assert.ok(seen.some((b) => b.equals(builtinCheckedStamp())), 'official CHECKED image embedded');
+  assert.ok(!seen.some((b) => b.equals(builtinPaymentStamp())), 'the AUTHORIZED FOR PAYMENT image is not embedded in a PO');
 });
 
 test('PO: a revision prints a row in the revision log', async () => {

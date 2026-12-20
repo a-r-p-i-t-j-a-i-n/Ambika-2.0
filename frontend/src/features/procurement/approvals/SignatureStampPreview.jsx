@@ -1,9 +1,11 @@
 import React from 'react';
 import { Box, Typography, CircularProgress } from '@mui/material';
 import { STAMP_COLOR, fmtSlashDate } from './signatureAssets';
-// The built-in AGL stamp — what every PDF prints until a stamp image is uploaded
-// (backend src/assets/pdf/agl-stamp.png, same file).
-import builtinStampUrl from '../../../assets/agl-stamp.png';
+// The two official AGL stamps, the same files the PDFs print (backend src/assets/pdf/):
+//   payment — purple "AUTHORIZED FOR PAYMENT": the default stamp of payment documents until one is uploaded
+//   checked — green "CHECKED": PO / GRN / verification-only documents (never replaced by an upload)
+import builtinStampUrl from '../../../assets/agl-payment-stamp.png';
+import checkedStampUrl from '../../../assets/agl-checked-stamp.png';
 
 /**
  * On-screen previews of the authorisation block the PDFs print
@@ -13,27 +15,27 @@ import builtinStampUrl from '../../../assets/agl-stamp.png';
  */
 
 // Letters along an SVG arc path.
-const ArcText = ({ id, d, text, size }) => (
+const ArcText = ({ id, d, text, size, color = STAMP_COLOR }) => (
   <>
     <defs><path id={id} d={d} /></defs>
-    <text fill={STAMP_COLOR} fontFamily="Helvetica, Arial, sans-serif" fontWeight="700" fontSize={size} letterSpacing="0.6">
+    <text fill={color} fontFamily="Helvetica, Arial, sans-serif" fontWeight="700" fontSize={size} letterSpacing="0.6">
       <textPath href={`#${id}`} startOffset="50%" textAnchor="middle">{text}</textPath>
     </text>
   </>
 );
 
 /** The vector stamp documents were signed with before the built-in AGL stamp image. */
-export const GeneratedStamp = ({ size = 96, top = '', bottom = '', band = ['AUTHORIZED FOR', 'PAYMENT'], idSuffix = 'x' }) => {
+export const GeneratedStamp = ({ size = 96, top = '', bottom = '', band = ['AUTHORIZED FOR', 'PAYMENT'], idSuffix = 'x', color = STAMP_COLOR }) => {
   const r = 40; const c = 50; const tr = r - 6.5;
   const lines = (Array.isArray(band) ? band : [band]).filter(Boolean);
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" role="img" aria-label={`Company stamp: ${top} ${lines.join(' ')} ${bottom}`} data-testid="generated-stamp">
-      <circle cx={c} cy={c} r={r} fill="none" stroke={STAMP_COLOR} strokeWidth="1.6" strokeDasharray="3 1.6" />
-      <circle cx={c} cy={c} r={r - 13} fill="none" stroke={STAMP_COLOR} strokeWidth="0.8" />
-      <ArcText id={`st-top-${idSuffix}`} d={`M ${c - tr} ${c} A ${tr} ${tr} 0 0 1 ${c + tr} ${c}`} text={top} size={6} />
-      <ArcText id={`st-bot-${idSuffix}`} d={`M ${c - tr} ${c} A ${tr} ${tr} 0 0 0 ${c + tr} ${c}`} text={bottom} size={6} />
+      <circle cx={c} cy={c} r={r} fill="none" stroke={color} strokeWidth="1.6" strokeDasharray="3 1.6" />
+      <circle cx={c} cy={c} r={r - 13} fill="none" stroke={color} strokeWidth="0.8" />
+      <ArcText id={`st-top-${idSuffix}`} d={`M ${c - tr} ${c} A ${tr} ${tr} 0 0 1 ${c + tr} ${c}`} text={top} size={6} color={color} />
+      <ArcText id={`st-bot-${idSuffix}`} d={`M ${c - tr} ${c} A ${tr} ${tr} 0 0 0 ${c + tr} ${c}`} text={bottom} size={6} color={color} />
       <g transform={`rotate(-7 ${c} ${c})`}>
-        <rect x={c - r - 3} y={c - (lines.length > 1 ? 12.4 : 8.4)} width={r * 2 + 6} height={lines.length > 1 ? 24.8 : 16.8} rx="2.5" fill={STAMP_COLOR} />
+        <rect x={c - r - 3} y={c - (lines.length > 1 ? 12.4 : 8.4)} width={r * 2 + 6} height={lines.length > 1 ? 24.8 : 16.8} rx="2.5" fill={color} />
         {lines.length > 1 ? (
           <>
             <text x={c} y={c - 2.2} textAnchor="middle" fill="#fff" fontFamily="Helvetica, Arial, sans-serif" fontWeight="700" fontSize="7.6">{lines[0]}</text>
@@ -73,7 +75,9 @@ export const SignatureBox = ({ imageUrl, loading, name, designation, date = new 
  * Stamp image, else the built-in AGL stamp. `none` shows nothing (signed without
  * a stamp); `legacyGenerated` draws the vector stamp older documents were signed with.
  */
-export const StampView = ({ imageUrl, loading, generated, size = 96, none = false, idSuffix, legacyGenerated = false }) => {
+export const StampView = ({ imageUrl, loading, generated, size = 96, none = false, idSuffix, legacyGenerated = false, checked = false }) => {
+  // A document the MD only checks (a GRN): the official green CHECKED image, never the company's payment stamp.
+  if (checked && !none) return <Box component="img" src={checkedStampUrl} alt="CHECKED stamp" data-testid="checked-stamp" sx={{ width: size, height: size, objectFit: 'contain' }} />;
   if (none) return <Box sx={{ width: size, height: size, display: 'grid', placeItems: 'center' }}><Typography sx={{ fontSize: '0.7rem', color: '#94a3b8' }}>No stamp</Typography></Box>;
   if (loading) return <Box sx={{ width: size, height: size, display: 'grid', placeItems: 'center' }}><CircularProgress size={18} /></Box>;
   if (imageUrl) return <Box component="img" src={imageUrl} alt="Company stamp" data-testid="stamp-image" sx={{ width: size, height: size, objectFit: 'contain' }} />;

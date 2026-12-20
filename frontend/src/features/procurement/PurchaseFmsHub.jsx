@@ -86,6 +86,7 @@ const AdvancePaymentList = lazyWithRetry(
 );
 const GrnQcStep = lazyWithRetry(() => import("./grn/GrnQcStep"));
 const QcStep = lazyWithRetry(() => import("./incoming-qc/QcStep"));
+const VoucherSignApproveDialog = lazyWithRetry(() => import("./vouchers/VoucherSignApproveDialog"));
 const VoucherStep = lazyWithRetry(() => import("./vouchers/VoucherStep"));
 const VendorInvoiceList = lazyWithRetry(
   () => import("./vendor-invoices/VendorInvoiceList"),
@@ -586,8 +587,15 @@ const PurchaseFmsHub = () => {
   // behaviour the GRN list's own "New GRN" button already has, extended
   // consistently to all four, since from the hub there's no list on screen
   // that would otherwise show the new row.
+  const [reviewVoucher, setReviewVoucher] = useState(null);
   const closeQuick = (detailPath) => (_saved, created) => {
     setOpenQuick(null);
+    // A purchase voucher just created as a draft goes to the same review screen as Step 1.11;
+    // Expense / Direct Purchase (and an already-posted one) keep going to their own page.
+    if (detailPath === "vouchers" && created?._id && created.voucherType === "PURCHASE" && created.voucherStatus === "DRAFT") {
+      setReviewVoucher(created);
+      return;
+    }
     if (created?._id) navigate(`/procurement/${detailPath}/${created._id}`);
   };
 
@@ -737,7 +745,13 @@ const PurchaseFmsHub = () => {
       <VoucherFormDialog
         open={openQuick === "voucher"}
         onClose={closeQuick("vouchers")}
+        onReviewExisting={(v) => { setOpenQuick(null); setReviewVoucher(v); }}
       />
+      {reviewVoucher && (
+        <Suspense fallback={null}>
+          <VoucherSignApproveDialog key={reviewVoucher._id || "new"} voucher={reviewVoucher} onClose={() => setReviewVoucher(null)} />
+        </Suspense>
+      )}
     </Box>
   );
 };
