@@ -5,9 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  APPROVAL_PHASES, ENGINE_PHASE_BY_TYPE, classifyPo, classifyInvoice, classifyRateChange, summarizeByPhase, phaseOfRow,
+  APPROVAL_PHASES, ENGINE_PHASE_BY_TYPE, classifyPo, classifyPoReview, classifyInvoice, classifyRateChange, summarizeByPhase, phaseOfRow, REVIEW,
 } from '../approvalPhases.js';
-import { summarizeApprovalRows, scopeApprovalRows } from '../approval.policy.js';
+import { summarizeApprovalRows, scopeApprovalRows, sortApprovalRows } from '../approval.policy.js';
 
 test('phases are the Purchase FMS approval steps, in step order, each engine type mapped once', () => {
   assert.deepEqual(APPROVAL_PHASES.map((p) => p.key), ['PO_APPROVAL', 'RATE_CHANGE', 'ADVANCE_PAYMENT', 'GRN', 'BILL_PASSING']);
@@ -78,4 +78,34 @@ test('phase scope + phaseOfRow (engine rows without a phase fall back to their d
   assert.deepEqual(scopeApprovalRows(rows, { phase: 'BILL_PASSING' }).map((r) => r.documentNumber), ['PV-1', 'PV-0']);
   assert.deepEqual(scopeApprovalRows(rows, { phase: 'PO_APPROVAL', vendor: 'Avani' }).map((r) => r.documentNumber), ['PO-1']);
   assert.equal(phaseOfRow({ documentType: 'PROFORMA_INVOICE' }), 'ADVANCE_PAYMENT');
+});
+
+// ── MD Review & Sign — a track beside approval, never mixed into it ─────────────────────────────────────────────
+test('review: only a system-approved PO is in the review track; cancelled-before-review, legacy and approver-signed are not', () => {
+  const approved = { approvalStatus: 'APPROVED', poStatus: 'APPROVED' };
+  assert.equal(classifyPoReview({ ...approved, mdReview: { status: 'PENDING' } }), REVIEW.PENDING);
+  assert.equal(classifyPoReview({ ...approved, mdReview: { status: 'SIGNED' } }), REVIEW.DONE);
+  assert.equal(classifyPoReview({ ...approved, poStatus: 'RELEASED_TO_VENDOR', mdReview: { status: 'PENDING' } }), REVIEW.PENDING, 'release does not take it out of the queue');
+  assert.equal(classifyPoReview({ ...approved }), null, 'a PO approved before reviews existed is never enrolled');
+  assert.equal(classifyPoReview({ ...approved, approval: { signingLocation: { status: 'AUTOMATIC' } } }), null, 'AUTOMATIC alone (historic) is not enrolment');
+  assert.equal(classifyPoReview({ ...approved, poStatus: 'CANCELLED', mdReview: { status: 'PENDING' } }), null);
+  assert.equal(classifyPoReview({ ...approved, poStatus: 'CANCELLED', mdReview: { status: 'SIGNED' } }), REVIEW.DONE, 'history stays');
+  assert.equal(classifyPoReview({ approvalStatus: 'DRAFT', poStatus: 'DRAFT', mdReview: { status: 'PENDING' } }), null);
+  // The operational approval status is untouched by the review state.
+  assert.equal(classifyPo({ ...approved, mdReview: { status: 'PENDING' } }).approvalStatus, 'APPROVED');
+});
+
+test('review counts are separate from the approval counts, and each PO is counted once', () => {
+  const rs = [
+    { phase: 'PO_APPROVAL', source: 'PO', approvalStatus: 'APPROVED', reviewStatus: 'PENDING_REVIEW', documentNumber: 'PO-A', requestedAt: '2026-12-10' },
+    { phase: 'PO_APPROVAL', source: 'PO', approvalStatus: 'APPROVED', reviewStatus: 'REVIEWED', documentNumber: 'PO-B', requestedAt: '2026-12-09' },
+    { phase: 'PO_APPROVAL', source: 'PO', approvalStatus: 'PENDING', documentNumber: 'PO-C', requestedAt: '2026-12-11' },
+    { phase: 'PO_APPROVAL', source: 'PO', approvalStatus: 'APPROVED', documentNumber: 'PO-D', requestedAt: '2026-12-01' },
+  ];
+  const po = summarizeByPhase(rs).find((p) => p.key === 'PO_APPROVAL');
+  assert.deepEqual([po.total, po.pending, po.approved, po.pendingReview, po.reviewed], [4, 1, 3, 1, 1]);
+  const overall = summarizeApprovalRows(rs);
+  assert.deepEqual([overall.pending, overall.pendingReview, overall.reviewed, overall.mdSignPending], [1, 1, 1, 0], 'a pending review is not a pending approval');
+  // Waiting-for-the-MD rows (approval or review) sort first, oldest first.
+  assert.deepEqual(sortApprovalRows(rs).map((r) => r.documentNumber), ['PO-A', 'PO-C', 'PO-B', 'PO-D']);
 });

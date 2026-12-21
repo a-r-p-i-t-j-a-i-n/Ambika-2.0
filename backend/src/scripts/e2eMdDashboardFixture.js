@@ -216,10 +216,17 @@ const imageCount = (buf) => {
 // signature / stamp counts on a PO are on top of it.
 const LOGO_IMAGES = 1;
 const poImages = (buf) => imageCount(buf) - LOGO_IMAGES;
-// The bundled AGL stamp, versioned on first use when no stamp is uploaded (company-pdf-assets.js).
-const BUILTIN_STAMP = 'agl-stamp-builtin.png';
-const normPdf = (buf) => buf.toString('latin1').replace(/\(D:[^)]*\)/g, '(D:)').replace(/\/ID \[[^\]]*\]/g, '/ID []');
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+// The two OFFICIAL stamps, each versioned on first use (company-pdf-assets.js): purple PAYMENT (default for
+// payment documents until a stamp is uploaded) and green CHECKED (PO / GRN — never replaced by an upload).
+const BUILTIN_STAMP = 'agl-payment-stamp.png';
+const CHECKED_STAMP = 'agl-checked-stamp.png';
+const OFFICIAL_STAMP_FILES = [BUILTIN_STAMP, CHECKED_STAMP];
+const OFFICIAL_SHA = {
+  payment: sha(fs.readFileSync(path.resolve(HERE, '../assets/pdf', BUILTIN_STAMP))),
+  checked: sha(fs.readFileSync(path.resolve(HERE, '../assets/pdf', CHECKED_STAMP))),
+};
+const normPdf = (buf) => buf.toString('latin1').replace(/\(D:[^)]*\)/g, '(D:)').replace(/\/ID \[[^\]]*\]/g, '/ID []');
 
 const apiCheck = async () => {
   await connect();
@@ -278,8 +285,11 @@ const apiCheck = async () => {
   const pr = await list('?phase=PO_APPROVAL&status=PENDING&limit=200');
   check('PO_APPROVAL + PENDING → the 2 submitted drafts', pr.body.data.rows.length === 2 && pr.body.data.rows.every((x) => x.approvalStatus === 'PENDING'));
   const rj = await list('?status=REJECTED&limit=200');
-  check('REJECTED across phases → PO + invoice + rate change', rj.body.data.rows.length === exp.overall.rejected
-    && new Set(rj.body.data.rows.map((x) => x.phase)).size === 3);
+  // Vendor invoices are not an MD approval (see expectedCounts) — the phases holding a rejected record are read from the DB counts.
+  const rejectedPhases = Object.keys(exp.by).filter((k) => exp.by[k].rejected > 0).sort();
+  check('REJECTED across phases → PO + rate change (exactly the phases that hold a rejected record)', rj.body.data.rows.length === exp.overall.rejected
+    && JSON.stringify([...new Set(rj.body.data.rows.map((x) => x.phase))].sort()) === JSON.stringify(rejectedPhases) && rejectedPhases.length === 2,
+  JSON.stringify([...new Set(rj.body.data.rows.map((x) => x.phase))]));
   check('legacy documentType=GRN still filters to the GRN phase', (await list('?documentType=GRN')).body.data.rows.every((x) => x.phase === 'GRN'));
   check('invalid phase → 422 (validation)', (await list('?phase=NOPE')).status === 422);
 
@@ -325,7 +335,7 @@ const apiCheck = async () => {
   const u2 = await up('md', 'stamp', STAMP1, 'agl-stamp.png');
   check('MD uploads signature + stamp', u1.status === 200 && u2.status === 200, `${u1.status} ${u1.body?.message} / ${u2.status}`);
   const prof1 = (await call('md', 'GET', '/approvals/signature-profile')).body.data;
-  const vers = await db.collection('signatureassetversions').find({ fileName: { $ne: BUILTIN_STAMP } }).toArray();
+  const vers = await db.collection('signatureassetversions').find({ fileName: { $nin: OFFICIAL_STAMP_FILES } }).toArray();
   check('each upload kept as an immutable version referenced by settings', vers.length === 2 && String(prof1.signature.versionId) === String(vers.find((v) => v.kind === 'SIGNATURE')._id));
   const img = await call('md', 'GET', `/approvals/signature-assets/${prof1.signature.versionId}/image`, undefined, { raw: true });
   check('version image endpoint returns the exact bytes (MD)', img.status === 200 && sha(img.buf) === sha(SIG1));
@@ -341,20 +351,23 @@ const apiCheck = async () => {
   const ap = await call('md', 'POST', `/procurement/purchase-orders/${m.po.pending}/approve`, { decision: 'APPROVED', remarks: 'E2E MD' });
   const poA = await db.collection('vendorpurchaseorders').findOne({ _id: new mongoose.Types.ObjectId(m.po.pending) });
   check('MD approves the pending PO', ap.status === 200 && poA.approvalStatus === 'APPROVED', `${ap.status} ${ap.body?.message}`);
-  check('approval recorded the signature + stamp versions', String(poA.approval?.signatory?.signatureAssetId) === String(prof1.signature.versionId)
-    && String(poA.approval?.signatory?.stampAssetId) === String(prof1.stamp.versionId));
+  const checkedRow = await db.collection('signatureassetversions').findOne({ fileName: CHECKED_STAMP });
+  check('approval recorded the signature version and the OFFICIAL CHECKED stamp version (never the uploaded / payment stamp)', String(poA.approval?.signatory?.signatureAssetId) === String(prof1.signature.versionId)
+    && checkedRow && String(poA.approval?.signatory?.stampAssetId) === String(checkedRow._id) && poA.approval.signatory.stampSha256 === OFFICIAL_SHA.checked
+    && String(poA.approval.signatory.stampAssetId) !== String(prof1.stamp.versionId), JSON.stringify(poA.approval?.signatory));
   const poPdf1 = await pdfOf(m.po.pending);
-  check('approved PO PDF: signature + stamp embedded', poImages(poPdf1) === 2, poImages(poPdf1));
+  check('approved PO PDF: uploaded signature + the official CHECKED image embedded (not the uploaded stamp)', poImages(poPdf1) === 2, poImages(poPdf1));
   await compare('after PO approval');
 
   section('Sign GRN with defaults + images; PI with a drawn signature, no stamp');
   const g = await call('md', 'POST', `/approvals/GRN/${m.grn}/sign`, { signatureType: 'DEFAULT', includeStamp: true });
   const aG = await db.collection('documentapprovals').findOne({ documentId: new mongoose.Types.ObjectId(m.grn) });
-  check('GRN signed with the default image versions', g.status === 200 && String(aG.signatureAssetId) === String(prof1.signature.versionId)
-    && aG.stampSource === 'IMAGE' && String(aG.stampAssetId) === String(prof1.stamp.versionId));
+  check('GRN signed with the default signature + the OFFICIAL CHECKED stamp version (not the uploaded company stamp)', g.status === 200 && String(aG.signatureAssetId) === String(prof1.signature.versionId)
+    && aG.stampSource === 'IMAGE' && String(aG.stampAssetId) === String(checkedRow._id) && aG.stampSha256 === OFFICIAL_SHA.checked
+    && String(aG.stampAssetId) !== String(prof1.stamp.versionId));
   const grnSignedPath = path.resolve(HERE, '../../uploads/grns', path.basename(new URL(aG.signedPdfUrl).pathname));
   const grnPdf = fs.readFileSync(grnSignedPath);
-  check('signed GRN PDF embeds signature + stamp', imageCount(grnPdf) === 2, imageCount(grnPdf));
+  check('signed GRN PDF embeds the uploaded signature + the official CHECKED image', imageCount(grnPdf) === 2, imageCount(grnPdf));
   const drawn = `data:image/png;base64,${solidPng(240, 80, [0, 0, 0]).toString('base64')}`;
   const p = await call('md', 'POST', `/approvals/PROFORMA_INVOICE/${m.pi}/sign`, { signatureType: 'DRAWN', signatureImageBase64: drawn, includeStamp: false });
   const aP = await db.collection('documentapprovals').findOne({ documentId: new mongoose.Types.ObjectId(m.pi) });
@@ -371,15 +384,15 @@ const apiCheck = async () => {
   await up('settings', 'stamp', STAMP2, 'new-stamp.png');
   const prof2 = (await call('md', 'GET', '/approvals/signature-profile')).body.data;
   check('settings.edit holder replaced both (new versions)', String(prof2.signature.versionId) !== String(prof1.signature.versionId)
-    && (await db.collection('signatureassetversions').countDocuments({ fileName: { $ne: BUILTIN_STAMP } })) === 5);
+    && (await db.collection('signatureassetversions').countDocuments({ fileName: { $nin: OFFICIAL_STAMP_FILES } })) === 5);
   check('signed GRN PDF file unchanged on disk', sha(fs.readFileSync(grnSignedPath)) === sha(grnPdf));
   const aG2 = await db.collection('documentapprovals').findOne({ documentId: new mongoose.Types.ObjectId(m.grn) });
-  check('GRN approval still references the original versions', String(aG2.signatureAssetId) === String(prof1.signature.versionId) && String(aG2.stampAssetId) === String(prof1.stamp.versionId));
+  check('GRN approval still references the original versions', String(aG2.signatureAssetId) === String(prof1.signature.versionId) && String(aG2.stampAssetId) === String(checkedRow._id));
   const oldImg = await call('md', 'GET', `/approvals/signature-assets/${prof1.signature.versionId}/image`, undefined, { raw: true });
   check('original signature still retrievable for audit', sha(oldImg.buf) === sha(SIG1));
   const poPdf2 = await pdfOf(m.po.pending);
   check('approved PO PDF re-rendered after the change is identical (frozen versions)', normPdf(poPdf2) === normPdf(poPdf1));
-  check('legacy approved PO (no recorded versions) prints the current defaults', poImages(await pdfOf(m.po.released)) === 2);
+  check('legacy approved PO (no recorded versions) prints the current default signature + the official CHECKED image', poImages(await pdfOf(m.po.released)) === 2);
 
   section('Reject / remove keep counts in step');
   const rjInv = await call('md', 'POST', `/procurement/vendor-invoices/${m.invoices['0']}/reject`, { remarks: 'E2E reject' });

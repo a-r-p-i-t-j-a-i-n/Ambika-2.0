@@ -33,6 +33,7 @@ import { useSelector } from "react-redux";
 import { useSnackbar } from "notistack";
 import {
   useApprovePurchaseOrderMutation,
+  useReviewSignPurchaseOrderMutation,
   useGetPurchaseOrderQuery,
   useApprovalPreviewPurchaseOrderPdfMutation,
 } from "../../../store/api/procurementApi";
@@ -41,6 +42,8 @@ import { PO_FORMAT_LABEL } from "./poTerms";
 import MdSignatureStampDialog from "../approvals/MdSignatureStampDialog";
 import { isMdUser } from "../approvals/mdApprovalMeta";
 import usePermission from "../../../hooks/usePermission";
+import useSigningLocation from "../approvals/signingLocation/useSigningLocation";
+import SigningLocationPreview from "../approvals/signingLocation/SigningLocationPreview";
 
 /**
  * Review and approve / reject a draft Vendor PO (Step 1.4A).
@@ -198,22 +201,28 @@ const ItemRow = ({ it, jsl, first }) => {
 
 // The saved PO's PDF as approving it prints it — signature + stamp included when
 // this user may decide it (`signed`). Blob URL, released on close.
-const usePoPdf = (po, ready) => {
+// `locBody` ({ locationToken } | { locationSkipped }) shows the place being signed from; a new
+// one re-renders the preview.
+const usePoPdf = (po, ready, locBody, onSigned) => {
   const [previewPdf] = useApprovalPreviewPurchaseOrderPdfMutation();
   const [state, setState] = useState({ url: "", error: "", loading: true, signed: false });
   const [attempt, setAttempt] = useState(0);
-  const key = ready ? `${po?._id}:${po?.updatedAt || ""}:${attempt}` : "";
+  const locKey = locBody?.locationToken || (locBody?.locationSkipped ? "skip" : "");
+  const key = ready ? `${po?._id}:${po?.updatedAt || ""}:${attempt}:${locKey}` : "";
   useEffect(() => {
     if (!key) return undefined;
     let url = "";
     let live = true;
-    previewPdf(po._id)
+    previewPdf(locBody ? { id: po._id, ...locBody } : po._id)
       .unwrap()
       .then(({ blob, signed } = {}) => {
         if (!(blob instanceof Blob) || blob.type === "application/json")
           throw new Error("The preview did not return a PDF");
         url = URL.createObjectURL(blob);
-        if (live) setState({ url, error: "", loading: false, signed: Boolean(signed) });
+        if (live) {
+          setState({ url, error: "", loading: false, signed: Boolean(signed) });
+          onSigned?.(Boolean(signed));
+        }
         else URL.revokeObjectURL(url);
       })
       .catch((err) => {
@@ -239,7 +248,9 @@ const usePoPdf = (po, ready) => {
   return { ...state, retry };
 };
 
-const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
+// `review` = the MD's Review & Sign of a PO the system approved (no approval to give, nothing to reject): the same
+// screen and the same signing location / signature / stamp, but the one action signs the PO and changes no status.
+const ApprovalForm = ({ po: given, approvePo, deciding, onClose, review = false }) => {
   const { enqueueSnackbar } = useSnackbar();
   const [remarks, setRemarks] = useState("");
   // Signature & Stamp: the default images this approval prints. The MD or a
@@ -262,7 +273,10 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
   const full = data?.data || null;
   const po = full || given;
   const loadFailed = !full && isError;
-  const pdf = usePoPdf(po, Boolean(full));
+  // Where the approver is, read only while they are about to sign (the preview came back signed).
+  const [willSign, setWillSign] = useState(false);
+  const loc = useSigningLocation(Boolean(full) && willSign, `PO:${given._id}`);
+  const pdf = usePoPdf(po, Boolean(full), loc.payload, setWillSign);
   const jsl = po.poFormatType === "JSL";
   const items = po.items || [];
   const indents = (
@@ -277,21 +291,33 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
   const pendingRates = items.filter((it) => it.rateChangeStatus === "PENDING");
 
   const decide = async (decision) => {
+    if (deciding) return; // one decision per click
+    if (decision === "APPROVED" && loc.stale()) {
+      loc.refresh();
+      enqueueSnackbar("Your location was refreshed — check it, then approve again", { variant: "info" });
+      return;
+    }
     try {
       const res = await approvePo({
         id: po._id,
-        decision,
+        // A review has no decision to give — only the signing.
+        ...(review ? {} : { decision }),
         remarks: remarks.trim(),
+        // Rejecting signs nothing, so only an approval carries the location.
+        ...(decision === "APPROVED" ? loc.payload || {} : {}),
       }).unwrap();
       const msg =
         decision === "REJECTED"
           ? "PO rejected"
-          : `PO approved — ${poDisplayNumber(res?.data)}`;
+          : review
+            ? `PO reviewed and signed — ${poDisplayNumber(res?.data)}`
+            : `PO approved — ${poDisplayNumber(res?.data)}`;
       enqueueSnackbar(msg, {
         variant: decision === "REJECTED" ? "info" : "success",
       });
       onClose(true);
     } catch (err) {
+      if (/signing location/i.test(err?.data?.message || "")) loc.refresh();
       enqueueSnackbar(err?.data?.message || "Failed to save decision", {
         variant: "error",
       });
@@ -334,7 +360,7 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
             useFlexGap
           >
             <Typography sx={{ fontWeight: 800, fontSize: "1rem", color: INK }}>
-              Review &amp; Approve Purchase Order
+              {review ? "Review & Sign Purchase Order" : "Review & Approve Purchase Order"}
             </Typography>
             <Chip
               size="small"
@@ -348,7 +374,9 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
             />
           </Stack>
           <Typography sx={{ fontSize: "0.74rem", color: SUB }}>
-            Step 1.4A · Check the details and the PDF, then approve or reject
+            {review
+              ? "MD review · Check the details and the PDF, then sign — this PO is already approved"
+              : "Step 1.4A · Check the details and the PDF, then approve or reject"}
           </Typography>
         </Box>
         <IconButton
@@ -414,6 +442,13 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
             borderRight: { md: `1px solid ${LINE}` },
           }}
         >
+          {review && (
+            <Alert severity="info" data-testid="po-review-note" sx={{ borderRadius: 2, fontSize: "0.78rem", py: 0.25 }}>
+              {po.releaseStatus === "RELEASED"
+                ? "Already approved and released. The copy the vendor received stays exactly as it was sent — your signed PDF is saved as a separate version, and nothing is re-sent."
+                : "Already approved automatically — your review does not hold anything back. Signing adds your signature, stamp and location to this PO's PDF."}
+            </Alert>
+          )}
           <Section title="Vendor">
             <Stack direction="row" spacing={1.25} alignItems="flex-start">
               <Building2
@@ -598,8 +633,8 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
                   }}
                 >
                   {pdf.signed
-                    ? "· with the signature & stamp applied on approval"
-                    : "· signature & stamp are added when an approver approves it"}
+                    ? (review ? "· with your signature & stamp applied on signing" : "· with the signature & stamp applied on approval")
+                    : (review ? "· signature & stamp are added when you sign it" : "· signature & stamp are added when an approver approves it")}
                 </Typography>
               )}
             </Typography>
@@ -718,7 +753,8 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
           py: 1.5,
           gap: 1,
           borderTop: `1px solid ${LINE}`,
-          flexWrap: { xs: "wrap", sm: "nowrap" },
+          flexWrap: "wrap",
+          alignItems: "center",
         }}
       >
         {canManageSignature && (
@@ -733,7 +769,10 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
             Signature &amp; Stamp
           </Button>
         )}
-        <Box sx={{ flex: 1 }} />
+        {/* Where the approver is signing from — in the footer, so the PDF keeps its height. */}
+        <Box sx={{ flex: 1, minWidth: { sm: 360 } }}>
+          {pdf.signed && <SigningLocationPreview loc={loc} testId="po-location" />}
+        </Box>
         <Button
           onClick={() => onClose(false)}
           disabled={deciding}
@@ -741,16 +780,18 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
         >
           Cancel
         </Button>
-        <Button
-          color="error"
-          variant="outlined"
-          startIcon={<XCircle size={16} />}
-          onClick={() => decide("REJECTED")}
-          disabled={deciding || !full}
-          sx={{ fontWeight: 700 }}
-        >
-          Reject
-        </Button>
+        {!review && (
+          <Button
+            color="error"
+            variant="outlined"
+            startIcon={<XCircle size={16} />}
+            onClick={() => decide("REJECTED")}
+            disabled={deciding || !full}
+            sx={{ fontWeight: 700 }}
+          >
+            Reject
+          </Button>
+        )}
         <Button
           color="success"
           variant="contained"
@@ -762,10 +803,10 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
             )
           }
           onClick={() => decide("APPROVED")}
-          disabled={deciding || !full || pendingRates.length > 0}
-          data-testid="po-approve-confirm"
+          disabled={deciding || !full || pendingRates.length > 0 || !loc.canConfirm}
+          data-testid={review ? "po-review-sign-confirm" : "po-approve-confirm"}
         >
-          Approve
+          {review ? "Review & Sign" : "Approve"}
         </Button>
       </DialogActions>
       {canManageSignature && (
@@ -782,8 +823,12 @@ const ApprovalForm = ({ po: given, approvePo, deciding, onClose }) => {
 };
 
 // The form lives inside the Dialog, so it starts fresh each time the dialog opens.
-const PurchaseOrderApprovalDialog = ({ open, onClose, po }) => {
-  const [approvePo, { isLoading }] = useApprovePurchaseOrderMutation();
+const PurchaseOrderApprovalDialog = ({ open, onClose, po, mode = "approve" }) => {
+  const [approveOnly, approveState] = useApprovePurchaseOrderMutation();
+  const [reviewSign, reviewState] = useReviewSignPurchaseOrderMutation();
+  const review = mode === "review";
+  const approvePo = review ? reviewSign : approveOnly;
+  const isLoading = review ? reviewState.isLoading : approveState.isLoading;
   return (
     <Dialog
       open={open}
@@ -804,6 +849,7 @@ const PurchaseOrderApprovalDialog = ({ open, onClose, po }) => {
         <ApprovalForm
           po={po}
           approvePo={approvePo}
+          review={review}
           deciding={isLoading}
           onClose={(done) => onClose?.(done)}
         />

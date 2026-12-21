@@ -22,7 +22,7 @@
  * the invoice's GST split and the payments made against the voucher.
  */
 import { EXPENSE_TYPE, expenseTypeOf } from './voucher.model.js';
-import { drawApprovalBlock, APPROVAL_BLOCK_H } from '../../approvals/signatureBlock.pdf.js';
+import { drawApprovalBlock, approvalBlockH } from '../../approvals/signatureBlock.pdf.js';
 import {
   PAGE, PAD_X, C, F, newAglDocument, drawAglHeader, drawFooterBars, sectionHeader, label, money,
   drawChip, hLine, vLine, amt, amtShort, dmy, dmyCompact, erpTag,
@@ -78,9 +78,12 @@ export const bpvFigures = (v) => {
   // Purchase voucher: the invoice's taxable / GST split when known.
   // Trusted only when it adds up to the voucher's invoice amount; otherwise
   // (an older invoice without the split) the whole amount prints as basic.
+  // v.invoiceAmount is the FINAL amount; the taxable / GST split adds up to the
+  // calculated one — before the invoice's manual round off (v.roundOffAmount).
   const invoiceAmount = round2(v.invoiceAmount);
+  const calculatedAmount = round2(invoiceAmount - round2(v.roundOffAmount));
   const splitOk = extra.taxableAmount != null && extra.gstAmount != null
-    && Math.abs(round2(extra.taxableAmount) + round2(extra.gstAmount) - invoiceAmount) <= 1;
+    && Math.abs(round2(extra.taxableAmount) + round2(extra.gstAmount) - calculatedAmount) <= 1;
   const tax = splitOk ? round2(extra.gstAmount) : 0;
   const basic = splitOk ? round2(extra.taxableAmount) : invoiceAmount;
   const rates = [...new Set((extra.gstRates || []).map(Number).filter((r) => r >= 0))];
@@ -305,12 +308,12 @@ export const buildBillPassingVoucherPdfBuffer = (v, company = {}, mdSig = null) 
     y = paymentTable(doc, y, extra.payments || []);
 
     // Authorization stamp | For <Company> — signature (Digital Approval engine).
-    vLine(doc, HALF, y, y + APPROVAL_BLOCK_H);
+    vLine(doc, HALF, y, y + approvalBlockH(mdSig));
     drawApprovalBlock(doc, {
       x: PAD_X, y: y + 10, w: W - PAD_X * 2, company, sig: mdSig || null,
       band: mdSig?.stampBand, pendingText: 'Signature applied on MD approval',
     });
-    y += APPROVAL_BLOCK_H;
+    y += approvalBlockH(mdSig);
     hLine(doc, 0, W, y);
 
     remarksRow(doc, y, v);

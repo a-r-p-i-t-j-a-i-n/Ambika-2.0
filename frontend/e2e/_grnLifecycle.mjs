@@ -45,6 +45,12 @@ export const signAsMd = async (page) => {
   for (let i = 1; i <= 12; i += 1) await page.mouse.move(box.x + 30 + i * 18, box.y + box.height / 2 + (i % 2 ? -18 : 18));
   await page.mouse.up();
   await sdlg.getByRole('button', { name: 'Continue' }).click();
+  // The confirm step reads the device location. These specs run without a granted position (or a
+  // geocoder), so take the explicit "continue without a signing location" choice when detection fails.
+  const state = await sdlg.getByTestId('sign-location').getAttribute('data-state', { timeout: 15000 }).catch(() => null);
+  if (state === 'detecting') await sdlg.locator('[data-testid="sign-location"]:not([data-state="detecting"])').waitFor({ timeout: 15000 }).catch(() => {});
+  const skip = sdlg.getByTestId('sign-location-skip');
+  if (await skip.count()) await skip.check();
   await sdlg.getByRole('button', { name: 'Sign Document' }).click();
   await sdlg.waitFor({ state: 'detached', timeout: 20000 });
   await page.waitForTimeout(2000);
@@ -60,10 +66,14 @@ export const confirmCompleteQc = async (page, { doubleClick = false } = {}) => {
   await page.waitForTimeout(1500);
 };
 
-/** Accepted / Rejected inputs of one QC line. */
+/**
+ * Accepted input of one QC line. Rejected is calculated (Received − Accepted) and
+ * read-only, so it is not typed: `rejected` is only the figure the caller expects.
+ */
 export const setQcSplit = async (scope, item, accepted, rejected) => {
   await qcSection(scope).getByLabel(`Accepted — ${item}`, { exact: true }).fill(String(accepted));
-  await qcSection(scope).getByLabel(`Rejected — ${item}`, { exact: true }).fill(String(rejected));
+  const got = await qcSection(scope).getByLabel(`Rejected — ${item}`, { exact: true }).inputValue();
+  if (Number(got) !== Number(rejected)) throw new Error(`QC "${item}": Rejected is calculated as ${got}, the spec expected ${rejected}`);
 };
 
 /**

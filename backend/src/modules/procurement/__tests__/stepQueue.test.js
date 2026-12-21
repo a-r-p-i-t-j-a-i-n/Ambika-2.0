@@ -92,14 +92,14 @@ test('incoming QC: a GRN with a started QC is IN_PROGRESS; service indents link 
 test('GRN and invoice labels follow the record (partly received / part invoiced)', () => {
   assert.equal(toQueueRow('GRN', { _id: ID(1), poStatus: 'PARTIAL_RECEIVED' }).statusLabel, 'Partly received — next GRN');
   assert.equal(toQueueRow('GRN', { _id: ID(2), poStatus: 'RELEASED_TO_VENDOR' }).statusLabel, 'Ready for GRN');
-  // grn.service refuses a first GRN without a Final Material Date — no action offered.
+  // The material Follow-up is optional: no Final Material Date is needed, so a
+  // released PO is always offered "Create GRN" (grn.service no longer asks for one).
   const noDate = toQueueRow('GRN', { _id: ID(5), poStatus: 'RELEASED_TO_VENDOR', hasFinalMaterialDate: false });
-  assert.equal(noDate.state, 'WAITING');
-  assert.equal(noDate.action, null);
-  assert.equal(noDate.statusLabel, 'Final Material Date missing');
-  // A next GRN on a partly received PO needs no new date.
-  assert.equal(toQueueRow('GRN', { _id: ID(6), poStatus: 'PARTIAL_RECEIVED', hasFinalMaterialDate: false }).action, 'CREATE_GRN');
-  assert.equal(toQueueRow('GRN', { _id: ID(7), poStatus: 'RELEASED_TO_VENDOR', hasFinalMaterialDate: true }).action, 'CREATE_GRN');
+  assert.equal(noDate.state, 'READY');
+  assert.equal(noDate.action, 'CREATE_GRN');
+  assert.equal(noDate.statusLabel, 'Ready for GRN');
+  assert.equal(toQueueRow('GRN', { _id: ID(6), poStatus: 'PARTIAL_RECEIVED' }).action, 'CREATE_GRN');
+  assert.equal(toQueueRow('GRN', { _id: ID(7), poStatus: 'RELEASED_TO_VENDOR' }).action, 'CREATE_GRN');
   assert.equal(toQueueRow('VENDOR_INVOICE', { _id: ID(3), totalAccepted: 10, totalPendingInvoiceQty: 4 }).statusLabel, 'Part invoiced');
   assert.equal(toQueueRow('VENDOR_INVOICE', { _id: ID(4), totalAccepted: 10, totalPendingInvoiceQty: 10 }).statusLabel, 'Invoice pending');
 });

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Dialog, DialogTitle, DialogContent, DialogActions, Button, TextField, MenuItem,
   Box, Typography, Grid, CircularProgress, Alert, FormControl, FormLabel,
@@ -9,6 +9,7 @@ import { Banknote, Info, Upload, FileText, X, ExternalLink } from 'lucide-react'
 import { useSnackbar } from 'notistack';
 import {
   useGetVendorInvoicesQuery,
+  useGetVouchersByInvoiceQuery,
   useGetVoucherExpenseLinksQuery,
   useCreateVoucherMutation,
   useUpdateVoucherMutation,
@@ -47,7 +48,11 @@ const emptyExpense = {
  *    GRN (a GRN raised without a PO). A linked bill takes its vendor from that
  *    PO / GRN; the backend enforces every rule (expenseLink.js).
  */
-const VoucherFormDialog = ({ open, onClose, voucher, presetInvoice }) => {
+// `onReviewExisting(voucher)` — Quick Action only (Purchase Voucher): picking an invoice opens the
+// review screen — of its live voucher (the draft prepared when the invoice was approved), or, when it
+// has none, of a `_pending` voucher built from the invoice that is only created on the review's confirm.
+// Save Directly goes through that same review. Save as Draft still creates the draft.
+const VoucherFormDialog = ({ open, onClose, voucher, presetInvoice, onReviewExisting }) => {
   const { enqueueSnackbar } = useSnackbar();
   const isEdit = Boolean(voucher?._id);
   const fileRef = React.useRef(null);
@@ -137,6 +142,25 @@ const VoucherFormDialog = ({ open, onClose, voucher, presetInvoice }) => {
     [invoiceOptions, pf.invoiceId, presetInvoice],
   );
   const src = isEdit ? voucher : selectedInvoice;
+
+  // What the review screen shows for an invoice (and what stands in for a voucher not created yet).
+  const fromInvoice = (inv = {}) => ({
+    invoiceId: inv._id, invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, vendorName: inv.vendorName, poNumber: inv.poNumber,
+    grnNumbers: inv.grnNumbers?.length ? inv.grnNumbers : [inv.grnNumber].filter(Boolean),
+    invoiceAmount: inv.invoiceAmount, advancePaid: inv.advancePaid, debitNoteAmount: inv.debitNoteAmount, netPayableAmount: inv.netPayableAmount,
+    voucherDate: pf.voucherDate || undefined, voucherStatus: 'DRAFT', voucherType: 'PURCHASE', remarks: pf.remarks.trim() || undefined,
+  });
+  const checkExisting = Boolean(open && onReviewExisting && !isEdit && !presetInvoice && !isExpense && !isDirect && pf.invoiceId);
+  const { currentData: existingRes } = useGetVouchersByInvoiceQuery(pf.invoiceId, { skip: !checkExisting, refetchOnMountOrArgChange: true });
+  const reviewedFor = useRef('');
+  useEffect(() => { if (!open) reviewedFor.current = ''; }, [open]);
+  useEffect(() => {
+    if (!checkExisting || reviewedFor.current === pf.invoiceId) return;
+    if (!existingRes) return; // still loading
+    const live = (existingRes.data || []).find((v) => v.voucherStatus !== 'CANCELLED' && String(v.invoiceId) === String(pf.invoiceId));
+    reviewedFor.current = pf.invoiceId; // once per invoice — never a second open, never a second voucher
+    onReviewExisting(live ? { ...fromInvoice(selectedInvoice), ...live } : { ...fromInvoice(selectedInvoice), _pending: true });
+  }, [checkExisting, existingRes, pf.invoiceId, selectedInvoice, onReviewExisting]);
 
   const setE = (k) => (e) => setEf((f) => ({ ...f, [k]: e.target.value }));
 
@@ -232,6 +256,11 @@ const VoucherFormDialog = ({ open, onClose, voucher, presetInvoice }) => {
   const submit = async (direct = false) => {
     const payload = buildPayload();
     if (!payload) return;
+    // Quick Action, Purchase Voucher: Save Directly is reviewed first — nothing is created until the review's confirm.
+    if (direct && onReviewExisting && !isEdit && payload.voucherType === 'PURCHASE') {
+      onReviewExisting({ ...fromInvoice(selectedInvoice), _pending: true });
+      return;
+    }
     try {
       if (isEdit) {
         await updateVoucher({ id: voucher._id, ...payload }).unwrap();

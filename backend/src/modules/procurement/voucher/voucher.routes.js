@@ -16,6 +16,7 @@ import {
   mongoIdParamSchema,
   invoiceIdParamSchema,
   expenseLinkQuerySchema,
+  previewPurchasePdfSchema,
 } from './voucher.validation.js';
 
 const router = Router();
@@ -26,6 +27,8 @@ router.route('/')
   .post(validate(createVoucherSchema), c.create);
 
 router.get('/stats', c.getStats);
+// Voucher PDF from an invoice, before any voucher exists — streams the PDF, persists nothing.
+router.post('/preview-pdf', validate(previewPurchasePdfSchema), c.previewPdf);
 router.get('/by-invoice/:invoiceId', validate(invoiceIdParamSchema, 'params'), c.getByInvoice);
 // PO / GRN an expense voucher can be raised against right now.
 router.get('/expense-links', validate(expenseLinkQuerySchema, 'query'), c.getExpenseLinkOptions);

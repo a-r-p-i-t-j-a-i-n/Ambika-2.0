@@ -165,7 +165,7 @@ const PURCHASE_STEPS = [
   },
   {
     key: 'MATERIAL_FOLLOWUP', code: '1.5', label: 'Material Follow-up',
-    description: 'Released PO — follow up until material is ready for GRN.',
+    description: 'Released PO — optional vendor follow-up; it never holds GRN back.',
     permissions: [],
     // A PI-required PO starts its follow-up once its PI has an advance paid —
     // any amount; the balance can still be paid meanwhile (poPiRequired.js).
@@ -203,8 +203,10 @@ const PURCHASE_STEPS = [
     // NOT_RECEIVED (no PI, optional), an explicitly-skipped PI and any APPROVED
     // PI are settled; the advance payment / its MD approval never hold GRN back.
     // Only a PI still awaiting its ordinary approval (PI_RECEIVED) blocks.
+    // The material Follow-up (1.5) is optional — it never gates GRN. A PI-required
+    // PO still waits for its PI + an advance (FOLLOW_UP_UNBLOCKED, poPiRequired.js).
     sources: [byFilter('PO', {
-      followUpStatus: 'READY_FOR_GRN',
+      ...FOLLOW_UP_UNBLOCKED,
       piStatus: { $in: ['NOT_RECEIVED', 'PI_NOT_REQUIRED', 'PI_APPROVED', 'READY_FOR_ADVANCE_PAYMENT', 'PAYMENT_COMPLETED'] },
       poStatus: { $in: ['RELEASED_TO_VENDOR', 'PARTIAL_RECEIVED'] },
     })],

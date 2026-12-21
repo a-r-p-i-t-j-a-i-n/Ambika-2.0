@@ -15,6 +15,15 @@ export const voucherController = {
     res.json(ApiResponse.ok('Voucher stats', stats));
   }),
 
+  // Preview the purchase voucher PDF for an invoice that has no voucher yet — nothing is saved.
+  previewPdf: asyncHandler(async (req, res) => {
+    const buffer = await voucherService.previewPurchasePdf(req.body);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="voucher-preview.pdf"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  }),
+
   getByInvoice: asyncHandler(async (req, res) => {
     const rows = await voucherService.getByInvoice(req.params.invoiceId);
     res.json(ApiResponse.ok('Vouchers for invoice', rows));

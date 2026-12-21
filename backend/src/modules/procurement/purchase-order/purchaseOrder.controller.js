@@ -18,6 +18,10 @@ const assertDirectSaveAllowed = (req) => {
   }
 };
 
+// Creating, saving or sending a PO is never a signing event: no signing location is read, accepted or stored
+// here, and the approval these paths record is AUTOMATIC (no signature / stamp / city on the PDF — poSigning.js).
+// The MD's signature, stamp and signing location belong to the approver's own decision (approve()).
+
 // Direct save = the normal draft create followed by the existing approve() path,
 // so the final poNumber, indent sync and activity log match a manual approval.
 // If the approval step fails the draft still stands (approve it from PO detail).
@@ -30,7 +34,7 @@ const approveIfDirect = async (req, po) => {
     return await purchaseOrderService.approve(po._id, {
       decision: 'APPROVED',
       remarks: 'Saved directly by the MD — no separate approval step',
-    }, req.user);
+    }, req.user, { signing: false });
   } catch (err) {
     logger.error(`[po] direct save approval failed for ${po.draftNumber}: ${err.message}`);
     return po;
@@ -148,7 +152,7 @@ export const purchaseOrderController = {
   // The approver's review PDF: the saved PO as approving it would print it
   // (signature + stamp) — signed only for someone who may decide it. No DB write.
   approvalPreviewPdf: asyncHandler(async (req, res) => {
-    const { buffer, signed } = await purchaseOrderService.approvalPreviewPdf(req.params.id, req.user, { permissions: req.userPermissions });
+    const { buffer, signed } = await purchaseOrderService.approvalPreviewPdf(req.params.id, req.user, { permissions: req.userPermissions, ...req.body });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'inline; filename="po-approval-preview.pdf"');
     res.setHeader('Content-Length', buffer.length);
@@ -161,6 +165,12 @@ export const purchaseOrderController = {
   approve: asyncHandler(async (req, res) => {
     const po = await purchaseOrderService.approve(req.params.id, req.body, req.user, { permissions: req.userPermissions });
     res.json(ApiResponse.ok(`Purchase order ${req.body.decision === 'REJECTED' ? 'rejected' : 'approved'}`, po));
+  }),
+
+  // The MD's Review & Sign of an automatically approved PO — a separate event from approval (poSigning.js).
+  reviewSign: asyncHandler(async (req, res) => {
+    const po = await purchaseOrderService.reviewSign(req.params.id, req.body, req.user);
+    res.json(ApiResponse.ok(`Purchase order ${po.poNumber || ''} reviewed and signed`.replace('order  ', 'order '), po));
   }),
 
   release: asyncHandler(async (req, res) => {

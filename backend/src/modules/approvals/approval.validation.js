@@ -1,7 +1,7 @@
 import Joi from 'joi';
 import { APPROVAL_DOCUMENT_TYPE, APPROVAL_SIGNATURE_TYPE } from './approval.model.js';
 import { APPROVAL_VIEW_STATUS } from './approval.policy.js';
-import { APPROVAL_PHASE_KEYS } from './approvalPhases.js';
+import { APPROVAL_PHASE_KEYS, REVIEW_STATUSES } from './approvalPhases.js';
 
 const objectId = Joi.string().regex(/^[0-9a-fA-F]{24}$/);
 
@@ -12,6 +12,8 @@ export const approvalParamSchema = Joi.object({
 
 export const approvalListQuerySchema = Joi.object({
   status:       Joi.string().valid(...Object.values(APPROVAL_VIEW_STATUS)).allow(''),
+  // MD Review & Sign track (approvalPhases.js REVIEW) — a PO queue beside the approval status.
+  review:       Joi.string().valid(...REVIEW_STATUSES).allow(''),
   documentType: Joi.string().valid(...Object.values(APPROVAL_DOCUMENT_TYPE)).allow(''),
   phase:        Joi.string().valid(...APPROVAL_PHASE_KEYS).allow(''),
   vendor:       Joi.string().trim().max(200).allow(''),
@@ -20,6 +22,21 @@ export const approvalListQuerySchema = Joi.object({
   search:       Joi.string().trim().max(200).allow(''),
   page:         Joi.number().integer().min(1).default(1),
   limit:        Joi.number().integer().min(1).max(200).default(25),
+});
+
+// The signing location: a token from POST /approvals/resolve-location (the city is
+// server-resolved, never taken from the client), or an explicit choice to go on without one.
+export const signingLocationFields = {
+  locationToken: Joi.string().trim().max(1500).allow('', null),
+  locationSkipped: Joi.boolean().default(false),
+};
+
+export const resolveLocationSchema = Joi.object({
+  latitude:  Joi.number().min(-90).max(90).required(),
+  longitude: Joi.number().min(-180).max(180).required(),
+  accuracy:  Joi.number().min(0).max(1e7).allow(null),
+  // The signing event this location is for (`GRN:<id>`, `PO:<id>`, `PO:new`) — the token is only valid there.
+  scope:     Joi.string().trim().max(80).allow('', null),
 });
 
 // DRAWN / UPLOADED carry the image (a PNG data URL, normalised client-side);
@@ -33,6 +50,7 @@ const signatureFields = {
   }),
   // Print the company stamp (the uploaded one, or the generated stamp).
   includeStamp: Joi.boolean().default(true),
+  ...signingLocationFields,
 };
 
 export const signDocumentSchema = Joi.object({

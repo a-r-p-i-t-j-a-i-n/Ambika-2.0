@@ -392,11 +392,14 @@ const api = async () => {
   const atMd = apQ.rows.find((r) => r.number === 'SV-PI-ATMD');
   // Record Payment is always offered; its form explains the MD wait and keeps submit disabled.
   check('a PI at the MD is WAITING, labelled, and still opens Record Payment', atMd.action === 'RECORD_ADVANCE' && atMd.statusLabel === 'Waiting for MD approval');
-  const grnQ = await expectQueue('GRN', { 'SV-PO-RDY': 'READY', 'SV-PO-FUDATE': 'READY', 'SV-PO-PART': 'READY', 'SV-PO-NODATE': 'WAITING' });
-  check('GRN: no-PI PO is ready (PI optional); PI still pending is not; date from the follow-up counts',
+  // The material Follow-up is OPTIONAL: every released PO whose PI is settled is offered for GRN —
+  // with no follow-up at all (SV-PO-NOFU), one still running (SV-PO-FU) or no Final Material Date.
+  const grnQ = await expectQueue('GRN', { 'SV-PO-RDY': 'READY', 'SV-PO-FUDATE': 'READY', 'SV-PO-PART': 'READY', 'SV-PO-NODATE': 'READY', 'SV-PO-NOFU': 'READY', 'SV-PO-FU': 'READY' });
+  check('GRN: no-PI PO is ready (PI optional); PI still pending is not',
     !grnQ.rows.some((r) => r.number === 'SV-PO-PIP') && grnQ.rows.find((r) => r.number === 'SV-PO-FUDATE').action === 'CREATE_GRN');
-  check('GRN: no Final Material Date → WAITING, no Create GRN',
-    grnQ.rows.find((r) => r.number === 'SV-PO-NODATE').statusLabel === 'Final Material Date missing' && grnQ.rows.find((r) => r.number === 'SV-PO-NODATE').action === null);
+  check('GRN: a PO with NO follow-up / no Final Material Date is READY and offers Create GRN',
+    ['SV-PO-NOFU', 'SV-PO-FU', 'SV-PO-NODATE'].every((n) => grnQ.rows.find((r) => r.number === n).action === 'CREATE_GRN'
+      && grnQ.rows.find((r) => r.number === n).statusLabel === 'Ready for GRN'));
   check('GRN: partly received PO labelled for its next GRN', grnQ.rows.find((r) => r.number === 'SV-PO-PART').statusLabel === 'Partly received — next GRN');
   const qcQ = await expectQueue('INCOMING_QC', { 'SV-GRN-PART': 'READY', 'SV-GRN-QCDRAFT': 'IN_PROGRESS', 'SV-IND-SVC': 'READY' });
   check('QC: service indent row links the indent', qcQ.rows.find((r) => r.number === 'SV-IND-SVC').link.startsWith('/procurement/indents/'));
@@ -410,14 +413,14 @@ const api = async () => {
   check('queue search (number) narrows', (await g('&search=nodate')).total === 1);
   check('queue search treats regex characters literally', (await g('&search=.*')).total === 0);
   const byVendor = await g(`&vendor=${encodeURIComponent(BETA.vendorName)}`);
-  check('queue vendor filter (name with brackets) narrows', byVendor.total === 1 && byVendor.rows[0].number === 'SV-PO-NODATE');
+  check('queue vendor filter (name with brackets) narrows', byVendor.total === 2 && same(byVendor.rows.map((r) => r.number), ['SV-PO-NODATE', 'SV-PO-FU']));
   check('queue vendor options list every vendor in the queue', same(byVendor.vendors, [ALPHA.vendorName, BETA.vendorName]));
   const waiting = await g('&state=WAITING');
-  check('queue state filter narrows; tiles keep every state count', waiting.total === 1 && waiting.stateCounts.READY === 3 && waiting.stateCounts.WAITING === 1);
+  check('queue state filter narrows; tiles keep every state count (nothing waits at GRN any more)', waiting.total === 0 && waiting.stateCounts.READY === 6 && !waiting.stateCounts.WAITING);
   check('queue date range narrows (Ready On 13 Oct only)', (await g('&from=2026-10-13&to=2026-10-13')).total === 3);
   const p2 = await get('/procurement/step-queues/GRN?limit=3&page=2');
-  check('queue paging: page 2 of 4 at 3/page has 1 row, total 4', p2.data.rows.length === 1 && p2.meta.total === 4 && p2.meta.totalPages === 2);
-  check('clearing filters restores the full queue', (await g('')).total === 4);
+  check('queue paging: page 2 of 6 at 3/page has 3 rows, total 6', p2.data.rows.length === 3 && p2.meta.total === 6 && p2.meta.totalPages === 2);
+  check('clearing filters restores the full queue', (await g('')).total === 6);
   check('unknown queue refused (422)', (await call('GET', '/procurement/step-queues/NOPE')).status === 422);
   check('bad state refused (422)', (await call('GET', '/procurement/step-queues/GRN?state=DONE')).status === 422);
   check('no login → 401', (await fetch(`${API}/procurement/step-queues/GRN`)).status === 401);

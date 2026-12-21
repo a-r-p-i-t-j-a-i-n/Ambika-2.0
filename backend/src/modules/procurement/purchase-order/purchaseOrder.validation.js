@@ -1,5 +1,6 @@
 import Joi from 'joi';
 import { PAGINATION } from '../../../config/constants.js';
+import { signingLocationFields } from '../../approvals/approval.validation.js';
 import { PO_APPROVAL_STATUS, PO_STATUS } from './purchaseOrder.model.js';
 import { PO_TERMS_MAX, normalizePoTerms } from './poTerms.js';
 import { MAX_LEAD_DAYS } from './poLeadTime.js';
@@ -91,7 +92,7 @@ export const createPoSchema = Joi.object({
   vendorPAN:     Joi.string().trim().max(20).allow('', null),
   vendorAddress: Joi.string().trim().max(500).allow('', null),
   vendorEmail:   Joi.string().trim().max(200).allow('', null),
-  vendorPhone:   Joi.string().trim().max(20).allow('', null),
+  vendorPhone:   Joi.string().trim().max(30).allow('', null),
   deliveryTerms: Joi.string().trim().max(300).allow('', null),
   paymentTerms:  Joi.string().trim().max(300).allow('', null),
   leadTime:      Joi.string().trim().max(60).allow('', null),
@@ -114,7 +115,7 @@ export const createMultiPoSchema = Joi.object({
   vendorPAN:     Joi.string().trim().max(20).allow('', null),
   vendorAddress: Joi.string().trim().max(500).allow('', null),
   vendorEmail:   Joi.string().trim().max(200).allow('', null),
-  vendorPhone:   Joi.string().trim().max(20).allow('', null),
+  vendorPhone:   Joi.string().trim().max(30).allow('', null),
   deliveryTerms: Joi.string().trim().max(300).allow('', null),
   paymentTerms:  Joi.string().trim().max(300).allow('', null),
   leadTime:      Joi.string().trim().max(60).allow('', null),
@@ -133,6 +134,10 @@ export const createFromItemsSchema = createMultiPoSchema.fork(
   ['indentIds'],
   (s) => s.optional(),
 ).keys({ saveMode });
+
+// Send a saved draft for PO release: nothing to send. A signing location is never part of creating / sending a PO
+// (any that an old client still sends is stripped, never read).
+export const submitPoSchema = Joi.object({});
 
 // ── Revise a cancelled PO into a new draft (item indentId optional — defaults to
 // the source PO's indent server-side, so manually-added lines are tolerated). ──
@@ -155,7 +160,7 @@ export const previewPoSchema = Joi.object({
   vendorPAN:     Joi.string().trim().max(20).allow('', null),
   vendorAddress: Joi.string().trim().max(500).allow('', null),
   vendorEmail:   Joi.string().trim().allow('', null),
-  vendorPhone:   Joi.string().trim().max(20).allow('', null),
+  vendorPhone:   Joi.string().trim().max(30).allow('', null),
   deliveryTerms: Joi.string().trim().max(300).allow('', null),
   paymentTerms:  Joi.string().trim().max(300).allow('', null),
   leadTime:      Joi.string().trim().max(60).allow('', null),
@@ -177,7 +182,7 @@ export const updatePoSchema = Joi.object({
   vendorPAN:     Joi.string().trim().max(20).allow('', null),
   vendorAddress: Joi.string().trim().max(500).allow('', null),
   vendorEmail:   Joi.string().trim().max(200).allow('', null),
-  vendorPhone:   Joi.string().trim().max(20).allow('', null),
+  vendorPhone:   Joi.string().trim().max(30).allow('', null),
   deliveryTerms: Joi.string().trim().max(300).allow('', null),
   paymentTerms:  Joi.string().trim().max(300).allow('', null),
   leadTime:      Joi.string().trim().max(60).allow('', null),
@@ -200,6 +205,18 @@ export const updatePoTermsSchema = Joi.object({
 export const approvePoSchema = Joi.object({
   decision: Joi.string().valid('APPROVED', 'REJECTED').default('APPROVED'),
   remarks:  Joi.string().trim().max(1000).allow('', null),
+  // Where the approver is signing from — see approvals/approval.validation.js.
+  ...signingLocationFields,
+});
+
+// The approver's review PDF may show the location they are about to sign from.
+export const approvalPreviewSchema = Joi.object({ ...signingLocationFields });
+
+// The MD's Review & Sign of a PO the system approved: his own location token (or his explicit choice to go on
+// without one) and optional remarks — nothing else. The signer, time, signature and stamp are all server-side.
+export const reviewSignSchema = Joi.object({
+  remarks: Joi.string().trim().max(1000).allow('', null),
+  ...signingLocationFields,
 });
 
 // ── Release ──

@@ -20,6 +20,10 @@ export const approvalController = {
     res.send(data);
   }),
 
+  resolveLocation: asyncHandler(async (req, res) => {
+    res.json(ApiResponse.ok('Signing location', await approvalService.resolveLocation(req.body, req.user)));
+  }),
+
   previewSigned: asyncHandler(async (req, res) => {
     const { documentType, documentId } = req.params;
     const { buffer, fileName } = await approvalService.previewSigned({ documentType, documentId, ...req.body }, req.user);

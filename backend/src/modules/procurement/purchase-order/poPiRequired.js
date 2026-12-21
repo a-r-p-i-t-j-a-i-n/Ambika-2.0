@@ -2,9 +2,9 @@
  * "PI Required?" on a PO (Step 1.4) — decides the order of the steps after
  * release. Pure rules, no DB access.
  *
- *   No  (default)  Release → 1.05 Follow-up → 1.08 GRN → 1.09 QC …
- *   Yes            Release → 1.06 PI → 1.07 Advance Payment → 1.05 Follow-up
- *                  → 1.08 GRN → 1.09 QC …
+ *   No  (default)  Release → 1.08 GRN → 1.09 QC …   (1.05 Follow-up is OPTIONAL, any time)
+ *   Yes            Release → 1.06 PI → 1.07 Advance Payment → 1.08 GRN → 1.09 QC …
+ *                  (1.05 Follow-up is OPTIONAL; it never gates the GRN)
  *
  * With Yes the Follow-up waits until an advance has been paid — ANY amount: a
  * part payment is enough (the PO's advancePaymentStatus PART_PAID / COMPLETED,

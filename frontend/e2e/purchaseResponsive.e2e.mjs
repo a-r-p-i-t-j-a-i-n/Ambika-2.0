@@ -150,7 +150,7 @@ const run = async () => {
   check('…Create Indent is one of them', labels.some((l) => /^Create Indent$/.test(l)));
   check('…Create Purchase Order is one of them', labels.some((l) => /^Create Purchase Order$/.test(l)));
   check('…Create GRN is one of them', labels.some((l) => /^Create GRN$/.test(l)));
-  check('…Create Passing Voucher is one of them', labels.some((l) => /^Create Passing Voucher$/.test(l)));
+  check('…Create Bill Passing Voucher is one of them', labels.some((l) => /^Create Bill Passing Voucher$/.test(l)));
   check('…and it reports itself expanded while open', (await createBtn.getAttribute('aria-expanded')) === 'true');
 
   await page.keyboard.press('Escape');

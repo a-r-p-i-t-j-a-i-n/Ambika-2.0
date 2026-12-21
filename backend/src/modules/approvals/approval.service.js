@@ -12,6 +12,8 @@ import { loadNonEngineApprovalRows } from './approvalSources.js';
 import { signatureAssetsService, sha256Of } from './signatureAssets.service.js';
 import { SIGNATURE_ASSET_KIND } from './signatureAsset.model.js';
 import { stampTopText, stampBottomText } from './signatureBlock.pdf.js';
+import { STAMP_KIND, DOCUMENT_STAMP_KIND, stampKindFor, assertStampAvailable } from './stampPolicy.js';
+import { builtinCheckedStamp } from '../../services/aglPdfTheme.js';
 import Role from '../access-control/role.model.js';
 import CompanySettings from '../pricing/company-settings.model.js';
 import { loadPdfCompany, isRenderablePdfImage } from '../pricing/company-pdf-assets.js';
@@ -21,6 +23,7 @@ import { logger } from '../../utils/logger.js';
 import { notificationsService } from '../notifications/notification.service.js';
 import { resolveDesignatedApprovers } from '../procurement/approvers/purchaseApprovers.js';
 import { holdsApprovalRole } from './approval.middleware.js';
+import { buildSigningMetadata, resolveSigningLocation, signingCityOf } from '../../common/geo/signingLocation.js';
 
 /**
  * Generic Digital Approval & Signature engine — see approval.model.js for the
@@ -113,12 +116,19 @@ const DEFAULT_STAMP_BAND = ['AUTHORIZED FOR', 'PAYMENT'];
  *                           Settings), or — none uploaded — the "Digitally
  *                           authorized <name>" box without an image
  *   DRAWN / UPLOADED        the image the MD supplied for this one document
- *   includeStamp (true)     the uploaded company stamp, or the generated stamp
+ *   includeStamp (true)     the stamp the DOCUMENT TYPE calls for (stampPolicy.js): the official green
+ *                           CHECKED image, or — for a payment authorisation — the uploaded / official
+ *                           purple "AUTHORIZED FOR PAYMENT" image. Both are images, none is drawn from
+ *                           code; an unmapped type gets no stamp.
  *
  * `persist: false` (preview) writes nothing — no version row, no file.
  */
-const resolveSignature = async ({ signatureType, signatureImageBase64, includeStamp = true }, { adapter, designation, signedByName, signedAt, documentNumber, user, persist = true }) => {
+const resolveSignature = async ({ signatureType, signatureImageBase64, includeStamp = true }, { documentType, adapter, designation, signedByName, signedAt, documentNumber, user, persist = true, signingLocation = null }) => {
   const company = await loadPdfCompany();
+  // Stamp required (mapped type) AND switched on: refuse with a 503 HERE — before a drawn / uploaded signature is
+  // versioned, before any PDF is rendered or stored, and before the approval is claimed — so nothing is half-saved
+  // and the same request can simply be retried. (includeStamp === false is the MD's own choice and is left alone.)
+  if (includeStamp !== false) assertStampAvailable(documentType, company);
   const refs = { signatureAssetId: null, signatureSha256: '', stampSource: APPROVAL_STAMP_SOURCE.NONE, stampAssetId: null, stampSha256: '' };
   let imageBuffer = null;
   let signatureImageUrl = '';
@@ -144,13 +154,21 @@ const resolveSignature = async ({ signatureType, signatureImageBase64, includeSt
 
   let stamp = null;
   if (includeStamp !== false) {
-    if (company.stampImage) {
+    const kind = stampKindFor(documentType);
+    if (kind === STAMP_KIND.CHECKED) {
+      // A document the MD only CHECKS (a GRN) gets the official green "CHECKED" image, never the payment stamp
+      // (and never a drawn one). Its availability was asserted above.
+      if (company.checkedStampImage) {
+        stamp = { checked: true, image: company.checkedStampImage };
+        Object.assign(refs, { stampSource: APPROVAL_STAMP_SOURCE.IMAGE, stampAssetId: company.checkedStampVersionId || null, stampSha256: company.checkedStampSha256 || sha256Of(company.checkedStampImage) });
+      }
+    } else if (kind !== STAMP_KIND.PAYMENT) {
+      // Unmapped document type: no stamp — the payment stamp is never a fallback.
+    } else if (company.stampImage) {
       stamp = { image: company.stampImage };
       Object.assign(refs, { stampSource: APPROVAL_STAMP_SOURCE.IMAGE, stampAssetId: company.stampVersionId || null, stampSha256: company.stampSha256 || sha256Of(company.stampImage) });
-    } else {
-      stamp = { generated: true };
-      refs.stampSource = APPROVAL_STAMP_SOURCE.GENERATED;
     }
+    // (a PAYMENT document with no usable stamp image was refused above — nothing is drawn from code in its place)
   }
 
   return {
@@ -158,7 +176,7 @@ const resolveSignature = async ({ signatureType, signatureImageBase64, includeSt
     refs,
     signatureImageUrl,
     imageBuffer,
-    pdfSig: { imageBuffer, signedByName, designation, signedAt, stamp, stampBand: adapter.stampBand || DEFAULT_STAMP_BAND },
+    pdfSig: { imageBuffer, signedByName, designation, signedAt, stamp, stampBand: adapter.stampBand || DEFAULT_STAMP_BAND, location: signingCityOf(signingLocation) },
   };
 };
 
@@ -168,14 +186,21 @@ const resolveSignature = async ({ signatureType, signatureImageBase64, includeSt
  * (e.g. the advance payment advice). Rows signed before versioning have no
  * references: they print the name box only, as they did.
  */
-export const pdfSignatureOf = async (row, { stampBand } = {}) => {
+export const pdfSignatureOf = async (row, { stampBand, documentType = row?.documentType } = {}) => {
   if (!row || row.status !== APPROVAL_STATUS.APPROVED) return null;
   const sig = row.signatureAssetId ? await signatureAssetsService.load(row.signatureAssetId) : null;
+  // The stamp follows the document type (stampPolicy.js); the row only says whether one was applied.
+  const stamped = row.stampSource === APPROVAL_STAMP_SOURCE.IMAGE || row.stampSource === APPROVAL_STAMP_SOURCE.GENERATED;
+  const kind = stamped ? stampKindFor(documentType) : null;
   let stamp = null;
-  if (row.stampSource === APPROVAL_STAMP_SOURCE.IMAGE) {
-    const st = row.stampAssetId ? await signatureAssetsService.load(row.stampAssetId) : null;
-    stamp = st?.data ? { image: st.data } : { generated: true };
-  } else if (row.stampSource === APPROVAL_STAMP_SOURCE.GENERATED) stamp = { generated: true };
+  // CHECKED: always the official green image (a GRN row never carries a payment image forward).
+  if (kind === STAMP_KIND.CHECKED) stamp = builtinCheckedStamp() ? { checked: true, image: builtinCheckedStamp() } : null;
+  else if (kind === STAMP_KIND.PAYMENT) {
+    if (row.stampSource === APPROVAL_STAMP_SOURCE.IMAGE) {
+      const st = row.stampAssetId ? await signatureAssetsService.load(row.stampAssetId) : null;
+      stamp = st?.data ? { image: st.data } : { generated: true };
+    } else if (row.stampSource === APPROVAL_STAMP_SOURCE.GENERATED) stamp = { generated: true };
+  }
   return {
     imageBuffer: sig?.data || null,
     signedByName: row.signedByName || '',
@@ -183,7 +208,22 @@ export const pdfSignatureOf = async (row, { stampBand } = {}) => {
     signedAt: row.signedAt || null,
     stamp,
     stampBand: stampBand || DEFAULT_STAMP_BAND,
+    // The place it was signed from — read back from the signing event, never re-detected.
+    location: signingCityOf(row.signingLocation),
   };
+};
+
+/**
+ * A location reading belongs to ONE signing event: if this document's history already holds an event taken from
+ * the very same reading (a signature removed, then signed again with an old dialog's token), refuse it — the new
+ * event needs a fresh reading.
+ */
+const assertLocationNotReused = (row, loc) => {
+  if (!loc?.capturedAt || loc.status === 'SKIPPED') return;
+  const at = new Date(loc.capturedAt).getTime();
+  if ((row.history || []).some((h) => h.signingLocation?.capturedAt && new Date(h.signingLocation.capturedAt).getTime() === at)) {
+    throw new AppError('The signing location is invalid or has expired — refresh the location and try again', 400);
+  }
 };
 
 /** Non-fatal — the approval ledger is the source of truth; this is a read-model courtesy. */
@@ -248,7 +288,7 @@ export const approvalService = {
    * filtered, counted and paged here. `summary` counts the rows in the current
    * module / vendor / date / search scope, before the status filter.
    */
-  async list({ status, documentType, phase, vendor, from, to, search, page = 1, limit = 25 } = {}) {
+  async list({ status, review, documentType, phase, vendor, from, to, search, page = 1, limit = 25 } = {}) {
     // Every phase is always loaded: the phase cards count all of them while the
     // table shows one. `documentType` (older callers) selects its engine phase.
     const adapters = getRegisteredApprovalDocuments();
@@ -298,7 +338,8 @@ export const approvalService = {
     const phaseFilter = phase || (documentType ? ENGINE_PHASE_BY_TYPE[documentType] : '') || '';
     const scoped = scopeApprovalRows(rows, { vendor, from, to, search });
     const inPhase = phaseFilter ? scoped.filter((r) => phaseOfRow(r) === phaseFilter) : scoped;
-    const filtered = sortApprovalRows(status ? inPhase.filter((r) => r.approvalStatus === status) : inPhase);
+    const byStatus = status ? inPhase.filter((r) => r.approvalStatus === status) : inPhase;
+    const filtered = sortApprovalRows(review ? byStatus.filter((r) => r.reviewStatus === review) : byStatus);
     const vendors = [...new Set(rows.map((r) => r.vendorName).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
     const pageNo = Math.max(1, Number(page) || 1);
@@ -330,6 +371,8 @@ export const approvalService = {
       signature: meta(s?.authorisedSignature),
       stamp: meta(s?.companyStamp),
       generatedStamp: { top: stampTopText(company), bottom: stampBottomText(company), band: DEFAULT_STAMP_BAND },
+      // Which official stamp each document type prints (stampPolicy.js) — the sign dialog previews the same one.
+      stampKinds: DOCUMENT_STAMP_KIND,
       companyName: s?.companyName || '',
       signerName: user?.name || '',
       designation: await resolveDesignation('MD'),
@@ -341,21 +384,27 @@ export const approvalService = {
    * stamp — nothing is stored, signed or versioned. Lets the MD check the
    * placement before approving.
    */
-  async previewSigned({ documentType, documentId, signatureImageBase64, signatureType, includeStamp }, user) {
+  async previewSigned({ documentType, documentId, signatureImageBase64, signatureType, includeStamp, locationToken, locationSkipped }, user) {
     const adapter = getApprovalDocument(documentType);
     const row = await findOrThrow(documentType, documentId);
     const level = currentLevel(row);
     const { pdfSig } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
-      adapter, designation: await resolveDesignation(level.roleKey), signedByName: user?.name || '',
+      documentType, adapter, designation: await resolveDesignation(level.roleKey), signedByName: user?.name || '',
       signedAt: new Date(), documentNumber: row.documentNumber || documentType, user, persist: false,
+      signingLocation: buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` }),
     });
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
     if (!doc) throw new AppError('Source document not found', 404);
     return { buffer: await adapter.buildPdfBuffer(doc, { signature: pdfSig }), fileName: `${safeFileToken(row.documentNumber || documentType)}-preview.pdf` };
   },
 
+  /** Browser position → city + a signed token to send with the sign request (see common/geo/signingLocation.js). Stores nothing. */
+  resolveLocation(position, user) {
+    return resolveSigningLocation(position, user);
+  },
+
   /** MD signs the document for the first time. */
-  async sign({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, remarks }, user) {
+  async sign({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, remarks, locationToken, locationSkipped }, user) {
     const adapter = getApprovalDocument(documentType);
     const row = await findOrThrow(documentType, documentId);
     if (row.status === APPROVAL_STATUS.APPROVED) throw new AppError('This document is already MD Approved', 400);
@@ -365,8 +414,11 @@ export const approvalService = {
     const signedByName = user?.name || '';
     const designation = await resolveDesignation(level.roleKey);
     const signedAt = new Date();
+    // Validated before anything is rendered or stored: a bad / foreign / expired / other-document token refuses the sign.
+    const signingLocation = buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` });
+    assertLocationNotReused(row, signingLocation);
     const { pdfSig, refs, signatureImageUrl } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
-      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user,
+      documentType, adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user, signingLocation,
     });
 
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
@@ -388,6 +440,8 @@ export const approvalService = {
           signatureType,
           signatureVersion: nextVersion,
           ...refs,
+          // Set (or cleared) with every signing event — a re-sign never inherits an older place.
+          ...(signingLocation ? { signingLocation } : {}),
           signedAt,
           signedPdfUrl,
           signedPdfFileName: pdfFileName,
@@ -398,6 +452,7 @@ export const approvalService = {
             action: APPROVAL_HISTORY_ACTION.SIGNED, levelOrder: level.order, roleKey: level.roleKey,
             actorId: user?._id, actorName: signedByName, designation,
             signatureImageUrl, signatureType, signatureVersion: nextVersion, ...refs, pdfSnapshotUrl: signedPdfUrl,
+            ...(signingLocation ? { signingLocation } : {}),
             reason: remarks || '', timestamp: signedAt,
           },
         },
@@ -417,7 +472,7 @@ export const approvalService = {
   },
 
   /** MD replaces an existing signature — requires a reason, keeps full history. */
-  async replaceSignature({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, reason }, user) {
+  async replaceSignature({ documentType, documentId, signatureImageBase64, signatureType = APPROVAL_SIGNATURE_TYPE.DRAWN, includeStamp = true, reason, locationToken, locationSkipped }, user) {
     if (!reason?.trim()) throw new AppError('A reason is required to replace a signature', 400);
     const adapter = getApprovalDocument(documentType);
     const row = await findOrThrow(documentType, documentId);
@@ -429,8 +484,11 @@ export const approvalService = {
     const designation = await resolveDesignation(level.roleKey);
     const signedAt = new Date();
     const previousPdfUrl = row.signedPdfUrl;
+    // A replacement is a new signing event: it carries its own location (none if none was given).
+    const signingLocation = buildSigningMetadata({ locationToken, locationSkipped }, user, { scope: `${documentType}:${documentId}` });
+    assertLocationNotReused(row, signingLocation);
     const { pdfSig, refs, signatureImageUrl } = await resolveSignature({ signatureType, signatureImageBase64, includeStamp }, {
-      adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user,
+      documentType, adapter, designation, signedByName, signedAt, documentNumber: row.documentNumber || documentType, user, signingLocation,
     });
 
     const doc = await adapter.model.findOne({ _id: documentId, isDeleted: { $ne: true } }).lean();
@@ -446,6 +504,7 @@ export const approvalService = {
     row.signatureVersion = nextVersion;
     Object.assign(row, refs);
     row.signedAt = signedAt;
+    row.signingLocation = signingLocation || undefined;
     row.signedPdfUrl = signedPdfUrl;
     row.signedPdfFileName = pdfFileName;
     row.updatedBy = user?._id;
@@ -453,6 +512,7 @@ export const approvalService = {
       action: APPROVAL_HISTORY_ACTION.SIGNATURE_REPLACED, levelOrder: level.order, roleKey: level.roleKey,
       actorId: user?._id, actorName: signedByName, designation,
       signatureImageUrl, signatureType, signatureVersion: nextVersion, ...refs, pdfSnapshotUrl: signedPdfUrl,
+      ...(signingLocation ? { signingLocation } : {}),
       previousPdfUrl, reason, timestamp: signedAt,
     });
     await row.save();
@@ -509,6 +569,7 @@ export const approvalService = {
     row.signatureType = undefined;
     Object.assign(row, { signatureAssetId: null, signatureSha256: '', stampSource: null, stampAssetId: null, stampSha256: '' });
     row.signedAt = null;
+    row.signingLocation = undefined; // the place belonged to the removed signature (it stays in history)
     row.signedPdfUrl = '';
     row.signedPdfFileName = '';
     row.updatedBy = user?._id;

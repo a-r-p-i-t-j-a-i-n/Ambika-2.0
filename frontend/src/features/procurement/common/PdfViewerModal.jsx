@@ -12,11 +12,12 @@ import { resolveFileUrl } from '../../../utils/fileUrl';
  * previously opened a PDF in a new browser tab.
  *
  * Props: open, onClose, url, title, fileName, loading, action
+ *   notice — a full-width row above the footer buttons (e.g. the signing location)
  *   action — an extra button at the end of the footer (e.g. the MD's "Approve &
  *            Sign" when opened from "Review & Approve"); Download then steps back
  *            to outlined.
  */
-const PdfViewerModal = ({ open, onClose, url: rawUrl = '', title = 'Document', fileName, loading = false, action = null }) => {
+const PdfViewerModal = ({ open, onClose, url: rawUrl = '', title = 'Document', fileName, loading = false, action = null, notice = null }) => {
   // Stored PDF URLs are baked against whatever host generated them (often
   // localhost, if the backend's SERVER_URL isn't set in that environment) —
   // never trust it as-is, repair it against the current API origin the same
@@ -47,7 +48,8 @@ const PdfViewerModal = ({ open, onClose, url: rawUrl = '', title = 'Document', f
         </Box>
       )}
     </DialogContent>
-    <DialogActions sx={{ p: 1.5, gap: 1 }}>
+    <DialogActions sx={{ p: 1.5, gap: 1, flexWrap: 'wrap' }}>
+      {notice && <Box sx={{ flexBasis: '100%', m: 0 }}>{notice}</Box>}
       {url && (
         <>
           <Button startIcon={<ExternalLink size={15} />} href={url} target="_blank" rel="noopener">Open in tab</Button>

@@ -95,16 +95,13 @@ export const STEP_QUEUES = {
     },
   },
 
-  // Step 1.8 — POs whose material is ready for GRN (doer-task rule). The first
-  // GRN also needs a Final Material Date (`hasFinalMaterialDate`, resolved by
-  // stepQueue.js like grn.service create()); without one the follow-up must
-  // record it first.
+  // Step 1.8 — released POs ready for goods receipt (doer-task rule). The
+  // material Follow-up is optional: no Final Material Date is needed.
   GRN: {
     label: 'Awaiting GRN',
     entityType: 'PO',
     toRow: (po) => {
       const partial = po.poStatus === 'PARTIAL_RECEIVED';
-      const blocked = !partial && po.hasFinalMaterialDate === false;
       return {
         number: po.poNumber || '',
         refs: [po.indentNumber && `Indent ${po.indentNumber}`].filter(Boolean),
@@ -112,10 +109,10 @@ export const STEP_QUEUES = {
         date: po.readyForGrnAt || po.finalMaterialDate || po.releasedAt || po.createdAt || null,
         dueDate: po.expectedDeliveryDate || null,
         amount: num(po.grandTotal ?? po.totalAmount),
-        state: blocked ? 'WAITING' : 'READY',
-        statusLabel: partial ? 'Partly received — next GRN' : (blocked ? 'Final Material Date missing' : 'Ready for GRN'),
+        state: 'READY',
+        statusLabel: partial ? 'Partly received — next GRN' : 'Ready for GRN',
         link: `/procurement/purchase-orders/${po._id}`,
-        action: blocked ? null : 'CREATE_GRN',
+        action: 'CREATE_GRN',
       };
     },
   },

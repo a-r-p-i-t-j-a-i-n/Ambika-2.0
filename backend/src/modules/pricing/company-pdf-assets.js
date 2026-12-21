@@ -1,7 +1,7 @@
 /**
  * Company PDF assets — the DEFAULT authorised signature and company stamp.
  *
- * Printed in the "Authorized Signatory" block of an APPROVED Purchase Order, and
+ * The signature prints in the "Authorized Signatory" block of an APPROVED Purchase Order (the stamp there is the generated green CHECKED one, never this image — approvals/stampPolicy.js), and
  * the default the MD signs with in the Digital Approval engine (GRN, Bill
  * Passing Voucher, PI advance sheet) — the MD can still draw / upload another
  * signature for one document. Uploaded by a settings.edit holder or the MD.
@@ -26,7 +26,7 @@ import { recycleBinService } from '../recycle-bin/recycleBin.service.js';
 import { binPlan, registerRestoreHook } from '../recycle-bin/recycleBin.restore.js';
 import { PO_TERMS_SETTING_FIELDS, defaultPoTerms } from '../procurement/purchase-order/poTerms.js';
 import { signatureAssetsService, versionKindOf } from '../approvals/signatureAssets.service.js';
-import { builtinStamp } from '../../services/aglPdfTheme.js';
+import { builtinPaymentStamp, builtinCheckedStamp } from '../../services/aglPdfTheme.js';
 
 // URL kind → CompanySettings field.
 export const PDF_ASSET_FIELDS = { signature: 'authorisedSignature', stamp: 'companyStamp' };
@@ -274,40 +274,49 @@ const toBuffer = (v) => {
   return b?.length ? b : null;
 };
 
-// ── Built-in AGL stamp ──
-// The company's "AUTHORIZED FOR PAYMENT" stamp ships with the app
-// (src/assets/pdf/agl-stamp.png) and is the default stamp until one is
-// uploaded in Company Settings — so an approved PO / MD-signed document is
-// never left without a stamp. It is versioned like an upload (same immutable
-// SignatureAssetVersion rows), so documents record and re-print it exactly.
-let builtinStampChecked = null; // { data, sha256, width, height } | false
-const builtinStampImage = () => {
-  if (builtinStampChecked === null) {
-    const data = builtinStamp();
-    builtinStampChecked = data && isRenderablePdfImage(data)
-      ? { data, sha256: crypto.createHash('sha256').update(data).digest('hex'), width: data.readUInt32BE(16), height: data.readUInt32BE(20) }
-      : false;
-    if (!builtinStampChecked) logger.error('[settings] the built-in AGL stamp image is missing or unreadable — PDFs print no stamp until one is uploaded');
-  }
-  return builtinStampChecked || null;
+// ── Official AGL stamps (bundled images, never generated) ──
+// PAYMENT  src/assets/pdf/agl-payment-stamp.png — purple "AUTHORIZED FOR PAYMENT": the default stamp of
+//          payment documents (voucher, advance payment) until one is uploaded in Company Settings.
+// CHECKED  src/assets/pdf/agl-checked-stamp.png — green "CHECKED": PO, GRN and other verification-only
+//          documents (approvals/stampPolicy.js decides which). Company Settings never overrides it.
+// Each is versioned like an upload (same immutable SignatureAssetVersion rows), so a signed document
+// records and re-prints exactly the image it was stamped with.
+const OFFICIAL_STAMPS = {
+  PAYMENT: { load: builtinPaymentStamp, label: 'AUTHORIZED FOR PAYMENT', fileName: 'agl-payment-stamp.png', checked: null },
+  CHECKED: { load: builtinCheckedStamp, label: 'CHECKED', fileName: 'agl-checked-stamp.png', checked: null },
 };
-const builtinStampAsset = async () => {
-  const img = builtinStampImage();
+const officialStampImage = (kind) => {
+  const o = OFFICIAL_STAMPS[kind];
+  if (!o.checked) {
+    // Only a GOOD image is cached — a missing / unreadable file is looked at again on the next document.
+    const data = o.load();
+    if (data && isRenderablePdfImage(data)) {
+      o.checked = { data, sha256: crypto.createHash('sha256').update(data).digest('hex'), width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+    } else {
+      logger.error(`[settings] the official ${o.label} stamp image (${o.fileName}) is missing or unreadable — documents that need it print NO stamp`);
+      return null;
+    }
+  }
+  return o.checked;
+};
+const officialStampAsset = async (kind) => {
+  const img = officialStampImage(kind);
   if (!img) return null;
   let versionId = null;
   try {
     ({ versionId } = await signatureAssetsService.ensureVersion(versionKindOf('stamp'), {
-      data: img.data, sha256: img.sha256, mimeType: 'image/png', fileName: 'agl-stamp-builtin.png',
-      sizeBytes: img.data.length, width: img.width, height: img.height, uploadedByName: 'Built-in AGL stamp',
+      data: img.data, sha256: img.sha256, mimeType: 'image/png', fileName: OFFICIAL_STAMPS[kind].fileName,
+      sizeBytes: img.data.length, width: img.width, height: img.height, uploadedByName: `Official AGL ${OFFICIAL_STAMPS[kind].label} stamp`,
     }));
-  } catch (err) { logger.error(`[settings] could not version the built-in stamp: ${err.message}`); }
+  } catch (err) { logger.error(`[settings] could not version the official ${kind} stamp: ${err.message}`); }
   return { ...img, versionId };
 };
 
 /**
  * Company header + signatory images for PO PDFs. Never throws: any failure
  * falls back to env defaults in the builder and a PDF without images.
- * With no stamp uploaded, the stamp is the built-in AGL stamp (stampBuiltin).
+ * With no stamp uploaded, the PAYMENT stamp is the official purple AGL stamp (stampBuiltin);
+ * checkedStampImage is the official green CHECKED stamp.
  */
 export const loadPdfCompany = async () => {
   try {
@@ -324,13 +333,18 @@ export const loadPdfCompany = async () => {
     };
     const signatureImage = s ? usable(s.authorisedSignature, 'authorised signature') : null;
     const uploadedStamp = s ? usable(s.companyStamp, 'company stamp') : null;
-    const builtin = uploadedStamp ? null : await builtinStampAsset();
+    const builtin = uploadedStamp ? null : await officialStampAsset('PAYMENT');
+    const checked = await officialStampAsset('CHECKED');
     const stampImage = uploadedStamp || builtin?.data || null;
     return {
       ...(s ? { name: s.companyName, address: s.companyAddress, gstin: s.companyGstin, phone: s.companyPhone, email: s.companyEmail } : {}),
       signatureImage,
       stampImage,
       stampBuiltin: !!builtin,
+      // The official green CHECKED stamp (PO / GRN / verification-only documents) — never replaced by an upload.
+      checkedStampImage: checked?.data || null,
+      checkedStampVersionId: checked?.versionId || null,
+      checkedStampSha256: checked?.sha256 || null,
       // Which permanent version each default image is — what a document signed
       // right now records (approval engine, PO approval).
       signatureVersionId: signatureImage ? await versionIdOf(s._id, 'signature', s.authorisedSignature, signatureImage) : null,

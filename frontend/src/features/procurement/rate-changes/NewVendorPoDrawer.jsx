@@ -11,6 +11,8 @@ import { PFMS, pfmsTableHeadSx } from '../pfmsTheme';
 import { fmtDate, fmtTime } from '../approvals/approvalMeta';
 import RateChangeStatusChip from './RateChangeStatusChip';
 import { fmtRate } from './rateChangeMeta';
+import useSigningLocation from '../approvals/signingLocation/useSigningLocation';
+import SigningLocationPreview from '../approvals/signingLocation/SigningLocationPreview';
 
 const Field = ({ label, value, testId }) => (
   <Box sx={{ minWidth: 0 }}>
@@ -46,13 +48,22 @@ const NewVendorPoDrawer = ({ id, onClose }) => {
   // (Remounted per PO via `key`, so this starts clean for each one.)
 
   const pending = po?.status === 'PENDING';
+  // Approving signs the PO: read where from, only while the approver can decide it.
+  const loc = useSigningLocation(Boolean(id) && pending && Boolean(po?.canDecide), `PO:${po?._id || id}`);
   const decide = async (decision) => {
+    if (deciding) return; // one decision per click
+    if (decision === 'APPROVED' && loc.stale()) {
+      loc.refresh();
+      enqueueSnackbar('Your location was refreshed — check it, then approve again', { variant: 'info' });
+      return;
+    }
     try {
-      const res = await approvePo({ id: po._id, decision, remarks: remarks.trim() }).unwrap();
+      const res = await approvePo({ id: po._id, decision, remarks: remarks.trim(), ...(decision === 'APPROVED' ? loc.payload || {} : {}) }).unwrap();
       enqueueSnackbar(decision === 'REJECTED' ? `${po.poRef} rejected` : `${po.poRef} approved — ${res?.data?.poNumber || ''}`.trim(), { variant: decision === 'REJECTED' ? 'info' : 'success' });
       refetch();
     } catch (err) {
       // E.g. the other approver decided first: say so, then show the PO as it is now.
+      if (/signing location/i.test(err?.data?.message || '')) loc.refresh();
       enqueueSnackbar(err?.data?.message || 'The decision was not saved — nothing was changed', { variant: 'error' });
       refetch();
     }
@@ -151,8 +162,11 @@ const NewVendorPoDrawer = ({ id, onClose }) => {
               {pending && (
                 <Section title="Decision">
                   {po.canDecide ? (
+                    <>
+                    <Box sx={{ mb: 1.5 }}><SigningLocationPreview loc={loc} testId="nv-location" /></Box>
                     <TextField size="small" fullWidth label="Remarks (optional)" value={remarks}
                       onChange={(e) => setRemarks(e.target.value)} inputProps={{ maxLength: 500, 'data-testid': 'nv-remarks' }} />
+                    </>
                   ) : (
                     <Typography sx={{ fontSize: '0.8rem', color: 'text.secondary' }} data-testid="nv-cannot-decide">
                       {po.block || 'Only the MD or the purchase approver can approve or reject this PO.'}
@@ -178,7 +192,7 @@ const NewVendorPoDrawer = ({ id, onClose }) => {
                 Reject
               </Button>
               <Button size="small" variant="contained" color="success" startIcon={<CheckCircle2 size={15} />} data-testid="nv-approve"
-                disabled={deciding || isFetching} onClick={() => decide('APPROVED')}>
+                disabled={deciding || isFetching || !loc.canConfirm} onClick={() => decide('APPROVED')}>
                 {deciding ? 'Saving…' : 'Approve'}
               </Button>
             </>

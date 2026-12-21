@@ -175,6 +175,13 @@ export const mongoIdParamSchema = Joi.object({
   id: Joi.string().regex(/^[0-9a-fA-F]{24}$/).required(),
 });
 
+// Preview-only: the invoice a purchase voucher would be prepared from (nothing is saved).
+export const previewPurchasePdfSchema = Joi.object({
+  invoiceId:   objectId.required(),
+  voucherDate: Joi.date(),
+  remarks:     Joi.string().trim().max(1000).allow('', null),
+});
+
 export const invoiceIdParamSchema = Joi.object({
   invoiceId: Joi.string().regex(/^[0-9a-fA-F]{24}$/).required(),
 });

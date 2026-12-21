@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { baseSchemaFields, baseSchemaOptions } from '../../database/BaseSchema.js';
+import { signingLocationSchema } from '../../common/geo/signingLocation.js';
 
 const { Schema, model } = mongoose;
 
@@ -73,6 +74,9 @@ const signatureRefFields = {
   stampSha256:      { type: String, trim: true, default: '' },
 };
 
+// Where this signing event happened (city only — common/geo/signingLocation.js). Per event, never per user.
+const signingLocationSub = () => signingLocationSchema();
+
 const approvalLevelSchema = new Schema({
   order:   { type: Number, required: true },
   roleKey: { type: String, required: true, trim: true, uppercase: true },
@@ -90,6 +94,7 @@ const approvalHistorySchema = new Schema({
   signatureType:     { type: String, enum: Object.values(APPROVAL_SIGNATURE_TYPE) },
   signatureVersion:  { type: Number, default: 0 },
   ...signatureRefFields,
+  signingLocation:   { type: signingLocationSub(), default: undefined },
   pdfSnapshotUrl:    { type: String, trim: true, default: '' },
   previousPdfUrl:    { type: String, trim: true, default: '' },
   reason:            { type: String, trim: true, default: '' },
@@ -120,6 +125,7 @@ const documentApprovalSchema = new Schema({
   signatureVersion:  { type: Number, default: 0 },
   ...signatureRefFields,
   signedAt:          { type: Date, default: null },
+  signingLocation:   { type: signingLocationSub(), default: undefined },
 
   // Snapshot taken the moment the document became ready — preserved forever.
   unsignedPdfUrl:      { type: String, trim: true, default: '' },

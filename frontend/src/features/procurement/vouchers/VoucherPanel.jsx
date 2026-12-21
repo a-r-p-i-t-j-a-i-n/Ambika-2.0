@@ -23,6 +23,7 @@ import {
   useGetFinalPaymentsByVoucherQuery,
 } from '../../../store/api/procurementApi';
 import { VoucherStatusChip, VoucherTypeChip, fmtINR, fmtDate, expenseTypeOf, expenseTypeMeta } from './voucherMeta';
+import { fmtAdjustment } from '../vendor-invoices/invoiceRoundOff';
 import { resolveFileUrl } from '../../../utils/fileUrl';
 import StatusChip from '../components/StatusChip';
 import { PFMS } from '../pfmsTheme';
@@ -411,6 +412,7 @@ const VoucherPanel = ({
                   paidTile, balanceTile,
                 ] : [
                   { label: 'Invoice Amount', value: fmtINR(v.invoiceAmount) },
+                  ...(Number(v.roundOffAmount) ? [{ label: 'Round Off (incl.)', value: fmtAdjustment(v.roundOffAmount) }] : []),
                   { label: 'Advance', value: fmtINR(v.advancePaid) },
                   { label: 'Debit Note', value: fmtINR(v.debitNoteAmount) },
                   { label: 'Net Payable', value: fmtINR(v.netPayableAmount) },

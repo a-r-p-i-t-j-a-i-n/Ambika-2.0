@@ -7,6 +7,7 @@ import VendorPurchaseOrder from '../purchase-order/purchaseOrder.model.js';
 import ProformaInvoice from '../proforma-invoice/proformaInvoice.model.js';
 import VendorVoucher from '../voucher/voucher.model.js';
 import { invoiceWorkflowFilter } from './invoiceWorkflow.js';
+import { applyRoundOff, roundsToZero, normalizeRoundOffMode } from './invoiceRoundOff.js';
 import { assertNoLiveExpenseOnPos } from '../voucher/expenseLink.js';
 import { findBillNumberUse, billNumberUseMessage } from '../voucher/billNumber.js';
 import { supplierIdsFor } from '../voucher/supplierIdentity.js';
@@ -225,6 +226,18 @@ const normalizeDoc = (d) => (d?.fileUrl
   ? { fileName: d.fileName || '', fileUrl: d.fileUrl, fileType: d.fileType || '', uploadedAt: new Date() }
   : { fileName: '', fileUrl: '', fileType: '', uploadedAt: null });
 
+/** Apply the manual round off to a calculated total (invoiceRoundOff.js); refuses a ₹0 result. */
+const roundedInvoice = (calculatedAmount, mode) => {
+  const r = applyRoundOff(calculatedAmount, mode);
+  if (roundsToZero(r)) throw new AppError('Round Down would make the invoice amount zero — the invoice total is below ₹1', 400);
+  return r;
+};
+
+/** A live (not cancelled / deleted) voucher already carries this invoice's amounts. */
+const hasLiveVoucher = async (invoiceId) => Boolean(await VendorVoucher.exists({
+  invoiceId, isDeleted: { $ne: true }, voucherStatus: { $ne: 'CANCELLED' },
+}));
+
 const computeNetPayable = (inv) =>
   round2((inv.invoiceAmount || 0) - (inv.debitNoteAmount || 0) - (inv.advancePaid || 0));
 
@@ -373,7 +386,10 @@ export const vendorInvoiceService = {
     const doc = normalizeDoc(data.invoiceDocument);
     const debitDoc = normalizeDoc(data.debitNoteDocument);
     // Rule 2 & 6: deduct only the PI advance not yet allocated to other invoices.
-    const invoiceAmount = itemTotals.invoiceAmount;
+    // Manual round off: once, on the calculated invoice total, before the debit
+    // note / advance below — the stored invoiceAmount is the final amount.
+    const roundOff = roundedInvoice(itemTotals.invoiceAmount, data.roundOffMode);
+    const invoiceAmount = roundOff.roundedAmount;
     const debitNoteAmount = data.debitNoteRequired ? round2(data.debitNoteAmount) : 0;
     const { advanceAvailable } = await getAdvancePosition(first.piId);
     const advancePaid = allocateAdvance(advanceAvailable, invoiceAmount, debitNoteAmount);
@@ -395,6 +411,8 @@ export const vendorInvoiceService = {
       vendorId: first.vendorId, vendorName: first.vendorName,
       items,
       invoiceAmount: base.invoiceAmount,
+      roundOffMode: roundOff.mode,
+      roundOffAmount: roundOff.roundOffAmount,
       taxableAmount: itemTotals.taxableAmount,
       gstAmount: itemTotals.gstAmount,
       tdsAmount: round2(data.tdsAmount),
@@ -438,6 +456,8 @@ export const vendorInvoiceService = {
   async getById(id) {
     const inv = await VendorInvoice.findOne({ _id: id, isDeleted: { $ne: true } }).populate('createdBy', 'name').lean();
     if (!inv) throw new AppError('Vendor invoice not found', 404);
+    // The form disables the round-off buttons while a voucher holds the amounts.
+    inv.roundOffLocked = await hasLiveVoucher(inv._id);
     return inv;
   },
 
@@ -570,8 +590,21 @@ export const vendorInvoiceService = {
     if (invoiceNumberChanged(inv.invoiceNumber, data.invoiceNumber)) {
       await assertUniqueInvoiceNumber(inv.vendorId, data.invoiceNumber, inv._id);
     }
-    const { invoiceDocument, debitNoteDocument, items: submittedItems, ...rest } = data;
+    const { invoiceDocument, debitNoteDocument, items: submittedItems, roundOffMode: requestedMode, ...rest } = data;
+    // Round off is always recomputed from the CALCULATED amount (final − stored
+    // round off), never from the amount last shown — so it cannot accumulate.
+    const storedAmount = round2(inv.invoiceAmount);
+    let calculatedAmount = round2(storedAmount - round2(inv.roundOffAmount));
+    const currentMode = normalizeRoundOffMode(inv.roundOffMode);
+    const roundMode = requestedMode ? normalizeRoundOffMode(requestedMode) : currentMode;
+    // The voucher prepared on approval holds a copy of the amounts: the mode can
+    // no longer be switched once it exists (it would leave the two disagreeing).
+    if (roundMode !== currentMode && await hasLiveVoucher(inv._id)) {
+      throw new AppError('Round off can no longer be changed — this invoice already has a voucher. Cancel the voucher first.', 400);
+    }
     Object.assign(inv, rest);
+    // An invoiceAmount sent without items that is not merely the stored final amount echoed back.
+    if (rest.invoiceAmount !== undefined && round2(rest.invoiceAmount) !== storedAmount) calculatedAmount = round2(rest.invoiceAmount);
 
     // When items are supplied, re-derive items + amounts from the invoice's QCs +
     // PO (authoritative), excluding THIS invoice from the already-invoiced tally.
@@ -586,11 +619,16 @@ export const vendorInvoiceService = {
         const r = buildInvoiceItems(qcs, po?.items || [], submittedItems, invoicedMap, poItemIdByGrnItem);
         assertWithinPending(r.items, opts.allowExcess);
         inv.items = r.items;
-        inv.invoiceAmount = r.totals.invoiceAmount;
+        calculatedAmount = r.totals.invoiceAmount;
         inv.taxableAmount = r.totals.taxableAmount;
         inv.gstAmount = r.totals.gstAmount;
       }
     }
+    // One round off, on the invoice total, before the debit note / advance below.
+    const roundOff = roundedInvoice(calculatedAmount, roundMode);
+    inv.invoiceAmount = roundOff.roundedAmount;
+    inv.roundOffMode = roundOff.mode;
+    inv.roundOffAmount = roundOff.roundOffAmount;
 
     if (invoiceDocument) inv.invoiceDocument = normalizeDoc(invoiceDocument);
     if (debitNoteDocument) inv.debitNoteDocument = normalizeDoc(debitNoteDocument);

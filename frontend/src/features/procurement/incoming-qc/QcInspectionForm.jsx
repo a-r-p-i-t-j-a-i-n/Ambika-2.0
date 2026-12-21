@@ -5,7 +5,7 @@ import { ClipboardCheck, FileText, MessageSquareText } from 'lucide-react';
 import { useSnackbar } from 'notistack';
 import { useUploadOrderDocumentMutation } from '../../../store/api/dispatchControlApi';
 import { fileHref } from '../indents/indentMeta';
-import { lineBalanced, legacyLineDetail, round2 } from './qcForm';
+import { lineBalanced, legacyLineDetail, acceptedEditPatch, round2 } from './qcForm';
 import { frozenRule, frozenStockText } from '../../../utils/unitConversion';
 import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
 import {
@@ -63,21 +63,24 @@ const QcInspectionForm = ({
     } catch (err) { enqueueSnackbar(err?.data?.message || 'Upload failed', { variant: 'error' }); }
   };
 
-  // Entering Accepted / Rejected on a line that still carries rework from the
-  // earlier form re-splits it two-way: the rework is cleared only by that edit.
-  const setQty = (idx, it, key, value) => onItemChange(idx, {
-    [key]: value,
-    ...(round2(it.reworkQty) > 0 ? { reworkQty: 0 } : {}),
-  });
+  // Entering Accepted recalculates Rejected (Received − Accepted); on a line that
+  // still carries rework from the earlier form this also re-splits it two-way.
+  const setAccepted = (idx, it, value) => onItemChange(idx, acceptedEditPatch(it, value));
 
   const qtyField = (idx, it, key, label) => (
     <Box sx={{ minWidth: 0 }}>
       {!wide && <CellCaption>{label}</CellCaption>}
       {readOnly ? (
         <Typography sx={{ textAlign: wide ? 'center' : 'left', fontWeight: 700, fontSize: '0.92rem', color: PFMS.ink }}>{it[key]}</Typography>
+      ) : key === 'rejectedQty' ? (
+        // Rejected = Received − Accepted: calculated, shown, not typed.
+        <TextField size="small" type="number" fullWidth value={it[key]} error={!lineBalanced(it)}
+          sx={{ ...pfmsNoSpinSx, '& .MuiOutlinedInput-root': { bgcolor: '#f1f5f9' }, '& input': { cursor: 'default' } }}
+          InputProps={{ readOnly: true }}
+          inputProps={{ tabIndex: -1, 'data-testid': 'qc-rejected', title: 'Calculated: Received − Accepted', style: { textAlign: 'center', fontWeight: 700 }, 'aria-label': `${label} — ${it.itemName}` }} />
       ) : (
         <TextField size="small" type="number" fullWidth value={it[key]} error={!lineBalanced(it)}
-          onChange={(e) => setQty(idx, it, key, e.target.value)}
+          onChange={(e) => setAccepted(idx, it, e.target.value)}
           // No up/down spinner arrows, and the mouse wheel can't nudge the value.
           onWheel={(e) => e.target.blur()}
           sx={pfmsNoSpinSx}

@@ -21,6 +21,11 @@ import { useVoucherApprovalQueue, APPROVAL_STAGES } from './voucherApprovalQueue
 const VoucherList = lazyWithRetry(() => import('./VoucherList'));
 
 const btnSx = { px: 1.25, py: 0.25, minHeight: 30, fontSize: '0.75rem', fontWeight: 700, whiteSpace: 'nowrap' };
+// The long "Create Bill Passing Voucher" label wraps onto two lines so the action column stays narrow
+// (the table fits 1366px without a sideways scroll).
+const createBtnSx = { ...btnSx, whiteSpace: 'normal', textAlign: 'left', lineHeight: 1.15, py: 0.4, px: 1, maxWidth: 148, minHeight: 38 };
+// Cell text wraps (up to two lines in the 50px row) instead of being cut off or widening the table.
+const wrapSx = { lineHeight: 1.2, whiteSpace: 'normal', overflowWrap: 'anywhere' };
 
 /** The voucher the Sign & Approve window opens on, from an invoice whose voucher was just prepared. */
 const voucherFromInvoice = (inv, prepared) => ({
@@ -58,11 +63,11 @@ const AwaitingApprovalList = () => {
     if (r.kind === 'voucher') {
       if (r.stage === 'MD' && !isMd) return <Chip size="small" label="Waiting for MD" sx={{ fontWeight: 700, bgcolor: '#fffbeb', color: '#b45309' }} />;
       return (
-        <Button size="small" variant="contained" disableElevation sx={btnSx} data-testid="voucher-approve-row"
+        <Button size="small" variant="contained" disableElevation sx={r.stage === 'MD' ? btnSx : createBtnSx} data-testid="voucher-approve-row"
           startIcon={r.stage === 'MD' ? <FileSignature size={14} /> : <CheckCircle2 size={14} />}
-          aria-label={`${r.stage === 'MD' ? 'Sign & Approve' : 'Approve'} ${r.voucherNumber}`}
+          aria-label={`${r.stage === 'MD' ? 'Sign & Approve' : 'Create Bill Passing Voucher'} ${r.voucherNumber}`}
           onClick={(e) => { e.stopPropagation(); setSignVoucher(r.record); }}>
-          {r.stage === 'MD' ? 'Sign & Approve' : 'Approve'}
+          {r.stage === 'MD' ? 'Sign & Approve' : 'Create Bill Passing Voucher'}
         </Button>
       );
     }
@@ -81,20 +86,20 @@ const AwaitingApprovalList = () => {
 
   const columns = [
     serialColumn(),
-    { field: 'voucherNumber', headerName: 'VOUCHER NO', width: 150, renderCell: (p) => (p.value
-      ? <Typography variant="body2" fontWeight={700} color="primary.main">{p.value}</Typography>
+    { field: 'voucherNumber', headerName: 'VOUCHER NO', flex: 1, minWidth: 110, renderCell: (p) => (p.value
+      ? <Typography variant="body2" fontWeight={700} color="primary.main" sx={wrapSx}>{p.value}</Typography>
       : <Typography variant="body2" color="text.disabled">—</Typography>) },
-    { field: 'invoiceNumber', headerName: 'INVOICE NO', width: 125, renderCell: (p) => <Typography variant="body2" fontWeight={600}>{p.value || '—'}</Typography> },
-    { field: 'date', headerName: 'DATE', width: 100, renderCell: (p) => fmtDate(p.value) },
-    { field: 'poNumber', headerName: 'PO NO', width: 130, renderCell: (p) => p.value || '—' },
-    { field: 'grnNumbers', headerName: 'GRN NO', width: 140, sortable: false, valueGetter: (v) => (v || []).join(', ') || '—' },
-    { field: 'vendorName', headerName: 'VENDOR', flex: 1, minWidth: 150, renderCell: (p) => <Typography variant="body2" fontWeight={600} noWrap>{p.value || '—'}</Typography> },
-    { field: 'amount', headerName: 'NET PAYABLE', width: 120, align: 'right', headerAlign: 'right', renderCell: (p) => <Typography variant="body2" fontWeight={700} sx={{ color: '#b45309' }}>{fmtINR(p.value)}</Typography> },
-    { field: 'stage', headerName: 'STATUS', width: 250, sortable: false, renderCell: (p) => {
+    { field: 'invoiceNumber', headerName: 'INVOICE NO', flex: 0.8, minWidth: 92, renderCell: (p) => <Typography variant="body2" fontWeight={600} sx={wrapSx}>{p.value || '—'}</Typography> },
+    { field: 'date', headerName: 'DATE', width: 88, renderCell: (p) => fmtDate(p.value) },
+    { field: 'poNumber', headerName: 'PO NO', flex: 1, minWidth: 96, renderCell: (p) => <Typography variant="body2" sx={wrapSx}>{p.value || '—'}</Typography> },
+    { field: 'grnNumbers', headerName: 'GRN NO', flex: 1, minWidth: 96, sortable: false, valueGetter: (v) => (v || []).join(', ') || '—', renderCell: (p) => <Typography variant="body2" sx={wrapSx}>{p.value}</Typography> },
+    { field: 'vendorName', headerName: 'VENDOR', flex: 1.2, minWidth: 82, renderCell: (p) => <Typography variant="body2" fontWeight={600} sx={wrapSx}>{p.value || '—'}</Typography> },
+    { field: 'amount', headerName: 'NET PAYABLE', width: 112, align: 'right', headerAlign: 'right', renderCell: (p) => <Typography variant="body2" fontWeight={700} sx={{ color: '#b45309' }}>{fmtINR(p.value)}</Typography> },
+    { field: 'stage', headerName: 'STATUS', flex: 1.3, minWidth: 150, sortable: false, renderCell: (p) => {
       const s = APPROVAL_STAGES[p.value];
-      return <Chip size="small" label={s.label} sx={{ fontWeight: 700, color: s.color, bgcolor: s.bg, border: `1px solid ${s.color}33` }} />;
+      return <Chip size="small" label={s.label} sx={{ fontWeight: 700, color: s.color, bgcolor: s.bg, border: `1px solid ${s.color}33`, height: 'auto', py: 0.25, '& .MuiChip-label': { whiteSpace: 'normal', lineHeight: 1.15, fontSize: '0.72rem', px: 1 } }} />;
     } },
-    rowActionsColumn((p) => actionOf(p.row), { headerName: 'ACTIONS', width: 160, align: 'center', headerAlign: 'center' }),
+    rowActionsColumn((p) => actionOf(p.row), { headerName: 'ACTIONS', width: 172, align: 'center', headerAlign: 'center' }),
   ];
 
   return (
@@ -102,7 +107,7 @@ const AwaitingApprovalList = () => {
       <Box>
         <Typography sx={pfmsTitleSx}>Awaiting Approval — Step 1.11 ({total ?? 0})</Typography>
         <Typography sx={{ ...pfmsSubtitleSx, mt: 0.25 }}>
-          Each saved vendor invoice gets its voucher automatically. Approve opens its purchase voucher PDF (the vendor&apos;s invoice copy one click away) — then Approve, or Sign &amp; Approve. Next: Tally Entry (1.12)
+          Each saved vendor invoice gets its voucher automatically. Create Bill Passing Voucher opens a review of the voucher — details, PDF and the vendor&apos;s invoice copy — and creates it only when you confirm (the MD: Approve, or Sign &amp; Approve). Next: Tally Entry (1.12)
         </Typography>
       </Box>
       <Paper sx={{ ...pfmsCardSx, minHeight: 360, overflow: 'hidden' }}>
@@ -112,7 +117,11 @@ const AwaitingApprovalList = () => {
           {...rowActionsGridProps}
           onRowClick={(p) => navigate(p.row.kind === 'voucher' ? `/procurement/vouchers/${p.row.record._id}` : `/procurement/vendor-invoices/${p.row.record._id}`)}
           localeText={{ noRowsLabel: 'Nothing is waiting for approval' }}
-          sx={[{ border: 0, '& .MuiDataGrid-row': { cursor: 'pointer' } }, rowActionsGridSx]} />
+          sx={[{ border: 0, '& .MuiDataGrid-row': { cursor: 'pointer' },
+            // The shared grid theme ellipsises a one-line value; here it wraps (2 lines max) so nothing is hidden.
+            '& .MuiDataGrid-cell > .MuiTypography-root': { whiteSpace: 'normal', textOverflow: 'clip' },
+            // The last header's resize handle (24px, right edge) poked 5px past the grid and made it scroll sideways on its own.
+            '& .MuiDataGrid-columnHeader[data-field="__actions"] .MuiDataGrid-columnSeparator': { display: 'none' } }, rowActionsGridSx]} />
       </Paper>
       {signVoucher && <VoucherSignApproveDialog key={signVoucher._id} voucher={signVoucher} onClose={() => setSignVoucher(null)} />}
       <VoucherFormDialog open={Boolean(createFor)} presetInvoice={createFor} onClose={() => setCreateFor(null)} />

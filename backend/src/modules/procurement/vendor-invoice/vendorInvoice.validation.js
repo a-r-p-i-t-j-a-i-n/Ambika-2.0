@@ -2,6 +2,7 @@ import Joi from 'joi';
 import { PAGINATION } from '../../../config/constants.js';
 import { INVOICE_STATUS } from './vendorInvoice.model.js';
 import { INVOICE_WORKFLOW_KEYS } from './invoiceWorkflow.js';
+import { ROUND_OFF_MODES } from './invoiceRoundOff.js';
 
 const objectId = Joi.string().regex(/^[0-9a-fA-F]{24}$/);
 
@@ -11,6 +12,10 @@ const objectId = Joi.string().regex(/^[0-9a-fA-F]{24}$/);
 const statusList = (values) => Joi.string()
   .custom((v, helpers) => (v.split(',').every((s) => values.includes(s)) ? v : helpers.error('any.only')))
   .messages({ 'any.only': `{{#label}} must be one or more (comma-separated) of [${values.join(', ')}]` });
+
+// Manual round off of the invoice total. Only the MODE is accepted from a client;
+// a roundOffAmount / final total in the body is stripped and recomputed.
+const roundOffMode = Joi.string().valid(...ROUND_OFF_MODES);
 
 const docSchema = Joi.object({
   fileName:   Joi.string().trim().max(300).allow('', null),
@@ -55,6 +60,7 @@ export const createInvoiceSchema = Joi.object({
   invoiceReceivedDate: Joi.date().optional(),
   items:               Joi.array().items(invoiceItem).optional(),
   invoiceAmount:       Joi.number().min(0).default(0), // recomputed from items when present
+  roundOffMode:        roundOffMode,                   // the adjustment itself is always computed server-side
   taxableAmount:       Joi.number().min(0).default(0),
   gstAmount:           Joi.number().min(0).default(0),
   tdsAmount:           Joi.number().min(0).default(0),
@@ -74,6 +80,7 @@ export const updateInvoiceSchema = Joi.object({
   invoiceReceivedDate: Joi.date(),
   items:               Joi.array().items(invoiceItem),
   invoiceAmount:       Joi.number().min(0),
+  roundOffMode:        roundOffMode,
   taxableAmount:       Joi.number().min(0),
   gstAmount:           Joi.number().min(0),
   tdsAmount:           Joi.number().min(0),

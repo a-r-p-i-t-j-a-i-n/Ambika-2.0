@@ -9,20 +9,23 @@
  *   supplier acceptance | For <Company> — stamp + digital authorisation
  *   footer bar
  *
- * Nothing is signed or stamped until the PO is APPROVED: before that the
- * signatory block prints dashed placeholders of the same size, so approving
- * never moves anything else on the page. The images are the versions captured
+ * Nothing is signed or stamped until an approver actually signs the PO
+ * (poSigning.js poCarriesSignature — approved by the system while it was created
+ * / sent does not count): until then the signatory block prints dashed
+ * placeholders of the same size, so signing never moves anything else on the page. The images are the versions captured
  * at approval (resolvePoSignatory in the service), not today's defaults.
  */
 import { logger } from '../../../utils/logger.js';
 import env from '../../../config/env.js';
-import { PO_APPROVAL_STATUS } from './purchaseOrder.model.js';
-import { drawSignatureBox } from '../../approvals/signatureBlock.pdf.js';
+import { drawSignatureBox, drawStamp, renderSignatureWithLocation, LOCATION_LINE_H } from '../../approvals/signatureBlock.pdf.js';
+import { STAMP_KIND, stampKindFor } from '../../approvals/stampPolicy.js';
+import { signingCityOf } from '../../../common/geo/signingLocation.js';
+import { poCarriesSignature, poIsApproved, poSigningEvent } from './poSigning.js';
 import { resolvePoTerms, pdfSafePoTerms } from './poTerms.js';
 import {
   PAGE, PAD_X, CONTENT_BOTTOM, C, F, newAglDocument, drawAglHeader, drawContinuationHeader,
   drawFooterBars, sectionHeader, label, money, hLine, vLine, amt, qtyText, dmy, dMonY,
-  amountInWords, erpTag,
+  amountInWords, erpTag, builtinCheckedStamp,
 } from '../../../services/aglPdfTheme.js';
 
 const W = PAGE.w;
@@ -342,6 +345,9 @@ const drawTerms = (doc, po, company, y) => {
 const REV_HEAD_H = 16;
 const REV_ROW_H = 18;
 const SIGN_H = 112;
+// A PO signed by an approver that carries its signing location is one line taller (the line sits under "Authorized Signatory").
+const poCity = (po) => (poCarriesSignature(po) ? signingCityOf(poSigningEvent(po).signingLocation) : '');
+const signH = (po) => SIGN_H + (poCity(po) ? LOCATION_LINE_H : 0);
 const JSL_NOTE_H = 28;
 
 const revisionRows = (po) => (Number(po.revisionNo) > 0
@@ -381,7 +387,8 @@ const SIG_BOX_H = 52;
 /** Supplier acceptance (left) | For <Company> — stamp + digital authorisation (right). */
 const drawSignatures = (doc, po, company, y) => {
   const top = y;
-  vLine(doc, HALF, top, top + SIGN_H);
+  const H = signH(po);
+  vLine(doc, HALF, top, top + H);
   // Left — supplier acceptance.
   doc.font(F(doc, 'regular')).fontSize(7.2).fillColor(C.label)
     .text('Accepted by (Supplier signature with company seal & date)', PAD_X, top + 12, { width: HALF - PAD_X * 2, lineBreak: false });
@@ -400,37 +407,42 @@ const drawSignatures = (doc, po, company, y) => {
   const stampCx = boxX - 14 - STAMP_D / 2;
   const stampCy = boxY + SIG_BOX_H / 2;
 
-  if (po?.approvalStatus !== PO_APPROVAL_STATUS.APPROVED) {
+  // Signed only by an actual approver's signing event. A PO the system approved while it was created / sent (no
+  // signing event) keeps the unsigned placeholders — approved status alone never applies the signature or stamp.
+  if (!poCarriesSignature(po)) {
     doc.save();
     doc.lineWidth(0.8).dash(2.5, { space: 2 }).circle(stampCx, stampCy, STAMP_D / 2 - 4).stroke('#CBD5E1').undash();
     doc.font(F(doc, 'regular')).fontSize(6.3).fillColor('#94A3B8')
       .text('Stamp', stampCx - 25, stampCy - 3.5, { width: 50, align: 'center', lineBreak: false });
     doc.restore();
-    drawSignatureBox(doc, boxX, boxY, SIG_BOX_W, SIG_BOX_H, null, { pendingText: 'Signature & stamp applied on PO approval' });
+    drawSignatureBox(doc, boxX, boxY, SIG_BOX_W, SIG_BOX_H, null, { pendingText: poIsApproved(po) ? 'Signature & stamp applied on MD signing' : 'Signature & stamp applied on PO approval' });
   } else {
-    const { stampImage, signatureImage } = company;
-    if (stampImage) {
-      try {
-        doc.image(stampImage, stampCx - STAMP_D / 2, stampCy - STAMP_D / 2, { fit: [STAMP_D, STAMP_D], align: 'center', valign: 'center' });
-      } catch (err) { logger.error(`[po] company stamp could not be drawn on the PDF: ${err.message}`); }
+    const { signatureImage } = company;
+    // Whoever signed it, when, and in which capacity: the approver's decision, or the MD's later Review & Sign.
+    const event = poSigningEvent(po);
+    // A PO is CHECKED, never "authorised for payment" (approvals/stampPolicy.js): the official green CHECKED
+    // image is drawn — never the company's uploaded / official payment stamp, never a stamp drawn from code.
+    if (stampKindFor('PURCHASE_ORDER') === STAMP_KIND.CHECKED) {
+      drawStamp(doc, { checked: true, image: company.checkedStampImage || builtinCheckedStamp() }, stampCx, stampCy, STAMP_D / 2, { company });
     }
     drawSignatureBox(doc, boxX, boxY, SIG_BOX_W, SIG_BOX_H, {
       imageBuffer: signatureImage || null,
-      signedByName: po.approval?.decidedBy || '',
-      signedAt: po.approval?.decidedAt || null,
-      // approvalPreview: the reviewer's look before deciding (approvalPreviewPdf).
-      designation: po.approvalPreview ? 'Approval preview' : 'Approved',
+      signedByName: event.decidedBy || '',
+      signedAt: event.decidedAt || null,
+      // approvalPreview: the reviewer's look before deciding / signing (approvalPreviewPdf).
+      designation: po.approvalPreview ? (event.reviewed ? 'Review preview' : 'Approval preview') : (event.reviewed ? 'Reviewed' : 'Approved'),
     }, { erp: erpTag() });
   }
   hLine(doc, rx + 40, rx + rw, top + 90, '#D8D5CE', 0.9);
   doc.font(F(doc, 'regular')).fontSize(7.6).fillColor('#8F8C84')
     .text('Authorized Signatory', rx, top + 96, { width: rw, align: 'right', lineBreak: false });
-  hLine(doc, 0, W, top + SIGN_H);
-  return top + SIGN_H;
+  renderSignatureWithLocation(doc, { location: poCity(po) }, rx, top + 108, rw);
+  hLine(doc, 0, W, top + H);
+  return top + H;
 };
 
 const drawClosing = (doc, po, company, y, { jsl }) => {
-  const need = 6 + REV_HEAD_H + REV_ROW_H * revisionRows(po).length + SIGN_H + (jsl ? JSL_NOTE_H : 0);
+  const need = 6 + REV_HEAD_H + REV_ROW_H * revisionRows(po).length + signH(po) + (jsl ? JSL_NOTE_H : 0);
   y = ensure(doc, po, company, y, need);
   y = drawRevisionLog(doc, po, y + 4);
   y = drawSignatures(doc, po, company, y);

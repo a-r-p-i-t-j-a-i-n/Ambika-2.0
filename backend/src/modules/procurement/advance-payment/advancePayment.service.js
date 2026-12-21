@@ -442,7 +442,7 @@ export const advancePaymentService = {
       ).lean() : null,
       AdvancePayment.find({ piId: payment.piId, isDeleted: { $ne: true } }).select(HISTORY_FIELDS).sort('createdAt').lean(),
       DocumentApproval.findOne({ documentType: 'PROFORMA_INVOICE', documentId: payment.piId })
-        .select('status signedByName designation signedAt signatureAssetId stampSource stampAssetId').lean(),
+        .select('status signedByName designation signedAt signatureAssetId stampSource stampAssetId signingLocation').lean(),
     ]);
     const at = history.findIndex((h) => idStr(h._id) === idStr(payment._id));
     const previous = at >= 0 ? history.slice(0, at) : [];
@@ -464,7 +464,7 @@ export const advancePaymentService = {
     const detail = await this.getDetail(id);
     const company = await loadPdfCompany();
     // The MD's sign-off exactly as the PI was signed (recorded signature / stamp versions).
-    detail.mdSig = await pdfSignatureOf(detail.mdApproval);
+    detail.mdSig = await pdfSignatureOf(detail.mdApproval, { documentType: 'PROFORMA_INVOICE' });
     const buffer = await buildAdvancePaymentPdfBuffer(detail, company);
     return { buffer, fileName: `${detail.payment.paymentNumber.replace(/[^A-Za-z0-9._-]+/g, '-')}.pdf` };
   },

@@ -113,7 +113,8 @@ const voucherSchema = new Schema({
   qcIds:         { type: [{ type: Schema.Types.ObjectId, ref: 'IncomingQC' }], default: [] },
 
   // ── Financials (snapshot from the invoice) ──
-  invoiceAmount:    { type: Number, default: 0 },
+  invoiceAmount:    { type: Number, default: 0 }, // final (already rounded) invoice amount
+  roundOffAmount:   { type: Number, default: 0 }, // the invoice's round off, for display / PDF only — never re-applied
   advancePaid:      { type: Number, default: 0, min: 0 },
   debitNoteAmount:  { type: Number, default: 0, min: 0 },
   netPayableAmount: { type: Number, default: 0 },

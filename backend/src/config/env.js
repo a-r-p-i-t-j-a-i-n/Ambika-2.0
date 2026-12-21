@@ -35,6 +35,17 @@ const env = {
   // HTTPS (port 443) instead of SMTP — works even when ISPs block SMTP ports.
   BREVO_API_KEY: process.env.BREVO_API_KEY || '',
 
+  // Reverse geocoding of the MD's signing location (common/geo/reverseGeocode.js).
+  // Server-side only — the key never reaches the browser. provider: nominatim
+  // (any Nominatim-compatible endpoint; the public openstreetmap.org instance is
+  // for light use only — host your own or use a commercial one in production) or google.
+  GEOCODER_PROVIDER:   (process.env.GEOCODER_PROVIDER || 'nominatim').trim().toLowerCase(),
+  GEOCODER_URL:        (process.env.GEOCODER_URL || '').trim().replace(/\/+$/, ''),
+  GEOCODER_API_KEY:    process.env.GEOCODER_API_KEY || '',
+  // Nominatim's policy requires an identifying User-Agent (an app name, optionally + contact).
+  GEOCODER_USER_AGENT: process.env.GEOCODER_USER_AGENT || 'AmbikaPurchaseFMS/2.0',
+  GEOCODER_TIMEOUT_MS: parseInt(process.env.GEOCODER_TIMEOUT_MS, 10) || 6000,
+
   RATE_LIMIT_WINDOW_MS: parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 900000,
   RATE_LIMIT_MAX:       parseInt(process.env.RATE_LIMIT_MAX, 10)       || 200,
 };
