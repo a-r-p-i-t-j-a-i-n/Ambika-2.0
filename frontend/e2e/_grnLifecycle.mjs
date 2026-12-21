@@ -66,10 +66,14 @@ export const confirmCompleteQc = async (page, { doubleClick = false } = {}) => {
   await page.waitForTimeout(1500);
 };
 
-/** Accepted / Rejected inputs of one QC line. */
+/**
+ * Accepted input of one QC line. Rejected is calculated (Received − Accepted) and
+ * read-only, so it is not typed: `rejected` is only the figure the caller expects.
+ */
 export const setQcSplit = async (scope, item, accepted, rejected) => {
   await qcSection(scope).getByLabel(`Accepted — ${item}`, { exact: true }).fill(String(accepted));
-  await qcSection(scope).getByLabel(`Rejected — ${item}`, { exact: true }).fill(String(rejected));
+  const got = await qcSection(scope).getByLabel(`Rejected — ${item}`, { exact: true }).inputValue();
+  if (Number(got) !== Number(rejected)) throw new Error(`QC "${item}": Rejected is calculated as ${got}, the spec expected ${rejected}`);
 };
 
 /**

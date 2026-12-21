@@ -41,7 +41,7 @@ import { grnPoBlockReason } from './grnPoBlockReason';
 import StatusChip from '../components/StatusChip';
 import {
   pickGrnQc, emptyHeader, headerFromQc, linesFromGrn, mergeEnteredLines, lineKey, allLinesBalanced,
-  lineBalanced, legacyLineDetail, expectedQcResult, qcTotals,
+  lineBalanced, legacyLineDetail, expectedQcResult, qcTotals, acceptedEditPatch,
 } from '../incoming-qc/qcForm';
 import IncomingQCPdfPreview from '../incoming-qc/IncomingQCPdfPreview';
 import { QcResultChip, fmtDate } from '../incoming-qc/qcMeta';
@@ -1122,12 +1122,22 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
     if (!ref) return <TCell key={c.key} col={c} wide={wide}>{nothingReceived}</TCell>;
     const { line } = ref;
     if (!ref.editable) return <TCell key={c.key} col={c} wide={wide}>{qtyText(line[key])}</TCell>;
-    // Entering Accepted / Rejected on a line still carrying an earlier form's
-    // rework re-splits it two-way: only that edit clears the rework.
+    // Rejected = Received − Accepted, per line: calculated and read-only. Entering
+    // Accepted recalculates it (and re-splits a line still carrying an earlier
+    // form's rework two-way: only that edit clears the rework).
+    if (key === 'rejectedQty') {
+      return (
+        <TCell key={c.key} col={c} wide={wide} sx={doQc ? undefined : muteSx}>
+          <TextField size="small" type="number" fullWidth value={line[key]} error={doQc && !lineBalanced(line)}
+            sx={{ ...pfmsNoSpinSx, '& .MuiOutlinedInput-root': { bgcolor: '#f1f5f9' }, '& input': { cursor: 'default' } }} InputProps={{ readOnly: true }}
+            inputProps={{ ...QTY_INPUT, tabIndex: -1, title: 'Calculated: Received − Accepted', 'data-testid': 'qc-rejected', 'aria-label': `${label} — ${line.itemName}` }} />
+        </TCell>
+      );
+    }
     return (
       <TCell key={c.key} col={c} wide={wide} sx={doQc ? undefined : muteSx}>
         <TextField size="small" type="number" fullWidth value={line[key]} error={doQc && !lineBalanced(line)}
-          onChange={(e) => setQcItem(ref.scope, ref.qi, { [key]: e.target.value, ...(round2(line.reworkQty) > 0 ? { reworkQty: 0 } : {}) })}
+          onChange={(e) => setQcItem(ref.scope, ref.qi, acceptedEditPatch(line, e.target.value))}
           onWheel={(e) => e.target.blur()} sx={pfmsNoSpinSx}
           inputProps={{ ...QTY_INPUT, 'aria-label': `${label} — ${line.itemName}` }} />
       </TCell>

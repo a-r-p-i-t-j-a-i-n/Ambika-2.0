@@ -140,7 +140,7 @@ await pickPo(form, /^PO-QS-UI /);
 await form.locator('#grn-f-challan').fill('CH-UI-1');
 await form.locator('#grn-form-qc').scrollIntoViewIfNeeded();
 await qty(form, 'Accepted', 'QS Bolt M8').fill('98');
-await qty(form, 'Rejected', 'QS Bolt M8').fill('2');
+check('Rejected is calculated (Received 100 − Accepted 98 = 2) and read-only', (await qty(form, 'Rejected', 'QS Bolt M8').inputValue()) === '2' && !(await qty(form, 'Rejected', 'QS Bolt M8').isEditable()));
 await form.getByRole('textbox', { name: 'QC Remarks' }).fill('2 bolts bent');
 await form.getByRole('textbox', { name: 'Checked By' }).first().fill('QC Asha').catch(() => {});
 await page.waitForTimeout(300);
@@ -170,7 +170,7 @@ check('3. reopened: GRN field and QC split + remarks restored',
   (await edit.locator('#grn-f-challan').inputValue()) === 'CH-UI-1'
   && (await qty(edit, 'Rejected', 'QS Bolt M8').inputValue()) === '2'
   && (await edit.getByRole('textbox', { name: 'QC Remarks' }).inputValue()) === '2 bolts bent');
-await qty(edit, 'Accepted', 'QS Bolt M8').fill('97');
+await qty(edit, 'Accepted', 'QS Bolt M8').fill('999');   // over-accepted: Rejected stays 0 (calculated), the line cannot balance
 await edit.getByTestId('grn-save-complete').click();
 check('unbalanced QC → Save & Complete refused on the form', await snack(/Accepted \+ Rejected must equal Received/));
 await qty(edit, 'Accepted', 'QS Bolt M8').fill('98');

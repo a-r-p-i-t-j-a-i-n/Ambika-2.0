@@ -81,6 +81,29 @@ export const lineBalanced = (it) => !hasNegative(it)
   && round2(round2(it.acceptedQty) + round2(it.rejectedQty)) === round2(it.receivedQty);
 export const allLinesBalanced = (items = []) => items.length > 0 && items.every(lineBalanced);
 
+/**
+ * Rejected Qty is never typed: Rejected = Received − Accepted, per line.
+ * A value that cannot be a split of Received (negative Accepted, or Accepted
+ * above Received) yields 0 Rejected, so the line stays flagged by lineBalanced
+ * (negative / unbalanced) rather than inventing a negative or oversized figure.
+ */
+export const rejectedFor = (receivedQty, acceptedQty) => {
+  const recv = round2(receivedQty);
+  const acc = round2(acceptedQty);
+  return acc < 0 || acc > recv ? 0 : round2(recv - acc);
+};
+
+/**
+ * The line patch for an Accepted Qty edit: the typed value as-is (so a half-typed
+ * number is not rewritten) plus the recalculated Rejected Qty. A line still
+ * carrying an earlier form's rework is re-split two-way by this edit.
+ */
+export const acceptedEditPatch = (it, value) => ({
+  acceptedQty: value,
+  rejectedQty: rejectedFor(it.receivedQty, value),
+  ...(round2(it.reworkQty) > 0 ? { reworkQty: 0 } : {}),
+});
+
 /** Rework / defect / severity recorded by the earlier form on this line (kept on the record). */
 export const legacyLineDetail = (it) => {
   const parts = [];
