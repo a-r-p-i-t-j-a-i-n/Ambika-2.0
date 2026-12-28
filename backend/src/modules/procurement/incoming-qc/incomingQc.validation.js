@@ -18,6 +18,9 @@ const qcDocumentSchema = Joi.object({
   uploadedAt: Joi.date().optional(),
 });
 
+// The combined GRN + QC form's proof files (one shared upload area).
+const qcDocumentList = Joi.array().items(qcDocumentSchema).max(10);
+
 const qcItemSchema = Joi.object({
   _id:         Joi.string().optional(),
   grnItemId:   objectId.allow('', null),
@@ -51,6 +54,7 @@ export const createQcSchema = Joi.object({
   checkedByName:    Joi.string().trim().max(120).allow('', null),
   preparedBy:       Joi.string().trim().max(120).allow('', null),
   qcReportDocument: qcDocumentSchema.default(null),
+  qcReportDocuments: qcDocumentList,
   photos:           Joi.array().items(Joi.string().trim().max(1000)).default([]),
   remarks:          Joi.string().trim().max(1000).allow('', null),
   items:            Joi.array().items(qcItemSchema).min(1).optional(),
@@ -61,6 +65,7 @@ export const updateQcSchema = Joi.object({
   checkedByName:    Joi.string().trim().max(120).allow('', null),
   preparedBy:       Joi.string().trim().max(120).allow('', null),
   qcReportDocument: qcDocumentSchema,
+  qcReportDocuments: qcDocumentList,
   photos:           Joi.array().items(Joi.string().trim().max(1000)),
   remarks:          Joi.string().trim().max(1000).allow('', null),
   items:            Joi.array().items(qcItemSchema).min(1),

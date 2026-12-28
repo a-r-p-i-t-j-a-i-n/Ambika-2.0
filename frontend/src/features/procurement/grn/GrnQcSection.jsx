@@ -6,7 +6,7 @@ import { useGetIncomingQcsByGrnQuery } from '../../../store/api/procurementApi';
 import QcInspectionForm from '../incoming-qc/QcInspectionForm';
 import IncomingQCPdfPreview from '../incoming-qc/IncomingQCPdfPreview';
 import { QcStatusChip, QcResultChip, fmtDate } from '../incoming-qc/qcMeta';
-import { headerFromQc, linesFromQc, pickGrnQc } from '../incoming-qc/qcForm';
+import { headerFromQc, linesFromQc, pickGrnQc, qcProofDocs } from '../incoming-qc/qcForm';
 import { PFMS } from '../pfmsTheme';
 import { FormSection } from '../components/PfmsFormDialog';
 import { lazyWithRetry } from '../../../utils/lazyWithRetry';
@@ -121,7 +121,7 @@ const GrnQcSection = ({ grn, poId, poNumber, readOnlyGrn = false }) => {
               </Grid>
               <QcInspectionForm readOnly header={headerFromQc(qc)} onHeaderChange={noop}
                 items={linesFromQc(qc)} onItemChange={noop}
-                doc={qc.qcReportDocument?.fileUrl ? qc.qcReportDocument : null} onDocChange={noop} />
+                doc={qc.qcReportDocument?.fileUrl ? qc.qcReportDocument : null} docs={qcProofDocs(qc)} onDocChange={noop} />
             </>
           )}
 

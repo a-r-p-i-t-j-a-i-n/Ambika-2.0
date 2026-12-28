@@ -14,6 +14,7 @@ import {
   useCancelIncomingQcMutation,
   useGetInventoryMovementsByRefQuery,
   useGetVendorInvoicesByQcQuery,
+  useGetGrnByIdQuery,
 } from '../../../store/api/procurementApi';
 import { QcStatusChip, QcResultChip, fmtDate } from './qcMeta';
 import { fileHref } from '../indents/indentMeta';
@@ -21,6 +22,7 @@ import IncomingQCFormDialog from './IncomingQCFormDialog';
 import IncomingQCCompleteDialog from './IncomingQCCompleteDialog';
 import IncomingQCPdfPreview from './IncomingQCPdfPreview';
 import VendorInvoiceFormDialog from '../vendor-invoices/VendorInvoiceFormDialog';
+import MarkInvoiceReceivedDialog from '../grn/MarkInvoiceReceivedDialog';
 import { ReceiptText } from 'lucide-react';
 import NextStepBanner from '../components/NextStepBanner';
 import { pfmsPageSx } from '../pfmsTheme';
@@ -30,6 +32,8 @@ import PfmsDetailsCard, { PfmsDetailsSection } from '../components/PfmsDetailsCa
 import PfmsActivityHistory from '../components/PfmsActivityHistory';
 import { usePfmsViewingStep } from '../components/usePfmsViewingStep';
 import { frozenRule, frozenStockText } from '../../../utils/unitConversion';
+import QcProofFiles from './QcProofFiles';
+import { qcProofDocs } from './qcForm';
 
 // The Incoming QC page is step 1.09.
 const QC_RANGE = [9, 9];
@@ -57,6 +61,10 @@ const IncomingQCDetail = () => {
   const qcPassed = qc && ['PASSED', 'PARTIAL'].includes(qc.qcStatus);
   const { data: invByQcRes } = useGetVendorInvoicesByQcQuery(id, { skip: !qcPassed });
   const existingInvoice = (invByQcRes?.data || [])[0] || null;
+  // Step 1.10: until the GRN's vendor invoice is marked received, "Create Invoice" (now Bill Passing, 1.11) is not open.
+  const { data: grnRes } = useGetGrnByIdQuery(qc?.grnId, { skip: !qcPassed || !qc?.grnId || Boolean(existingInvoice) });
+  const invoiceNotReceived = (grnRes?.data?.invoiceReceivedEffective ?? grnRes?.data?.invoiceReceived) === false;
+  const [receivedOpen, setReceivedOpen] = useState(false);
   const viewStep = usePfmsViewingStep(QC_RANGE, 9);
   // Opened from an FMS task (?fmsTask=…) — only then show the task's doer card.
   const [searchParams] = useSearchParams();
@@ -106,10 +114,16 @@ const IncomingQCDetail = () => {
         desc: 'Invoice pricing is sourced from the Purchase Order line, and this GRN has none. Contact an administrator if this material still needs to be invoiced.',
         secondary: qc.grnId ? { label: 'View GRN', onClick: goGrn } : null };
     }
+    if (qcPassed && !existingInvoice && invoiceNotReceived) {
+      return { tone: 'info', title: 'QC passed — waiting for the vendor invoice (Step 1.10)',
+        desc: 'Mark Invoice Received once the vendor’s invoice arrives. Bill Passing (Step 1.11) starts after that — the invoice itself is entered there.',
+        primary: { label: 'Mark Invoice Received', icon: <ReceiptText size={16} />, onClick: () => setReceivedOpen(true) },
+        secondary: qc.grnId ? { label: 'View GRN', onClick: goGrn } : null };
+    }
     if (qcPassed && !existingInvoice) {
-      return { tone: 'success', title: 'QC passed — next: record the Vendor Invoice (Step 1.10)',
-        desc: 'Capture the vendor’s tax invoice for the accepted material to proceed to payment.',
-        primary: { label: 'Create Invoice', icon: <ReceiptText size={16} />, onClick: () => setInvoiceOpen(true) },
+      return { tone: 'success', title: 'QC passed — next: Bill Passing Voucher (Step 1.11)',
+        desc: 'Enter the vendor’s tax invoice for the accepted material — its voucher is prepared from it.',
+        primary: { label: 'Create Voucher', icon: <ReceiptText size={16} />, onClick: () => setInvoiceOpen(true) },
         secondary: qc.grnId ? { label: 'View GRN', onClick: goGrn } : null };
     }
     if (qcPassed && existingInvoice) {
@@ -149,7 +163,7 @@ const IncomingQCDetail = () => {
             {editable && !onGrnPage && <Button variant="contained" color="success" startIcon={<ClipboardCheck size={16} />} onClick={() => setCompleteOpen(true)}>Complete QC</Button>}
             {qc.qcPdfUrl && <Button variant="outlined" startIcon={<FileDown size={16} />} onClick={() => setPdfOpen(true)}>QC Report</Button>}
             {qcPassed && existingInvoice && <Button variant="outlined" startIcon={<ReceiptText size={16} />} onClick={() => navigate(`/procurement/vendor-invoices/${existingInvoice._id}`)}>View Invoice</Button>}
-            {qcPassed && !existingInvoice && !(qc.grnId && !qc.poId) && <Button variant="contained" startIcon={<ReceiptText size={16} />} onClick={() => setInvoiceOpen(true)}>Create Invoice</Button>}
+            {qcPassed && !existingInvoice && !(qc.grnId && !qc.poId) && <Button variant="contained" startIcon={<ReceiptText size={16} />} onClick={() => (invoiceNotReceived ? setReceivedOpen(true) : setInvoiceOpen(true))}>{invoiceNotReceived ? 'Mark Invoice Received' : 'Create Voucher'}</Button>}
             {editable && <Button variant="outlined" color="error" startIcon={<Ban size={16} />} onClick={handleCancel}>Cancel</Button>}
           </>
         )}
@@ -198,7 +212,8 @@ const IncomingQCDetail = () => {
                     ? <Box component="span" sx={{ color: 'primary.main', cursor: 'pointer', fontWeight: 700 }} onClick={() => navigate(`/procurement/proforma-invoices/${qc.piId}`)}>{qc.piNumber || 'View'}</Box>
                     : (qc.piNumber || '—') },
                   { label: 'Indent', value: qc.indentNumber || '—' },
-                  ...(qc.qcReportDocument?.fileUrl ? [{ label: 'QC Report / Photo', value: <Box component="a" href={fileHref(qc.qcReportDocument.fileUrl)} target="_blank" rel="noopener" sx={{ color: 'primary.main', fontWeight: 700 }}>{qc.qcReportDocument.fileName || 'View'}</Box> }] : []),
+                  // Every proof file of the QC, each with View + Download (shared with the GRN page).
+                  ...(qcProofDocs(qc).length ? [{ label: 'QC Report / Photo', value: <QcProofFiles docs={qcProofDocs(qc)} label="" compact /> }] : []),
                 ],
               },
               {
@@ -334,6 +349,7 @@ const IncomingQCDetail = () => {
       <IncomingQCFormDialog open={formOpen} qc={qc} onClose={() => setFormOpen(false)} />
       <IncomingQCCompleteDialog open={completeOpen} qc={qc} onClose={() => setCompleteOpen(false)} />
       <IncomingQCPdfPreview open={pdfOpen} qc={qc} onClose={() => setPdfOpen(false)} />
+      <MarkInvoiceReceivedDialog open={receivedOpen} grn={grnRes?.data} onClose={() => setReceivedOpen(false)} />
       <VendorInvoiceFormDialog open={invoiceOpen} presetQc={qc ? { _id: qc._id, qcNumber: qc.qcNumber, vendorName: qc.vendorName, grnNumber: qc.grnNumber, poNumber: qc.poNumber, piId: qc.piId } : null} onClose={() => setInvoiceOpen(false)} />
     </Box>
   );

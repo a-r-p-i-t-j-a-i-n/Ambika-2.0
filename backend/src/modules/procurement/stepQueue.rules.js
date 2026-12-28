@@ -151,22 +151,22 @@ export const STEP_QUEUES = {
     },
   },
 
-  // Step 1.10 — QC-accepted material not yet (fully) invoiced. Rows come from
-  // the Vendor Invoice module's own invoiceable calculation.
+  // Step 1.10 — received GRNs whose vendor invoice is not marked as received yet
+  // (the GRN's Invoice Received = No). It is only a status: the invoice itself is
+  // entered at 1.11 once this says Yes.
   VENDOR_INVOICE: {
     label: 'Awaiting invoice',
-    entityType: 'QC',
-    toRow: (qc) => ({
-      number: qc.grnNumber || qc.qcNumber || '',
-      refs: [qc.qcNumber && `QC ${qc.qcNumber}`, qc.poNumber && `PO ${qc.poNumber}`].filter(Boolean),
-      vendorName: qc.vendorName || '',
-      date: qc.qcDate || qc.grnDate || null,
+    entityType: 'GRN',
+    toRow: (grn) => ({
+      number: grn.grnNumber || '',
+      refs: [grn.poNumber && `PO ${grn.poNumber}`, grn.challanNumber && `Challan ${grn.challanNumber}`].filter(Boolean),
+      vendorName: grn.vendorName || '',
+      date: grn.grnDate || grn.completedAt || grn.createdAt || null,
       amount: null,
-      pendingQty: num(qc.totalPendingInvoiceQty),
       state: 'READY',
-      statusLabel: (Number(qc.totalPendingInvoiceQty) || 0) < (Number(qc.totalAccepted) || 0) ? 'Part invoiced' : 'Invoice pending',
-      link: `/procurement/incoming-qc/${qc._id}`,
-      action: 'CREATE_INVOICE',
+      statusLabel: 'Invoice not received',
+      link: `/procurement/grns/${grn._id}`,
+      action: 'MARK_INVOICE_RECEIVED',
     }),
   },
 

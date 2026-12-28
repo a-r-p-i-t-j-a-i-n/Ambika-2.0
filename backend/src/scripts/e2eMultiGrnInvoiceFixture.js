@@ -79,6 +79,7 @@ const makeGrn = async (grnNumber, lines, user) => {
   const pos = [...new Map(lines.map(([po]) => [String(po._id), po])).values()];
   const head = pos[0];
   const grn = await GoodsReceiptNote.create({
+    invoiceReceived: true, // the vendor invoice is in hand — otherwise Step 1.10 holds the GRN back
     grnNumber, poId: head._id, poNumber: head.poNumber,
     poIds: pos.map((p) => p._id), poNumbers: pos.map((p) => p.poNumber),
     piId: head.piId || undefined, piNumber: head.piNumber || '',

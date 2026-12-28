@@ -40,6 +40,9 @@ const grnDocumentSchema = Joi.object({
   uploadedAt: Joi.date().optional(),
 });
 
+// GRN Proof: the whole list of files (challanDocument stays the first, for older callers).
+const grnDocumentList = Joi.array().items(grnDocumentSchema).max(10);
+
 const grnItemSchema = Joi.object({
   _id:         Joi.string().optional(),
   poItemId:    objectId.allow('', null),
@@ -99,6 +102,7 @@ export const createGrnSchema = Joi.object({
   challanNumber:   Joi.string().trim().max(120).allow('', null),
   invoiceNumber:   Joi.string().trim().max(120).allow('', null),
   invoiceDate:     Joi.date().allow('', null),
+  invoiceReceived: Joi.boolean(),
   vehicleNumber:   Joi.string().trim().max(60).allow('', null),
   receivedBy:      Joi.string().trim().max(120).allow('', null),
   preparedBy:      Joi.string().trim().max(120).allow('', null),
@@ -109,6 +113,7 @@ export const createGrnSchema = Joi.object({
   // none (an older client); each line carries its own items[].howItemReceived.
   howItemReceived: Joi.string().valid(...Object.values(HOW_ITEM_RECEIVED)).default(HOW_ITEM_RECEIVED.FULL_MATERIAL_RECEIVED),
   challanDocument: grnDocumentSchema.default(null),
+  challanDocuments: grnDocumentList,
   invoiceDocument: grnDocumentSchema.default(null),
   remarks:         Joi.string().trim().max(1000).allow('', null),
   // Auto-loaded from the PO when omitted on a normal GRN; a W/O PO GRN has no PO
@@ -135,6 +140,7 @@ export const previewGrnPdfSchema = Joi.object({
   challanNumber:   Joi.string().trim().max(120).allow('', null),
   invoiceNumber:   Joi.string().trim().max(120).allow('', null),
   invoiceDate:     Joi.date().allow('', null),
+  invoiceReceived: Joi.boolean(),
   vehicleNumber:   Joi.string().trim().max(60).allow('', null),
   receivedBy:      Joi.string().trim().max(120).allow('', null),
   preparedBy:      Joi.string().trim().max(120).allow('', null),
@@ -159,6 +165,7 @@ export const updateGrnSchema = Joi.object({
   challanNumber:   Joi.string().trim().max(120).allow('', null),
   invoiceNumber:   Joi.string().trim().max(120).allow('', null),
   invoiceDate:     Joi.date().allow('', null),
+  invoiceReceived: Joi.boolean(),
   vehicleNumber:   Joi.string().trim().max(60).allow('', null),
   receivedBy:      Joi.string().trim().max(120).allow('', null),
   preparedBy:      Joi.string().trim().max(120).allow('', null),
@@ -166,6 +173,7 @@ export const updateGrnSchema = Joi.object({
   // No default: a PATCH that does not mention it leaves the saved value alone.
   rmReceivedAtLocation: rmReceivedAtField,
   challanDocument: grnDocumentSchema,
+  challanDocuments: grnDocumentList,
   invoiceDocument: grnDocumentSchema,
   remarks:         Joi.string().trim().max(1000).allow('', null),
   items:           Joi.array().items(grnItemSchema).min(1),
@@ -209,11 +217,13 @@ export const correctGrnSchema = Joi.object({
   challanNumber:   Joi.string().trim().max(120).allow('', null),
   invoiceNumber:   Joi.string().trim().max(120).allow('', null),
   invoiceDate:     Joi.date().allow('', null),
+  invoiceReceived: Joi.boolean(),
   vehicleNumber:   Joi.string().trim().max(60).allow('', null),
   receivedBy:      Joi.string().trim().max(120).allow('', null),
   preparedBy:      Joi.string().trim().max(120).allow('', null),
   rmReceivedAtLocation: rmReceivedAtField,
   challanDocument: grnDocumentSchema,
+  challanDocuments: grnDocumentList,
   invoiceDocument: grnDocumentSchema,
   remarks:         Joi.string().trim().max(1000).allow('', null),
   items:           Joi.array().items(grnItemSchema).min(1),
@@ -245,6 +255,8 @@ const qcEntrySchema = Joi.object({
   preparedBy:       Joi.string().trim().max(120).allow('', null),
   remarks:          Joi.string().trim().max(1000).allow('', null),
   qcReportDocument: grnDocumentSchema.allow(null),
+  // The form's one common QC proof list (every file; qcReportDocument = the first).
+  qcReportDocuments: Joi.array().items(grnDocumentSchema).max(10),
   items:            Joi.array().items(qcEntryItemSchema).max(500).default([]),
 });
 export const saveGrnWithQcSchema = Joi.object({
@@ -269,10 +281,17 @@ export const grnQuerySchema = Joi.object({
   poId:         objectId,
   poNumber:     Joi.string().max(60),
   isWithoutPo:  Joi.boolean(),
+  // Step 1.10: YES = invoice marked received, NO = not received yet (handled in grnService.getAll).
+  invoiceReceived: Joi.string().valid('YES', 'NO'),
   grnStatus:    statusList(Object.values(GRN_STATUS)),
   populate:     Joi.string(),
   grnDate:      Joi.object().unknown(true),
 }).unknown(true);
+
+// Step 1.10 — mark the vendor invoice as received for a GRN.
+export const markInvoiceReceivedSchema = Joi.object({
+  remarks: Joi.string().trim().max(500).allow('', null),
+});
 
 export const mongoIdParamSchema = Joi.object({
   id: Joi.string().regex(/^[0-9a-fA-F]{24}$/).required(),

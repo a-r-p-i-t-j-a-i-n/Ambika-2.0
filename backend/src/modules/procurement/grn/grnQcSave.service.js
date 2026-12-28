@@ -104,6 +104,8 @@ export const toQcDraft = (qcs = []) => (qcs.length ? qcs.map((q) => ({
   preparedBy: q.preparedBy || '',
   remarks: q.remarks || '',
   qcReportDocument: q.qcReportDocument?.fileUrl ? q.qcReportDocument : null,
+  // The form's common proof list (omitted by older callers → readers fall back to the single one).
+  ...(Array.isArray(q.qcReportDocuments) ? { qcReportDocuments: q.qcReportDocuments.filter((d) => d?.fileUrl) } : {}),
   items: (q.items || []).map((it) => Object.fromEntries(
     ['lineKey', 'grnItemId', 'poItemId', 'itemName', 'receivedQty', ...INSPECTION].filter((f) => it[f] !== undefined).map((f) => [f, it[f]]),
   )),
@@ -123,6 +125,8 @@ const qcHeaderOf = (entry) => ({
   remarks: entry.remarks || '',
   // {} clears an attachment the user removed; the services treat it as "none".
   qcReportDocument: entry.qcReportDocument?.fileUrl ? entry.qcReportDocument : {},
+  // The common proof list, when the form sent one (the same stored files on every PO's QC).
+  ...(Array.isArray(entry.qcReportDocuments) ? { qcReportDocuments: entry.qcReportDocuments.filter((d) => d?.fileUrl) } : {}),
 });
 
 const liveQcsOf = (grnId) => IncomingQC.find({ grnId, isDeleted: { $ne: true }, qcStatus: { $ne: QC_STATUS.CANCELLED } });

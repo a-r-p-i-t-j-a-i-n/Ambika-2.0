@@ -19,6 +19,7 @@ import {
   mongoIdParamSchema,
   poIdParamSchema,
   saveGrnWithQcSchema,
+  markInvoiceReceivedSchema,
 } from './grn.validation.js';
 
 const router = Router();
@@ -46,6 +47,7 @@ router.route('/:id')
 router.get('/:id/change-check', validate(mongoIdParamSchema, 'params'), c.changeCheck);
 router.patch('/:id/correct', requirePermission('procurement.editGrn'), validate(mongoIdParamSchema, 'params'), validate(correctGrnSchema), c.correct);
 
+router.post('/:id/invoice-received', validate(mongoIdParamSchema, 'params'), validate(markInvoiceReceivedSchema), c.markInvoiceReceived); // Step 1.10
 router.post('/:id/complete', validate(mongoIdParamSchema, 'params'), validate(completeGrnSchema), c.complete);
 router.post('/:id/cancel',   validate(mongoIdParamSchema, 'params'), validate(cancelGrnSchema), c.cancel);
 

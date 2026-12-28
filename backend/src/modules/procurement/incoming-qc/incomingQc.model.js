@@ -134,6 +134,11 @@ const incomingQcSchema = new Schema({
 
   // ── Documents ──
   qcReportDocument: { type: qcDocumentSchema, default: () => ({}) },
+  // Every QC proof file of the combined GRN + QC form (one common upload area, shared by
+  // all POs of a multi-PO GRN — the same stored file is referenced, never re-uploaded).
+  // `qcReportDocument` always mirrors the FIRST of these so older readers keep working;
+  // records made before this field have only `qcReportDocument`.
+  qcReportDocuments: { type: [qcDocumentSchema], default: [] },
   photos:           { type: [String], default: [] },
   qcPdfUrl:         { type: String, trim: true, default: '' },
   qcPdfFileName:    { type: String, trim: true, default: '' },

@@ -48,11 +48,12 @@ const emptyExpense = {
  *    GRN (a GRN raised without a PO). A linked bill takes its vendor from that
  *    PO / GRN; the backend enforces every rule (expenseLink.js).
  */
+// `onEnterInvoice()` — Quick Action only: Purchase voucher type offers entering the vendor invoice of a received GRN (Step 1.11).
 // `onReviewExisting(voucher)` — Quick Action only (Purchase Voucher): picking an invoice opens the
 // review screen — of its live voucher (the draft prepared when the invoice was approved), or, when it
 // has none, of a `_pending` voucher built from the invoice that is only created on the review's confirm.
 // Save Directly goes through that same review. Save as Draft still creates the draft.
-const VoucherFormDialog = ({ open, onClose, voucher, presetInvoice, onReviewExisting }) => {
+const VoucherFormDialog = ({ open, onClose, voucher, presetInvoice, onReviewExisting, onEnterInvoice }) => {
   const { enqueueSnackbar } = useSnackbar();
   const isEdit = Boolean(voucher?._id);
   const fileRef = React.useRef(null);
@@ -500,6 +501,14 @@ const VoucherFormDialog = ({ open, onClose, voucher, presetInvoice, onReviewExis
                   <MenuItem key={i._id} value={i._id}>{i.invoiceNumber} · {i.vendorName} · {fmtINR(i.netPayableAmount)}</MenuItem>
                 ))}
               </TextField>
+              {onEnterInvoice && !isEdit && !presetInvoice && (
+                <Typography variant="caption" sx={{ display: 'block', mt: 0.75 }}>
+                  Vendor invoice not entered yet?{' '}
+                  <Button size="small" variant="text" data-testid="voucher-enter-invoice" onClick={onEnterInvoice} sx={{ p: 0, minWidth: 0, textTransform: 'none', fontWeight: 700, verticalAlign: 'baseline' }}>
+                    Enter the vendor invoice for a received GRN
+                  </Button>
+                </Typography>
+              )}
             </Grid>
             {src && (
               <Grid item xs={12}>

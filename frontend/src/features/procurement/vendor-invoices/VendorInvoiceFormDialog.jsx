@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Dialog, Box, Typography, TextField, Button, IconButton,
-  Autocomplete, CircularProgress, Paper, Chip, FormControlLabel, Switch, Tooltip,
+  Autocomplete, CircularProgress, Paper, Chip, FormControlLabel, Switch, Tooltip, Alert,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { X, Save, ReceiptText, Building2, FileText, Upload, ExternalLink, ListChecks, Plus, Minus } from 'lucide-react';
@@ -22,7 +22,8 @@ import { PFMS, pfmsCardSx } from '../pfmsTheme';
 import { ROUND_OFF, applyRoundOff, fmtAdjustment } from './invoiceRoundOff';
 
 /**
- * Create / edit a Vendor Invoice (Step 1.10). The user selects GRN No(s) — the
+ * Create / edit a Vendor Invoice — entered at Step 1.11, Bill Passing (Step 1.10 only records that the invoice was
+ * received). Saving it prepares the draft purchase voucher (create → approve → voucher). The user selects GRN No(s) — the
  * system auto-links each GRN's QC behind the scenes (only PASSED/PARTIAL,
  * not-fully-invoiced GRNs are listed). Supports ONE invoice against MULTIPLE GRNs
  * (same vendor + same PO). Selecting GRNs combines their items; Invoice Qty
@@ -356,6 +357,7 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
         : (await createInv({ ...payload, qcIds: selectedQcs.map((q) => q._id) }).unwrap())?.data;
     } catch (err) { enqueueSnackbar(err?.data?.message || 'Failed to save invoice', { variant: 'error' }); return; }
     const no = saved?.invoiceNumber || invoice?.invoiceNumber || '';
+    let preparedVoucher = null;
     // No approval at 1.10: an invoice with its copy goes straight on — its voucher
     // is prepared now and waits in 1.11 Passing Voucher to be signed & approved.
     const id = saved?._id || invoice?._id;
@@ -363,8 +365,9 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
     if (id && ['DRAFT', 'RECEIVED'].includes(status)) {
       try {
         const res = (await approveInv({ id }).unwrap())?.data || {};
+        preparedVoucher = res.preparedVoucher || null;
         enqueueSnackbar(res.preparedVoucher?.voucherNumber
-          ? `Invoice ${no} saved — voucher ${res.preparedVoucher.voucherNumber} prepared; Sign & Approve it in 1.11`
+          ? `Invoice ${no} saved — voucher ${res.preparedVoucher.voucherNumber} prepared; review and approve it`
           : `Invoice ${no} saved — its voucher is waiting in 1.11 (Create Voucher there)`, { variant: 'success' });
       } catch (err) {
         enqueueSnackbar(`Invoice ${no} saved — ${err?.data?.message || 'its voucher could not be prepared'}; prepare it in 1.11`, { variant: 'warning' });
@@ -372,7 +375,8 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
     } else {
       enqueueSnackbar(isEdit ? `Invoice ${no} updated` : `Invoice ${no} saved`, { variant: 'success' });
     }
-    onClose?.(true);
+    // Callers that want the saved invoice and its prepared voucher (Step 1.11 opens the voucher's review at once) get them.
+    onClose?.(true, { invoice: saved || invoice, preparedVoucher });
   };
 
   // Shown once, at the top: the vendor, its PO, how many GRNs and the PI advance.
@@ -392,6 +396,8 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
     ? (qcNumbers.length ? `QC ${qcNumbers.join(', ')}` : '')
     : !anchor ? 'Pick one or more GRNs of one vendor & PO — their QC is linked automatically'
       : `QC ${qcNumbers.join(', ') || '—'} linked automatically · same vendor & PO only`;
+  // A GRN opened from elsewhere that is not in the ready list: its invoice is not marked received yet, or it is fully invoiced.
+  const presetUnavailable = !isEdit && Boolean(presetQc) && !qcLoading && Boolean(qcRes) && !qcOptions.some((o) => o._id === presetQc._id);
   // Required, shown in red once Create / Save was pressed without them.
   const grnMissing = tried && !isEdit && selectedQcs.length === 0;
   const invNoMissing = tried && !form.invoiceNumber.trim();
@@ -408,8 +414,8 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
             <ReceiptText size={19} />
           </Box>
           <Box sx={{ minWidth: 0 }}>
-            <Typography sx={{ fontWeight: 800, fontSize: '1.02rem', color: PFMS.ink, lineHeight: 1.25 }}>{isEdit ? `Edit ${invoice.invoiceNumber}` : 'New Vendor Invoice'}</Typography>
-            <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>Step 1.10 · Invoice against one or more GRNs</Typography>
+            <Typography sx={{ fontWeight: 800, fontSize: '1.02rem', color: PFMS.ink, lineHeight: 1.25 }}>{isEdit ? `Edit ${invoice.invoiceNumber}` : 'New Bill Passing Voucher'}</Typography>
+            <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>{isEdit ? 'Step 1.11 · Vendor invoice' : 'Step 1.11 · Enter the vendor invoice against one or more received GRNs — its voucher is prepared from it'}</Typography>
           </Box>
         </Box>
         <Box data-testid="vi-form-vendor"
@@ -432,6 +438,11 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
       <input ref={dnFileRef} type="file" accept={ACCEPT} hidden onChange={(e) => upload(setDnDoc)(e)} />
 
       <Box sx={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', px: 2, py: 1.25, display: 'flex', flexDirection: 'column', gap: 1.25, bgcolor: PFMS.surfaceAlt }}>
+        {presetUnavailable && (
+          <Alert severity="warning" data-testid="vi-preset-unavailable" sx={{ py: 0 }}>
+            {presetQc.grnNumber || 'This GRN'} cannot be invoiced yet — its vendor invoice is not marked as received (mark Invoice Received at Step 1.10), or everything accepted on it is already invoiced.
+          </Alert>
+        )}
         {/* 1 · The invoice on one line: its GRN(s), the vendor's invoice no + date, and the invoice copy (mandatory). */}
         <Paper elevation={0} sx={SECTION} data-testid="vi-invoice-line">
           <SectionTitle icon={<FileText size={16} />}
@@ -470,7 +481,7 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
                 renderTags={(value, getTagProps) => value.map((o, i) => (
                   <Chip {...getTagProps({ index: i })} key={o._id} size="small" label={o.grnNumber || o.qcNumber || '—'} sx={{ fontWeight: 700 }} />
                 ))}
-                noOptionsText="No GRN pending invoice"
+                noOptionsText="No GRN is ready — its vendor invoice must be marked received (Step 1.10) and its QC accepted"
                 renderInput={(params) => <TextField {...params} label="GRN No" required error={grnMissing} placeholder={selectedQcs.length ? '' : 'GRN No — PO No — Vendor'}
                   helperText={grnMissing ? 'Select the GRN this invoice is for' : undefined}
                   InputProps={{ ...params.InputProps, endAdornment: (<>{qcLoading ? <CircularProgress size={14} /> : null}{params.InputProps.endAdornment}</>) }} />} />
@@ -613,7 +624,7 @@ const VendorInvoiceFormDialog = ({ open, onClose, invoice = null, presetQc = nul
         </Box>
         <Button variant="outlined" onClick={() => onClose?.(false)} disabled={saving || uploading}>Cancel</Button>
         <Button variant="contained" startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <Save size={16} />} onClick={handleSubmit} disabled={saving || uploading}>
-          {isEdit ? 'Save Changes' : 'Create Invoice'}
+          {isEdit ? 'Save Changes' : 'Create Voucher'}
         </Button>
       </Box>
     </Dialog>

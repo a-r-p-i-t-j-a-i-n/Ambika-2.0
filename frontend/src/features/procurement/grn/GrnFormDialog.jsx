@@ -33,7 +33,7 @@ import {
 // the form and the server can never disagree about what counts as RM.
 import { useGetRmOverviewQuery } from '../../../store/api/rmImsApi';
 import { fileHref } from '../indents/indentMeta';
-import { fmtINR, HOW_ITEM_RECEIVED, howReceivedLabel, isGrnCompleted } from './grnMeta';
+import { fmtINR, HOW_ITEM_RECEIVED, howReceivedLabel, isGrnCompleted, grnProofDocsOf } from './grnMeta';
 import { DEFAULT_HOW_ITEM_RECEIVED, lineReceiptType } from './grnReceiptType';
 import { resolveGrnQcStage } from './grnQcStage';
 import GrnQcStatusChip from './GrnQcStatusChip';
@@ -51,7 +51,7 @@ import DateInputDDMMYYYY from '../components/DateInputDDMMYYYY';
 import { PFMS, pfmsCardSx, pfmsNoSpinSx } from '../pfmsTheme';
 import {
   PfmsFormDialog, FormDialogBody, FormSection, LabeledField,
-  CellCaption, RemarksField, AttachmentDrop, FormDialogFooter,
+  CellCaption, RemarksField, AttachmentListDrop, FormDialogFooter,
 } from '../components/PfmsFormDialog';
 import { useElementWidth } from '../components/useElementWidth';
 // The SAME two values and default the RM Stock In screen uses, so "Received At"
@@ -287,6 +287,8 @@ const ProofCard = ({ tone = 'blue', icon, title, warn = false, children, ...rest
 const LINE_GAP = 10;
 const LINE_PAD = 10;
 const DATE_W = 136;
+/** The Invoice Received choice a saved GRN opens with (see the header state). */
+const invoiceReceivedChoice = (grn) => (typeof grn.invoiceReceivedEffective === 'boolean' ? grn.invoiceReceivedEffective : grn.invoiceReceived === true) ? 'YES' : 'NO';
 const TEXT_W = 104;
 const LINE_TONES = {
   blue: { head: '#eef4ff', fg: '#1d4ed8', line: '#dbe6fb' },
@@ -325,7 +327,6 @@ const MiniLabel = ({ children, htmlFor }) => (
   </Typography>
 );
 
-const noop = () => {};
 
 // Material Receipt Type of ONE material row — the same options and labels the
 // GRN header dropdown used. The selected label wraps instead of being cut off
@@ -354,6 +355,11 @@ const readLocalQc = (grnId) => {
   try { return JSON.parse(localStorage.getItem(localQcKey(grnId)) || 'null') || {}; } catch { return {}; }
 };
 const clearLocalQc = (grnId) => { try { localStorage.removeItem(localQcKey(grnId)); } catch { /* storage unavailable */ } };
+/** The proof files a QC record / kept QC draft carries: its list, else the one older document. */
+const qcDocsOf = (r) => ((r?.qcReportDocuments?.length ? r.qcReportDocuments : (r?.qcReportDocument?.fileUrl ? [r.qcReportDocument] : [])))
+  .filter((d) => d?.fileUrl).map((d) => ({ fileName: d.fileName || '', fileUrl: d.fileUrl, fileType: d.fileType || '' }));
+const QC_PROOF_MAX = 10;
+const GRN_PROOF_MAX = 10;
 const QC_ENTERED = ['receivedQty', 'acceptedQty', 'rejectedQty', 'reworkQty', 'defectType', 'defectSeverity', 'qcRemarks'];
 const pickQcEntered = (it) => Object.fromEntries(QC_ENTERED.map((f) => [f, it[f]]));
 
@@ -417,6 +423,8 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   const [wopoVendor, setWopoVendor] = useState(null);
   const [header, setHeader] = useState({
     grnDate: todayStr(), challanNumber: '', invoiceNumber: '', invoiceDate: '',
+    // Step 1.10 "Invoice Received": YES | NO (default No). Yes at completion finishes Step 1.10 by itself.
+    invoiceReceived: 'NO',
     vehicleNumber: '', receivedBy: '', preparedBy: '', remarks: '',
     // Where the Raw Material landed — asked for (and required) only when a Raw
     // Material line is received, and never pre-filled: it must be chosen.
@@ -427,11 +435,17 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
     vendorId: '', vendorName: '', vendorGST: '', vendorAddress: '', vendorPhone: '',
   });
   const [items, setItems] = useState([]);
-  const [doc, setDoc] = useState(null);
+  // GRN Proof — every uploaded file (several allowed, one list).
+  const [docs, setDocs] = useState([]);
   // Incoming QC typed on this form, per QC (one per PO on a multi-PO GRN):
   // { [scopeKey]: { header, entered, doc } }. Only what the user changed — the
   // rest is seeded from the saved QC / the GRN's saved QC draft (see qcSeedFor).
   const [qcEdits, setQcEdits] = useState({});
+  // The QC Date and the QC proof files are COMMON to every QC of the form (one per PO on
+  // a multi-PO GRN): one value, applied to each QC record on save. null = not touched
+  // yet → the saved value, else (QC Date) the GRN Date / (proof) none.
+  const [qcDateEdit, setQcDateEdit] = useState(null);
+  const [qcDocsEdit, setQcDocsEdit] = useState(null);
   // The Material Receipt card's width decides table vs stacked rows.
   const [itemsEl, setItemsEl] = useState(null);
   const itemsWidth = useElementWidth(itemsEl);
@@ -476,9 +490,10 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   const [grnOnlyRun, setGrnOnlyRun] = useState(false);
   const completing = (saving && saveArgs?.complete === true) || grnOnlyRun;
   const [previewGrnPdf, { isLoading: previewing }] = usePreviewGrnPdfMutation();
-  const [uploadDoc, { isLoading: uploading }] = useUploadOrderDocumentMutation();
+  const [uploadDoc] = useUploadOrderDocumentMutation();
+  const [uploading, setUploading] = useState(false);
   const [correctGrn, { isLoading: correctSaving }] = useCorrectGrnMutation();
-  // QC report / photo uploads — the QC being uploaded for (one per PO on a multi-PO GRN).
+  // QC proof uploads — ONE shared area for every QC of the form (one per PO on a multi-PO GRN).
   const [uploadQcDoc] = useUploadOrderDocumentMutation();
   const [qcUploadKey, setQcUploadKey] = useState(null);
   // A completed QC's report PDF, opened from its QC Details.
@@ -487,22 +502,41 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   // 'correct' — the save the over-receipt consent is for.
   const [overReceiptFor, setOverReceiptFor] = useState(null);
 
-  const handleUpload = async (f) => {
+  // GRN Proof: each picked file is uploaded once and joins the list.
+  const handleUpload = async (files) => {
+    const base = docs;
+    const room = GRN_PROOF_MAX - base.length;
+    if (files.length > room) enqueueSnackbar(`GRN proof takes at most ${GRN_PROOF_MAX} files`, { variant: 'warning' });
+    setUploading(true);
     try {
-      const res = await uploadDoc(f).unwrap();
-      const d = res?.data || {};
-      setDoc({ fileName: d.fileName || f.name, fileUrl: d.url, fileType: d.mimeType || f.type });
-      enqueueSnackbar('Attachment uploaded', { variant: 'success' });
-    } catch (err) { enqueueSnackbar(err?.data?.message || 'Upload failed', { variant: 'error' }); }
+      for (const f of files.slice(0, Math.max(room, 0))) {
+        try {
+          const res = await uploadDoc(f).unwrap();
+          const d = res?.data || {};
+          const added = { fileName: d.fileName || f.name, fileUrl: d.url, fileType: d.mimeType || f.type };
+          setDocs((cur) => [...cur, added]);
+          enqueueSnackbar('Attachment uploaded', { variant: 'success' });
+        } catch (err) { enqueueSnackbar(err?.data?.message || 'Upload failed', { variant: 'error' }); }
+      }
+    } finally { setUploading(false); }
   };
-  const handleQcUpload = async (scope, f) => {
-    setQcUploadKey(scope.key);
+  // The ONE QC proof area: each file is uploaded once and joins the common list that every
+  // QC of this form (one per PO) references on save.
+  const handleQcUpload = async (files) => {
+    const base = commonQcDocs;
+    const room = QC_PROOF_MAX - base.length;
+    if (files.length > room) enqueueSnackbar(`QC proof takes at most ${QC_PROOF_MAX} files`, { variant: 'warning' });
+    setQcUploadKey('common');
     try {
-      const d = (await uploadQcDoc(f).unwrap())?.data || {};
-      setQc(scope, { doc: { fileName: d.fileName || f.name, fileUrl: d.url, fileType: d.mimeType || f.type } });
-      enqueueSnackbar('QC attachment uploaded', { variant: 'success' });
-    } catch (err) { enqueueSnackbar(err?.data?.message || 'Upload failed', { variant: 'error' }); }
-    finally { setQcUploadKey(null); }
+      for (const f of files.slice(0, Math.max(room, 0))) {
+        try {
+          const d = (await uploadQcDoc(f).unwrap())?.data || {};
+          const added = { fileName: d.fileName || f.name, fileUrl: d.url, fileType: d.mimeType || f.type };
+          setQcDocsEdit((cur) => [...(cur ?? base), added]);
+          enqueueSnackbar('QC attachment uploaded', { variant: 'success' });
+        } catch (err) { enqueueSnackbar(err?.data?.message || 'Upload failed', { variant: 'error' }); }
+      }
+    } finally { setQcUploadKey(null); }
   };
 
   // PDF preview-before-submit state.
@@ -566,6 +600,8 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
     setSavedGrn(null);
     setReason('');
     setQcEdits({});
+    setQcDateEdit(null);
+    setQcDocsEdit(null);
     if (grn) {
       // A multi-PO GRN carries poIds/poNumbers; a legacy single-PO GRN only has
       // the primary poId/poNumber — both resolve to the same shape here.
@@ -580,13 +616,15 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
         grnDate: grn.grnDate ? grn.grnDate.slice(0, 10) : todayStr(),
         challanNumber: grn.challanNumber || '', invoiceNumber: grn.invoiceNumber || '',
         invoiceDate: grn.invoiceDate ? grn.invoiceDate.slice(0, 10) : '',
+        // A GRN saved before the field reads by its invoices (the server's `invoiceReceivedEffective`): Yes with a valid invoice, else No.
+        invoiceReceived: invoiceReceivedChoice(grn),
         vehicleNumber: grn.vehicleNumber || '', receivedBy: grn.receivedBy || '', preparedBy: grn.preparedBy || '',
         remarks: grn.remarks || '',
         rmReceivedAtLocation: grn.rmReceivedAtLocation || '',
         vendorId: grn.vendorId || '', vendorName: grn.vendorName || '', vendorGST: grn.vendorGST || '',
         vendorAddress: grn.vendorAddress || '', vendorPhone: grn.vendorPhone || '',
       });
-      setDoc(grn.challanDocument?.fileUrl ? { ...grn.challanDocument } : null);
+      setDocs(grnProofDocsOf(grn));
       setItems((grn.items || []).map((it) => ({
         _id: it._id, poItemId: it.poItemId, poId: it.poId || grn.poId, poNumber: it.poNumber || grn.poNumber,
         itemName: it.itemName, skuCode: it.skuCode || '', skuId: it.skuId || '',
@@ -602,11 +640,11 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
     } else {
       setMode('PO');
       setHeader({
-        grnDate: todayStr(), challanNumber: '', invoiceNumber: '', invoiceDate: '', vehicleNumber: '', receivedBy: '', preparedBy: '',
+        grnDate: todayStr(), challanNumber: '', invoiceNumber: '', invoiceDate: '', invoiceReceived: 'NO', vehicleNumber: '', receivedBy: '', preparedBy: '',
         remarks: '', rmReceivedAtLocation: '',
         vendorId: '', vendorName: '', vendorGST: '', vendorAddress: '', vendorPhone: '',
       });
-      setDoc(null);
+      setDocs([]);
       setWopoVendor(null);
       if (presetPos?.length) { setPos(presetPos); setItems(linesFromPos(presetPos)); }
       else if (presetPo) { setPos([presetPo]); setItems(linesFromOnePo(presetPo)); }
@@ -765,18 +803,19 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
         const qi = (rec.items || []).find((q) => l.grnItemId && String(q.grnItemId) === String(l.grnItemId));
         if (qi) entered[lineKey(l)] = { receivedQty: qi.receivedQty, acceptedQty: qi.acceptedQty, rejectedQty: qi.rejectedQty, reworkQty: qi.reworkQty, defectType: qi.defectType || '', defectSeverity: qi.defectSeverity || '', qcRemarks: qi.qcRemarks || '' };
       });
-      return { header: headerFromQc(rec), entered, doc: rec.qcReportDocument?.fileUrl ? { ...rec.qcReportDocument } : null };
+      return { header: headerFromQc(rec), entered, docs: qcDocsOf(rec) };
     }
+    // A fresh QC has no date of its own ('' = follows the GRN Date, see commonQcDate).
     const kept = (liveGrn?.qcDraft || []).find((q) => (scope.poId ? String(q.poId) === String(scope.poId) : true));
     if (kept) {
       return {
-        header: { ...emptyHeader(), qcDate: kept.qcDate ? String(kept.qcDate).slice(0, 10) : emptyHeader().qcDate, checkedByName: kept.checkedByName || '', preparedBy: kept.preparedBy || '', remarks: kept.remarks || '' },
+        header: { ...emptyHeader(), qcDate: kept.qcDate ? String(kept.qcDate).slice(0, 10) : '', checkedByName: kept.checkedByName || '', preparedBy: kept.preparedBy || '', remarks: kept.remarks || '' },
         entered: Object.fromEntries((kept.items || []).map((it) => [it.lineKey, it])),
-        doc: kept.qcReportDocument?.fileUrl ? { ...kept.qcReportDocument } : null,
+        docs: qcDocsOf(kept),
       };
     }
     const local = !scope.poId && liveGrn?._id ? readLocalQc(liveGrn._id) : {};
-    return { header: { ...emptyHeader(), ...(local.header || {}) }, entered: local.entered || {}, doc: local.doc || null };
+    return { header: { ...emptyHeader(), qcDate: '', ...(local.header || {}) }, entered: local.entered || {}, docs: qcDocsOf({ qcReportDocument: local.doc }) };
   };
   const qcOf = (scope) => qcEdits[scope.key] || qcSeedFor(scope);
   const setQc = (scope, patch) => setQcEdits((cur) => ({ ...cur, [scope.key]: { ...(cur[scope.key] || qcSeedFor(scope)), ...patch } }));
@@ -791,13 +830,30 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   // A completed GRN is open here for its QC (or the QC is done): QC stays ticked.
   const qcForced = grnLocked || allQcDone;
   const doQc = !correcting && (qcForced || doQcPref);
+  // The QC Date. Each open QC starts from its own saved date (else the GRN Date, so a new QC
+  // follows the GRN Date until edited). One date applies to ALL of them only when the user types
+  // it into the common field; until then every QC keeps the date it already has — a draft saved
+  // with different dates per PO (an older version of this form) is never rewritten silently.
+  const seedQcDateOf = (s) => qcSeedFor(s).header.qcDate || header.grnDate || todayStr();
+  const seedQcDates = editableScopes.map(seedQcDateOf);
+  const qcDatesDiffer = !qcDateEdit && new Set(seedQcDates).size > 1;
+  const commonQcDate = qcDateEdit || (qcDatesDiffer ? '' : (seedQcDates[0] || header.grnDate || todayStr()));
+  const qcDateOf = (scope) => qcDateEdit || seedQcDateOf(scope);
+  // The common QC proof: what the user changed, else the files saved on the open QC(s) —
+  // the union (one entry per stored file), so per-PO files of an older draft are all kept.
+  const commonQcDocs = qcDocsEdit ?? (() => {
+    const seen = new Set();
+    return editableScopes.flatMap((s) => qcSeedFor(s).docs).filter((d) => !seen.has(d.fileUrl) && seen.add(d.fileUrl));
+  })();
   const qcPayload = () => editableScopes.map((scope) => {
     const q = qcOf(scope);
     return {
       poId: scope.poId || null,
-      qcDate: q.header.qcDate || null,
+      qcDate: qcDateOf(scope) || null,
       checkedByName: q.header.checkedByName || '', preparedBy: q.header.preparedBy || '', remarks: q.header.remarks || '',
-      qcReportDocument: q.doc?.fileUrl ? { fileName: q.doc.fileName, fileUrl: q.doc.fileUrl, fileType: q.doc.fileType } : null,
+      // The same stored files on every PO's QC (uploaded once); the single field mirrors the first.
+      qcReportDocument: commonQcDocs[0] || null,
+      qcReportDocuments: commonQcDocs,
       items: qcItemsOf(scope).map((l) => ({
         lineKey: lineKey(l), grnItemId: l.grnItemId ? String(l.grnItemId) : '', poItemId: l.poItemId ? String(l.poItemId) : '',
         itemName: l.itemName, receivedQty: round2(l.receivedQty),
@@ -864,7 +920,11 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
     // Received At belongs to Raw Material only; every other line posts at the GRN's store.
     rmReceivedAtLocation: hasRmLine ? header.rmReceivedAtLocation : null,
     invoiceDate: header.invoiceDate || undefined,
-    challanDocument: doc ? { fileName: doc.fileName, fileUrl: doc.fileUrl, fileType: doc.fileType } : undefined,
+    // Step 1.10 Yes / No as a boolean (a GRN with no PO has no vendor invoice step).
+    invoiceReceived: isWithoutPo ? undefined : header.invoiceReceived === 'YES',
+    // GRN Proof: the whole list (an empty list clears it); challanDocument stays the first file for older readers.
+    challanDocuments: docs.map((d) => ({ fileName: d.fileName, fileUrl: d.fileUrl, fileType: d.fileType })),
+    challanDocument: docs[0] ? { fileName: docs[0].fileName, fileUrl: docs[0].fileUrl, fileType: docs[0].fileType } : undefined,
     // A correction sends every stored line (a 0-qty line too) so unchanged
     // items read as unchanged; each line keeps its own id.
     items: (correcting ? items : validItems).map((it) => (isWithoutPo ? {
@@ -962,8 +1022,8 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
     const body = itemsLocked
       ? {
         grnDate: header.grnDate, challanNumber: header.challanNumber, invoiceNumber: header.invoiceNumber,
-        invoiceDate: header.invoiceDate || '', vehicleNumber: header.vehicleNumber, receivedBy: header.receivedBy,
-        preparedBy: header.preparedBy, remarks: header.remarks, challanDocument: payload.challanDocument,
+        invoiceDate: header.invoiceDate || '', invoiceReceived: payload.invoiceReceived, vehicleNumber: header.vehicleNumber, receivedBy: header.receivedBy,
+        preparedBy: header.preparedBy, remarks: header.remarks, challanDocument: payload.challanDocument, challanDocuments: payload.challanDocuments,
       }
       : { ...payload, invoiceDate: header.invoiceDate || '' };
     try {
@@ -1045,7 +1105,6 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   const lockSx = { pointerEvents: 'none', opacity: 0.75 };
   // QC unticked: its columns stay where they are, greyed — tick QC again to fill them in.
   const muteSx = { pointerEvents: 'none', opacity: 0.4 };
-  const setQcHeader = (scope, patch) => setQc(scope, { header: { ...qcOf(scope).header, ...patch } });
 
   // A GRN line's own QC line: its PO's QC on a multi-PO GRN (else the one QC),
   // matched by the key the QC lines are built with (qcForm.js linesFromGrn).
@@ -1341,15 +1400,22 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
     </Box>
   );
   // One QC's fields on the details line: inputs while it is open, the saved values once completed.
-  const qcFieldsOf = (scope) => {
+  // The QC Date is ONE value for every open QC of the form (see commonQcDate); `common`
+  // marks the single group that stands for all the POs' open QCs.
+  const qcFieldsOf = (scope, common = false) => {
     const stage = qcStageOf(scope);
     const rec = qcRecordOf(scope);
     if (qcEditable(scope)) {
-      const q = qcOf(scope);
-      const fid = (x) => `qc-f-${x}-${scope.key}`;
+      const fid = (x) => `qc-f-${x}-${common ? 'common' : scope.key}`;
       return [
-        { key: 'qc-date', w: DATE_W, label: 'QC Date', htmlFor: fid('date'),
-          node: <DateInputDDMMYYYY id={fid('date')} fullWidth sx={DATE_SX} value={q.header.qcDate} onChange={(val) => setQcHeader(scope, { qcDate: val })} /> },
+        { key: 'qc-date', w: DATE_W, label: common ? 'QC Date (all POs)' : 'QC Date', htmlFor: fid('date'),
+          node: (
+            <Box data-testid={qcDatesDiffer ? 'qc-dates-differ' : undefined}
+              title={qcDatesDiffer ? editableScopes.map((s) => `PO ${s.poNumber}: ${fmtDate(seedQcDateOf(s))}`).join(' · ') : undefined}>
+              <DateInputDDMMYYYY id={fid('date')} fullWidth sx={DATE_SX} value={commonQcDate} onChange={(val) => setQcDateEdit(val)}
+                helperText={qcDatesDiffer ? 'Differs by PO' : ''} />
+            </Box>
+          ) },
       ];
     }
     if (stage.key === 'QC_DONE' && rec) {
@@ -1379,38 +1445,38 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
   };
 
   const proofGridSx = { display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', alignItems: 'start' };
+  // A completed QC's proof (read-only): every file it holds, older records their one document.
   const qcProofOf = (scope) => {
-    if (!qcEditable(scope)) {
-      const rec = qcRecordOf(scope);
-      return (
-        <Box sx={proofGridSx}>
-          <AttachmentDrop stacked label="QC Report" readOnly hrefOf={fileHref} onFile={noop} onRemove={noop}
-            doc={rec?.qcReportDocument?.fileUrl ? rec.qcReportDocument : null} fileTestId="qc-attachment" />
-          <Box>
-            {rec?._id && (
-              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }}>
-                {rec.qcPdfUrl && (
-                  <Button size="small" variant="outlined" startIcon={<FileDown size={14} />} onClick={() => setQcPdf(rec)}>QC Report</Button>
-                )}
-                <Button size="small" variant="text" startIcon={<ExternalLink size={14} />} onClick={() => navigate(`/procurement/incoming-qc/${rec._id}`)}>
-                  View full QC record
-                </Button>
-              </Box>
-            )}
-          </Box>
-        </Box>
-      );
-    }
-    const q = qcOf(scope);
+    const rec = qcRecordOf(scope);
     return (
       <Box sx={proofGridSx}>
-        <AttachmentDrop stacked label="Upload QC Report (Optional)" accept={ACCEPT} doc={q.doc} uploading={qcUploadKey === scope.key} hrefOf={fileHref}
-          onFile={(f) => handleQcUpload(scope, f)} onRemove={() => setQc(scope, { doc: null })}
-          onReject={() => enqueueSnackbar('Attach a PDF or an image', { variant: 'warning' })}
-          inputProps={{ 'data-testid': 'qc-attachment-input' }} fileTestId="qc-attachment" />
+        <AttachmentListDrop label="QC Report" readOnly hrefOf={fileHref} docs={qcDocsOf(rec)} fileTestId="qc-attachment" />
+        <Box>
+          {rec?._id && (
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }}>
+              {rec.qcPdfUrl && (
+                <Button size="small" variant="outlined" startIcon={<FileDown size={14} />} onClick={() => setQcPdf(rec)}>QC Report</Button>
+              )}
+              <Button size="small" variant="text" startIcon={<ExternalLink size={14} />} onClick={() => navigate(`/procurement/incoming-qc/${rec._id}`)}>
+                View full QC record
+              </Button>
+            </Box>
+          )}
+        </Box>
       </Box>
     );
   };
+  // The ONE upload area for every open QC (one per PO on a multi-PO GRN): several files,
+  // each uploaded once, the same files then saved on every PO's QC. Optional.
+  const qcCommonProof = (
+    <Box sx={proofGridSx}>
+      <AttachmentListDrop label="Upload QC Report (Optional)" accept={ACCEPT} docs={commonQcDocs} max={QC_PROOF_MAX}
+        uploading={qcUploadKey === 'common'} hrefOf={fileHref}
+        onFiles={handleQcUpload} onRemove={(i) => setQcDocsEdit(commonQcDocs.filter((_, k) => k !== i))}
+        onReject={() => enqueueSnackbar('Attach a PDF or an image', { variant: 'warning' })}
+        inputProps={{ 'data-testid': 'qc-attachment-input' }} fileTestId="qc-attachment" />
+    </Box>
+  );
 
   // The footer's one line: what Save & Complete will do (or what still blocks it).
   const unbalanced = doQc ? editableScopes.flatMap(qcItemsOf).filter((l) => !lineBalanced(l)) : [];
@@ -1453,6 +1519,19 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
       node: <TextField id="grn-f-invoice" fullWidth placeholder="Invoice no." value={header.invoiceNumber} onChange={setHeaderField('invoiceNumber')} /> },
     { key: 'invoice-date', w: DATE_W, label: 'Invoice Date', htmlFor: 'grn-f-invoice-date',
       node: <DateInputDDMMYYYY id="grn-f-invoice-date" fullWidth sx={DATE_SX} value={header.invoiceDate} onChange={(val) => setHeader((h) => ({ ...h, invoiceDate: val }))} /> },
+    // Step 1.10 — has the vendor's invoice reached us? Yes finishes Step 1.10 when the GRN completes; No leaves it
+    // pending (the doer marks it later). The invoice itself (copy, number, quantities …) is entered at Step 1.11.
+    ...(isWithoutPo ? [] : [{
+      key: 'invoice-received', w: 128, label: 'Invoice Received', htmlFor: 'grn-f-invoice-received', labelId: 'grn-f-invoice-received-label',
+      node: (
+        <TextField id="grn-f-invoice-received" select fullWidth value={header.invoiceReceived} onChange={setHeaderField('invoiceReceived')}
+          title="Yes = the vendor's invoice has arrived (Step 1.10 completes by itself). No = Step 1.10 stays pending until it is marked received."
+          SelectProps={{ labelId: 'grn-f-invoice-received-label' }} inputProps={{ 'data-testid': 'grn-invoice-received' }}>
+          <MenuItem value="YES">Yes</MenuItem>
+          <MenuItem value="NO">No</MenuItem>
+        </TextField>
+      ),
+    }]),
     { key: 'vehicle', label: 'Vehicle No.', htmlFor: 'grn-f-vehicle',
       node: <TextField id="grn-f-vehicle" fullWidth placeholder="Vehicle no." value={header.vehicleNumber} onChange={setHeaderField('vehicleNumber')} /> },
     { key: 'received-by', label: 'Received By', htmlFor: 'grn-f-received-by',
@@ -1473,7 +1552,13 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
       ),
     }] : []),
   ];
-  const qcGroups = showQc ? qcScopes.map((scope) => ({ scope, fields: qcFieldsOf(scope) })) : [];
+  // Several open QCs (a multi-PO GRN) share ONE QC group — one QC Date for all of them; a QC
+  // already completed keeps its own group (its saved result and date).
+  const commonQc = showQc && editableScopes.length > 1;
+  const qcGroups = !showQc ? [] : [
+    ...(commonQc ? [{ scope: editableScopes[0], common: true, fields: qcFieldsOf(editableScopes[0], true) }] : []),
+    ...qcScopes.filter((s) => !commonQc || !qcEditable(s)).map((scope) => ({ scope, common: false, fields: qcFieldsOf(scope) })),
+  ];
   const qcLineMin = qcGroups.reduce((s, g) => s + lineGroupMin(g.fields) + 1, 0);
   const lineMin = lineGroupMin(grnFields) + qcLineMin;
 
@@ -1581,10 +1666,15 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
                 ) : null} />
               {showQc && (
                 <Box data-testid="grn-form-qc-part" sx={{ display: 'flex', alignItems: 'stretch', flex: `${qcLineMin} 1 0px`, minWidth: qcLineMin }}>
-                  {qcGroups.map(({ scope, fields }) => (
-                    <DetailGroup key={scope.key} tone="green" icon={<ClipboardCheck size={16} />} fields={fields}
-                      title={multiQc ? `QC · PO ${scope.poNumber}` : 'Incoming QC'} locked={!doQc}
-                      extra={doQc ? qcGroupExtra(scope) : <Chip size="small" label="Later — step 1.09" sx={{ height: 20, fontWeight: 700, fontSize: '0.68rem' }} />} />
+                  {qcGroups.map(({ scope, common, fields }) => (
+                    <DetailGroup key={common ? 'common' : scope.key} tone="green" icon={<ClipboardCheck size={16} />} fields={fields}
+                      data-testid={common ? 'grn-qc-common-group' : undefined}
+                      title={!common && multiQc ? `QC · PO ${scope.poNumber}` : 'Incoming QC'} locked={!doQc}
+                      extra={doQc
+                        ? (common
+                          ? (new Set(editableScopes.map((s) => qcStageOf(s).key)).size === 1 ? scopeChip(scope) : null)
+                          : qcGroupExtra(scope))
+                        : <Chip size="small" label="Later — step 1.09" sx={{ height: 20, fontWeight: 700, fontSize: '0.68rem' }} />} />
                   ))}
                 </Box>
               )}
@@ -1673,10 +1763,12 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
         <Box sx={{ display: 'grid', gap: 2, alignItems: 'stretch', gridTemplateColumns: twoUp ? 'repeat(2, minmax(0,1fr))' : 'minmax(0,1fr)' }}>
           <ProofCard tone="blue" icon={<UploadCloud size={20} />} title="GRN Proof" data-testid="grn-form-grn-proof">
             <Box sx={proofGridSx}>
-              <AttachmentDrop stacked label={grnLocked ? 'Challan / Invoice Copy' : 'Upload PDF / Image'} accept={ACCEPT}
-                doc={doc} readOnly={grnLocked} uploading={uploading} hrefOf={fileHref}
-                onFile={handleUpload} onRemove={() => setDoc(null)}
-                onReject={() => enqueueSnackbar('Attach a PDF or an image', { variant: 'warning' })} />
+              <AttachmentListDrop label={grnLocked ? 'Challan / Invoice Copy' : 'Upload PDF / Image'} accept={ACCEPT} docs={docs} max={GRN_PROOF_MAX}
+                readOnly={grnLocked} uploading={uploading} hrefOf={fileHref}
+                onFiles={handleUpload} onRemove={(i) => setDocs((cur) => cur.filter((_, k) => k !== i))}
+                onReject={() => enqueueSnackbar('Attach a PDF or an image', { variant: 'warning' })}
+                downloadable downloadTestId="grn-proof-download"
+                inputProps={{ 'data-testid': 'grn-attachment-input' }} fileTestId="grn-attachment" />
             </Box>
           </ProofCard>
           {showQc && (
@@ -1687,8 +1779,15 @@ const GrnFormDialog = ({ open, onClose, grn: grnProp = null, presetPo = null, pr
                 </Typography>
               )}
               <Box sx={doQc ? undefined : muteSx}>
-                {qcScopes.map((scope, i) => (
-                  <Box key={scope.key} sx={scopeBlockSx(i)}>
+                {/* ONE upload area for all open QCs; a QC already completed keeps its own saved files, read-only. */}
+                {editableScopes.length > 0 && (
+                  <Box data-testid="grn-qc-common-proof">
+                    {multiQc && editableScopes.length === 1 && <Typography sx={{ fontWeight: 800, fontSize: '0.8rem', color: PFMS.ink, mb: 1 }}>PO {editableScopes[0].poNumber}</Typography>}
+                    {qcCommonProof}
+                  </Box>
+                )}
+                {qcScopes.filter((s) => !qcEditable(s)).map((scope, i) => (
+                  <Box key={scope.key} sx={scopeBlockSx(i + (editableScopes.length ? 1 : 0))}>
                     {multiQc && <Typography sx={{ fontWeight: 800, fontSize: '0.8rem', color: PFMS.ink, mb: 1 }}>PO {scope.poNumber}</Typography>}
                     {qcProofOf(scope)}
                   </Box>

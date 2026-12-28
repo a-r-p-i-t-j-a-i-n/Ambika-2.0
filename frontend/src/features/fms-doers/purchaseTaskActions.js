@@ -35,12 +35,16 @@ const ACTIONS = {
   'GRN:PO': [A('GRN_CREATE', 'Create GRN', 'Create the goods receipt note')],
   'INCOMING_QC:GRN': [A('GRN_QC', 'Do QC', 'Incoming QC for this GRN')],
   'INCOMING_QC:INDENT': [A('SERVICE_QC', 'Start Service QC', 'Start the service QC (opens the QC page)')],
-  'VENDOR_INVOICE:QC': [A('INVOICE_CREATE', 'Create Invoice', 'Create the vendor invoice')],
-  'VENDOR_INVOICE:INVOICE': [
+  // 1.10 is only the "Invoice Received" status on the GRN — no invoice is created here.
+  'VENDOR_INVOICE:GRN': [A('INVOICE_MARK_RECEIVED', 'Mark Invoice Received', 'Record that the vendor invoice has arrived (the invoice itself is entered at Bill Passing)')],
+  // 1.11 enters the vendor invoice (copy + details) and prepares the voucher from it.
+  'BILL_PASSING:QC': [A('INVOICE_CREATE', 'Create Voucher', 'Enter the vendor invoice — its voucher is prepared from it')],
+  // Older invoices that were saved before 1.10 became a status still finish here.
+  'BILL_PASSING:INVOICE': [
+    A('VOUCHER_CREATE', 'Create Voucher', 'Create the passing voucher'),
     A('INVOICE_APPROVE', 'Approve Invoice', 'Approve the vendor invoice', { approve: true }),
     A('INVOICE_EDIT', 'Edit Invoice', 'Edit the invoice or upload its document'),
   ],
-  'BILL_PASSING:INVOICE': [A('VOUCHER_CREATE', 'Create Voucher', 'Create the passing voucher')],
   'BILL_PASSING:VOUCHER': [A('VOUCHER_POST', 'Post Voucher', 'Review and post the voucher')],
   'TALLY_ENTRY:VOUCHER': [A('TALLY_ENTRY', 'Tally Entry', 'Record the Tally purchase entry')],
   'FINAL_PAYMENT:VOUCHER': [A('FINAL_PAYMENT', 'Record Payment', 'Record the final payment')],

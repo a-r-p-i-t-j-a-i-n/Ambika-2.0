@@ -19,7 +19,7 @@ import { useHiddenSteps, useO2dRights, stepKey } from '../../utils/embed';
 const IndentFormDrawer = lazy(() => import('../procurement/indents/IndentFormDrawer'));
 const PurchaseOrderFormDrawer = lazy(() => import('../procurement/purchase-orders/PurchaseOrderFormDrawer'));
 const GrnFormDialog = lazy(() => import('../procurement/grn/GrnFormDialog'));
-const VoucherFormDialog = lazy(() => import('../procurement/vouchers/VoucherFormDialog'));
+const BillPassingQuickAction = lazy(() => import('../procurement/vouchers/BillPassingQuickAction'));
 const OrderEntryDrawer = lazy(() => import('../orders/OrderEntryDrawer'));
 const DispatchEntry = lazy(() => import('../execution/DispatchEntry'));
 
@@ -114,7 +114,7 @@ const FmsTasksPage = () => {
         {quick === 'indent' && <IndentFormDrawer open onClose={closeQuick} />}
         {quick === 'po' && <PurchaseOrderFormDrawer open onClose={closeQuick} />}
         {quick === 'grn' && <GrnFormDialog open onClose={closeQuick} />}
-        {quick === 'voucher' && <VoucherFormDialog open onClose={closeQuick} />}
+        {quick === 'voucher' && <BillPassingQuickAction open onClose={closeQuick} />}
         {quick === 'order' && <OrderEntryDrawer open onClose={closeQuick} />}
         {quick === 'dispatch' && <DispatchEntry open onClose={closeQuick} />}
       </Suspense>

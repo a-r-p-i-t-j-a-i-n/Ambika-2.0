@@ -154,3 +154,7 @@ export const pickGrnQc = (qcs = [], poId) => {
     || live.find((q) => COMPLETED_QC_STATUSES.includes(q.qcStatus))
     || null;
 };
+
+/** The proof files a QC record holds: its list, else the one older document. */
+export const qcProofDocs = (qc) => (qc?.qcReportDocuments?.length ? qc.qcReportDocuments : [qc?.qcReportDocument])
+  .filter((d) => d?.fileUrl);

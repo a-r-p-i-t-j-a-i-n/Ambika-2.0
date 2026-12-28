@@ -36,7 +36,7 @@ import {
   useGetAdvancePaymentStatsQuery,
   useGetGrnStatsQuery,
   useGetIncomingQcStatsQuery,
-  useGetVendorInvoiceStatsQuery,
+  useGetGrnsQuery,
   useGetTallyEntryStatsQuery,
   useGetFinalPaymentStatsQuery,
   useGetFollowUpStatsQuery,
@@ -52,7 +52,7 @@ import { STEP_QUEUES, opensOnQueue, waitingOf } from "./components/stepQueueView
 import IndentFormDrawer from "./indents/IndentFormDrawer";
 import PurchaseOrderFormDrawer from "./purchase-orders/PurchaseOrderFormDrawer";
 import GrnFormDialog from "./grn/GrnFormDialog";
-import VoucherFormDialog from "./vouchers/VoucherFormDialog";
+import BillPassingQuickAction from "./vouchers/BillPassingQuickAction";
 import { useHiddenSteps, stepKey, isEmbedded, postToShell } from "../../utils/embed";
 import { isMdUser, piWaitsForMd, piApprovalRow } from "./approvals/mdApprovalMeta";
 import MdApprovalButton from "./approvals/MdApprovalButton";
@@ -88,8 +88,9 @@ const GrnQcStep = lazyWithRetry(() => import("./grn/GrnQcStep"));
 const QcStep = lazyWithRetry(() => import("./incoming-qc/QcStep"));
 const VoucherSignApproveDialog = lazyWithRetry(() => import("./vouchers/VoucherSignApproveDialog"));
 const VoucherStep = lazyWithRetry(() => import("./vouchers/VoucherStep"));
-const VendorInvoiceList = lazyWithRetry(
-  () => import("./vendor-invoices/VendorInvoiceList"),
+// Step 1.10 records: the GRNs whose vendor invoice is marked received (a status only — the invoice is entered at 1.11).
+const InvoiceReceivedList = lazyWithRetry(
+  () => import("./vendor-invoices/InvoiceReceivedList"),
 );
 const TallyEntryList = lazyWithRetry(
   () => import("./tally-entry/TallyEntryList"),
@@ -108,8 +109,8 @@ import { awaitingAdvanceColumns } from "./advance-payments/awaitingAdvanceColumn
 const AdvancePaymentFormDialog = lazyWithRetry(
   () => import("./advance-payments/AdvancePaymentFormDialog"),
 );
-const VendorInvoiceFormDialog = lazyWithRetry(
-  () => import("./vendor-invoices/VendorInvoiceFormDialog"),
+const MarkInvoiceReceivedDialog = lazyWithRetry(
+  () => import("./grn/MarkInvoiceReceivedDialog"),
 );
 const TallyEntryFormDialog = lazyWithRetry(() => import("./tally-entry/TallyEntryFormDialog"));
 const FinalPaymentFormDialog = lazyWithRetry(
@@ -187,23 +188,24 @@ const AdvancePaymentStep = () => {
     />
   );
 };
+// The 1.10 count / open-view arguments — shared by the step and the hub's step card (RTK Query dedupes them).
+const INVOICE_RECEIVED_COUNT_ARGS = { page: 1, limit: 1, invoiceReceived: "YES" };
+// Step 1.10 is only a status: has the vendor's invoice arrived for this GRN? Awaiting = Not Received (mark it
+// Received here); the list = the GRNs already received. The invoice itself is entered at 1.11.
 const InvoicesPaymentsStep = () => {
-  const { data } = useGetVendorInvoiceStatsQuery();
+  const { data } = useGetGrnsQuery(INVOICE_RECEIVED_COUNT_ARGS);
   return (
     <StepWithQueue
-      List={VendorInvoiceList}
-      ownTotal={data?.data?.total}
+      List={InvoiceReceivedList}
+      ownTotal={data?.meta?.total}
       queue={STEP_QUEUES["invoices-payments"].queue}
-      listLabel="Invoices"
+      listLabel="Invoice Received"
       queueLabel="Awaiting Invoice"
       title="Awaiting Vendor Invoice — Step 1.10"
-      subtitle="QC-accepted GRNs not yet (fully) invoiced — Upload Vendor Invoice with the vendor's invoice copy. Its voucher is prepared automatically and goes to 1.11 to Sign & Approve"
+      subtitle="Received GRNs whose vendor invoice has not arrived yet — mark Invoice Received once it does. This step is only the status: the invoice (copy, number, quantities, GST) is entered at Step 1.11, Bill Passing"
       preferQueue={STEP_QUEUES["invoices-payments"].preferQueue}
-      action={{ label: "Upload Vendor Invoice", icon: <ReceiptText size={14} />, Dialog: VendorInvoiceFormDialog, props: (r) => ({ presetQc: r.record }) }}
-      gridProps={{
-        numberHeader: "GRN No", dateHeader: "QC Done", showAmount: false, emptyText: "No accepted material is waiting for an invoice",
-        extraColumns: [{ field: "pendingQty", headerName: "Qty to Invoice", width: 120, align: "right", headerAlign: "right", sortable: false, renderCell: (p) => p.value ?? "—" }],
-      }}
+      action={{ label: "Mark Invoice Received", icon: <ReceiptText size={14} />, Dialog: MarkInvoiceReceivedDialog, props: (r) => ({ grn: r.record }) }}
+      gridProps={{ numberHeader: "GRN No", dateHeader: "GRN Date", showAmount: false, emptyText: "Every received GRN has its vendor invoice marked as received" }}
     />
   );
 };
@@ -309,13 +311,13 @@ export const PURCHASE_FMS_STEPS = [
   { slug: "incoming-qc", code: "1.09", label: "Incoming QC", Component: QcStep },
   {
     slug: "invoices-payments",
-    // 1.10 Invoice / Debit Note Received — the vendor invoices (slug kept for old links).
+    // 1.10 Vendor Invoice — only the "Invoice Received" status (slug kept for old links); the invoice is entered at 1.11.
     code: "1.10",
-    label: "Vendor Invoices",
+    label: "Vendor Invoice",
     Component: InvoicesPaymentsStep,
   },
-  // 1.11 Passing Voucher — every voucher, plus approved invoices awaiting one.
-  { slug: "payment-vouchers", code: "1.11", label: "Passing Voucher", Component: VoucherStep },
+  // 1.11 Bill Passing Voucher — the invoice is entered here once 1.10 says Yes; every voucher, plus what awaits one.
+  { slug: "payment-vouchers", code: "1.11", label: "Bill Passing Voucher", Component: VoucherStep },
   { slug: "tally-entries", code: "1.12", label: "Tally Entries", Component: TallyEntryStep },
   {
     slug: "final-payments",
@@ -344,7 +346,8 @@ const useStepCounts = () => {
   const { data: piStats } = useGetProformaInvoiceStatsQuery();
   const { data: advanceStats } = useGetAdvancePaymentStatsQuery();
   const { data: grnStats } = useGetGrnStatsQuery();
-  const { data: invoiceStats } = useGetVendorInvoiceStatsQuery();
+  // 1.10: the GRNs marked Invoice Received (what its list shows) + those still awaiting.
+  const { data: invoiceStats } = useGetGrnsQuery(INVOICE_RECEIVED_COUNT_ARGS);
   const { data: tallyStats } = useGetTallyEntryStatsQuery();
   const { data: finalStats } = useGetFinalPaymentStatsQuery();
   const { data: fuStats } = useGetFollowUpStatsQuery();
@@ -417,15 +420,15 @@ const useStepCounts = () => {
     counts["incoming-qc"] = done == null ? undefined : done + (waiting || 0);
     if (done != null) hints["incoming-qc"] = [waiting ? `${waiting} awaiting QC` : "", `${done} QC completed`].filter(Boolean).join(" · ");
   }
-  // 1.10 Vendor Invoices, by invoice count (each invoice's voucher inline).
-  withQueue("invoices-payments", { ownTotal: invoiceStats?.data?.total, queueRes: invQueue, noun: "invoices", waitingNoun: "awaiting invoice" });
-  // 1.11 Passing Voucher: on Awaiting Approval while something waits to be signed, else its vouchers.
+  // 1.10 Vendor Invoice (a status): the GRNs marked received, and those still waiting for their invoice.
+  withQueue("invoices-payments", { ownTotal: invoiceStats?.meta?.total, queueRes: invQueue, noun: "invoice received", waitingNoun: "awaiting invoice" });
+  // 1.11 Passing Voucher: on Awaiting Voucher while something waits, else its vouchers.
   {
     const waiting = awaitingApproval;
     const own = voucherStats?.data?.total;
     counts["payment-vouchers"] = opensOnQueue({ waiting, ownTotal: own, preferQueue: true }) ? waiting : own;
     if (counts["payment-vouchers"] != null) {
-      hints["payment-vouchers"] = [waiting ? `${waiting} awaiting sign & approve` : "", own != null ? `${own} vouchers` : ""].filter(Boolean).join(" · ");
+      hints["payment-vouchers"] = [waiting ? `${waiting} awaiting voucher` : "", own != null ? `${own} vouchers` : ""].filter(Boolean).join(" · ");
     }
   }
   withQueue("tally-entries", { ownTotal: tallyStats?.data?.total, queueRes: tallyQueue, noun: "Tally entries", waitingNoun: "awaiting Tally entry" });
@@ -742,7 +745,7 @@ const PurchaseFmsHub = () => {
         onClose={closeQuick("purchase-orders")}
       />
       <GrnFormDialog open={openQuick === "grn"} onClose={closeQuick("grns")} />
-      <VoucherFormDialog
+      <BillPassingQuickAction
         open={openQuick === "voucher"}
         onClose={closeQuick("vouchers")}
         onReviewExisting={(v) => { setOpenQuick(null); setReviewVoucher(v); }}

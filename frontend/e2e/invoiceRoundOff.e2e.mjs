@@ -1,5 +1,5 @@
 /**
- * Browser spec — manual Round Off on the Vendor Invoice form (Step 1.10) and its
+ * Browser spec — manual Round Off on the Vendor Invoice form (Step 1.11 Bill Passing) and its
  * propagation to the invoice, voucher, Tally-ready voucher and the detail screens.
  *
  *   backend (own scratch DB, guarded):
@@ -61,7 +61,7 @@ await page.getByRole('button', { name: 'New Invoice' }).click();
 await dlg().waitFor();
 await page.getByLabel('GRN No').click();
 await page.getByRole('option', { name: /GRN-RO-2\b/ }).click();
-await dlg().getByText('Step 1.10').click();
+await dlg().getByText('Step 1.11').click();
 await dlg().locator('[data-testid="vi-invoice-no"]').fill('UI-RO-1');
 await dlg().locator('input[type="file"]').first().setInputFiles({ name: 'vendor-invoice.pdf', mimeType: 'application/pdf', buffer: PDF });
 await waitText(/vendor-invoice\.pdf/);
@@ -120,7 +120,7 @@ check('back to 1 × 1,500.40 with Plus still selected → ₹1,501.00', (await a
 
 console.log('\n[create with Round Down; the saved invoice + auto voucher carry the rounded amount]');
 await page.getByTestId('vi-round-down').click();
-await page.getByRole('button', { name: 'Create Invoice' }).click();
+await page.getByRole('button', { name: 'Create Voucher' }).click();
 const saved = await waitText(/Invoice UI-RO-1 saved/);
 check('invoice saved (and its voucher prepared)', saved, (await body()).slice(0, 300));
 await page.waitForTimeout(800);
@@ -176,7 +176,7 @@ console.log('\n[small screens: no horizontal overflow of the dialog]');
 await go('/procurement/vendor-invoices');
 await page.setViewportSize({ width: 820, height: 900 });
 await page.getByRole('button', { name: 'New Invoice' }).click(); await dlg().waitFor();
-await page.getByLabel('GRN No').click(); await page.getByRole('option', { name: /GRN-RO-3\b/ }).click(); await dlg().getByText('Step 1.10').click();
+await page.getByLabel('GRN No').click(); await page.getByRole('option', { name: /GRN-RO-3\b/ }).click(); await dlg().getByText('Step 1.11').click();
 await page.waitForTimeout(600);
 await page.getByTestId('vi-round-up').click();
 const docOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);

@@ -12,7 +12,6 @@ import PurchaseFollowUp from './follow-up/followUp.model.js';
 import ProformaInvoice from './proforma-invoice/proformaInvoice.model.js';
 import PurchaseTallyEntry from './tally-entry/tallyEntry.model.js';
 import VendorVoucher from './voucher/voucher.model.js';
-import { vendorInvoiceService } from './vendor-invoice/vendorInvoice.service.js';
 import { AppError } from '../../utils/apiResponse.js';
 import { findPayablePis } from './advance-payment/advancePayment.service.js';
 import { STEP_QUEUES, toQueueRow, filterQueueRows } from './stepQueue.rules.js';
@@ -121,9 +120,9 @@ const SOURCES = {
 
   INCOMING_QC: () => fromCatalog('INCOMING_QC'),
 
+  // Step 1.10: GRNs whose invoice is not marked received — with the step's planned date and doer.
   async VENDOR_INVOICE() {
-    const qcs = await vendorInvoiceService.getInvoiceableQcs({});
-    return qcs.map((doc) => ({ entityType: 'QC', doc }));
+    return withOpenTaskTiming('VENDOR_INVOICE', await fromCatalog('VENDOR_INVOICE'));
   },
 
   async TALLY_ENTRY() {

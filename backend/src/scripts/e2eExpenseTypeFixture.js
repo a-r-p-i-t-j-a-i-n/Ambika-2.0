@@ -125,6 +125,7 @@ const seed = async () => {
   await GoodsReceiptNote.updateOne({ _id: cancelledGrn._id }, { $set: { grnStatus: GRN_STATUS.CANCELLED } });
   const poGrnDraft = await draftGrnOnPo('GRN-EXP-G', po.g);
   const poGrn = await completeGrnThroughQc(poGrnDraft._id, user);
+  await GoodsReceiptNote.updateOne({ _id: poGrn._id }, { $set: { invoiceReceived: true } }); // its vendor invoice has arrived (Step 1.10), so the invoice checks below can run
   const poGrnQc = await IncomingQC.findOne({ grnId: poGrn._id }).lean();
 
   const grn = {

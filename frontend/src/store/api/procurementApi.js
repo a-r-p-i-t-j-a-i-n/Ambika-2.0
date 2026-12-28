@@ -446,6 +446,11 @@ export const procurementApi = baseApi.injectEndpoints({
       invalidatesTags: ['Grn', 'GrnStats', 'PurchaseOrder', 'PurchaseOrderStats', 'ProformaInvoice', 'IncomingQc', 'IncomingQcStats',
         'InventoryStock', 'InventoryMovement', 'RmOverview', 'RmDashboard', 'ImsOverview', 'ImsDashboard'],
     }),
+    // Step 1.10 — mark the vendor invoice as received for a GRN (a status only; the invoice is entered at 1.11).
+    markGrnInvoiceReceived: builder.mutation({
+      query: ({ id, ...body }) => ({ url: `/procurement/grns/${id}/invoice-received`, method: 'POST', body }),
+      invalidatesTags: (_r, _e, { id }) => ['Grn', 'GrnStats', 'VendorInvoice', 'IncomingQc', 'FmsTasks', { type: 'Grn', id }],
+    }),
     cancelGrn: builder.mutation({
       query: ({ id, ...body }) => ({ url: `/procurement/grns/${id}/cancel`, method: 'POST', body }),
       invalidatesTags: (_r, _e, { id }) => ['Grn', 'GrnStats', { type: 'Grn', id }],
@@ -898,6 +903,7 @@ export const {
   useCompleteServiceCompletionMutation,
   useCancelServiceCompletionMutation,
   useGetGrnsQuery,
+  useMarkGrnInvoiceReceivedMutation,
   useGetGrnStatsQuery,
   useGetGrnByIdQuery,
   useGetGrnsByPoQuery,

@@ -20,7 +20,7 @@ import {
   useGetIncomingQcsByGrnQuery,
   useGetVendorInvoicesByQcQuery,
 } from '../../../store/api/procurementApi';
-import { GrnStatusChip, howReceivedLabel, fmtINR, fmtDate, isGrnDraft, isGrnCompleted } from './grnMeta';
+import { GrnStatusChip, howReceivedLabel, fmtINR, fmtDate, isGrnDraft, isGrnCompleted, grnProofDocsOf } from './grnMeta';
 import { lineReceiptType, receiptTypeSummaryLabel } from './grnReceiptType';
 import GrnFormDialog from './GrnFormDialog';
 import GrnDeleteDialog from './GrnDeleteDialog';
@@ -38,9 +38,11 @@ const STOCK_STATUS = {
 };
 import { resolveGrnQcStage } from './grnQcStage';
 import { pickGrnQc } from '../incoming-qc/qcForm';
+import QcProofFiles from '../incoming-qc/QcProofFiles';
 import VendorInvoiceFormDialog from '../vendor-invoices/VendorInvoiceFormDialog';
+import MarkInvoiceReceivedDialog from './MarkInvoiceReceivedDialog';
 import MdApprovalCard from '../approvals/MdApprovalCard';
-import { ClipboardCheck } from 'lucide-react';
+import { ClipboardCheck, Paperclip } from 'lucide-react';
 import NextStepBanner from '../components/NextStepBanner';
 import { PFMS, pfmsPageSx, pfmsTableHeadSx } from '../pfmsTheme';
 import FmsDoerCard from '../../fms-doers/FmsDoerCard';
@@ -87,6 +89,7 @@ const GrnDetail = () => {
   const canEditGrn = can('procurement.editGrn');
 
   const isCompleted = grn && isGrnCompleted(grn);
+  const proofDocs = grnProofDocsOf(grn);
   const { data: movRes } = useGetInventoryMovementsByRefQuery({ refType: 'GRN', refId: id }, { skip: !isCompleted });
   const movements = movRes?.data || [];
   // The GRN's QC records — the open draft (to resume) or the completed QC. The
@@ -103,6 +106,9 @@ const GrnDetail = () => {
   const [pdfOpen, setPdfOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
+  const [receivedOpen, setReceivedOpen] = useState(false); // Step 1.10 — mark the vendor invoice as received
+  // false = the vendor invoice has not arrived (Step 1.10 pending); true / absent (older GRNs) = nothing holds Bill Passing back.
+  const invoiceNotReceived = (typeof grn?.invoiceReceivedEffective === 'boolean' ? grn.invoiceReceivedEffective : grn?.invoiceReceived !== false) === false;
 
   // Links into the QC (e.g. from the PO page or the QC list) use #qc.
   const { hash } = useLocation();
@@ -182,15 +188,21 @@ const GrnDetail = () => {
           primary: { label: 'View Invoice', icon: <ReceiptText size={16} />, onClick: () => navigate(`/procurement/vendor-invoices/${existingInvoice._id}`) },
           secondary: { label: 'View QC', onClick: () => navigate(`/procurement/incoming-qc/${qc._id}`) } };
       }
-      return { tone: 'success', title: 'QC complete — next: record the Vendor Invoice',
-        desc: 'Capture the vendor’s tax invoice for the accepted material to proceed to payment.',
-        primary: { label: 'Create Invoice', icon: <ReceiptText size={16} />, onClick: () => setInvoiceOpen(true) },
+      if (invoiceNotReceived) {
+        return { tone: 'info', title: 'QC complete — waiting for the vendor invoice (Step 1.10)',
+          desc: 'Mark Invoice Received once the vendor’s invoice arrives. Bill Passing (Step 1.11) starts after that — the invoice itself is entered there.',
+          primary: { label: 'Mark Invoice Received', icon: <ReceiptText size={16} />, onClick: () => setReceivedOpen(true) },
+          secondary: { label: 'View QC', onClick: () => navigate(`/procurement/incoming-qc/${qc._id}`) } };
+      }
+      return { tone: 'success', title: 'QC complete — next: Bill Passing Voucher (Step 1.11)',
+        desc: 'Enter the vendor’s tax invoice for the accepted material — its voucher is prepared from it.',
+        primary: { label: 'Create Voucher', icon: <ReceiptText size={16} />, onClick: () => setInvoiceOpen(true) },
         secondary: { label: 'View QC', onClick: () => navigate(`/procurement/incoming-qc/${qc._id}`) } };
     }
     if (qcStage.key === 'QC_DONE_LEGACY') {
       const qcId = grn.qcId;
-      return { tone: 'success', title: 'QC complete — next: record the Vendor Invoice',
-        desc: 'Capture the vendor’s tax invoice to proceed to payment & accounting.',
+      return { tone: 'success', title: 'QC complete — next: Bill Passing Voucher (Step 1.11)',
+        desc: 'Enter the vendor’s tax invoice to proceed to payment & accounting.',
         primary: { label: 'Go to Vendor Invoices', icon: <ReceiptText size={16} />, onClick: () => navigate('/purchase-fms/vendor-invoices') },
         secondary: qcId ? { label: 'View QC', onClick: () => navigate(`/procurement/incoming-qc/${qcId}`) } : null };
     }
@@ -262,6 +274,7 @@ const GrnDetail = () => {
                   { label: 'Challan No', value: grn.challanNumber || '—' },
                   { label: 'Invoice No', value: grn.invoiceNumber || '—' },
                   { label: 'Invoice Date', value: fmtDate(grn.invoiceDate) },
+                  ...(grn.isWithoutPo ? [] : [{ label: 'Invoice Received', value: invoiceNotReceived ? 'No — pending (Step 1.10)' : (grn.invoiceReceivedEffective ?? grn.invoiceReceived) === true ? `Yes${grn.invoiceReceivedAt ? ` · ${fmtDate(grn.invoiceReceivedAt)}` : ''}` : '—' }]),
                   { label: 'Vehicle No', value: grn.vehicleNumber || '—' },
                   { label: 'Completed At', value: fmtDate(grn.completedAt) },
                   ...(grn.remarks ? [{ label: 'Remarks', value: grn.remarks, wide: true }] : []),
@@ -402,6 +415,13 @@ const GrnDetail = () => {
         </PfmsDetailsSection>
         )}
 
+        {/* GRN Proof — every file uploaded with the GRN (older GRNs: their one attachment), each with View + Download. */}
+        {viewStep === 8 && proofDocs.length > 0 && (
+          <PfmsDetailsSection icon={<Paperclip size={16} />} title={`GRN Proof (${proofDocs.length})`} testId="grn-proof-section">
+            <QcProofFiles docs={proofDocs} label="" testIdPrefix="grn" />
+          </PfmsDetailsSection>
+        )}
+
         {/* Inventory updates (traceability) — Step 1.08 */}
         {viewStep === 8 && isCompleted && (
           <PfmsDetailsSection icon={<Boxes size={16} />} title={`Inventory Updates (${movements.length})`} testId="grn-inventory-section">
@@ -498,6 +518,7 @@ const GrnDetail = () => {
       <GrnDeleteDialog open={deleteOpen} grn={grn}
         onClose={(deleted) => { setDeleteOpen(false); if (deleted) navigate('/purchase-fms/grn'); }} />
       <GrnPdfPreview open={pdfOpen} grn={grn} onClose={() => setPdfOpen(false)} />
+      <MarkInvoiceReceivedDialog open={receivedOpen} grn={grn} onClose={() => setReceivedOpen(false)} />
       <VendorInvoiceFormDialog
         open={invoiceOpen}
         presetQc={qc ? { _id: qc._id, qcNumber: qc.qcNumber, vendorName: qc.vendorName || grn.vendorName, grnNumber: qc.grnNumber || grn.grnNumber, poNumber: qc.poNumber || grn.poNumber, piId: qc.piId } : null}
