@@ -34,6 +34,7 @@ const ProformaInvoiceApprovalDialog = lazy(() => import('../procurement/proforma
 const AdvancePaymentFormDialog = lazy(() => import('../procurement/advance-payments/AdvancePaymentFormDialog'));
 const GrnFormDialog = lazy(() => import('../procurement/grn/GrnFormDialog'));
 const GrnQcSections = lazy(() => import('../procurement/grn/GrnQcSection').then((m) => ({ default: m.GrnQcSections })));
+const MarkInvoiceReceivedDialog = lazy(() => import('../procurement/grn/MarkInvoiceReceivedDialog'));
 const VendorInvoiceFormDialog = lazy(() => import('../procurement/vendor-invoices/VendorInvoiceFormDialog'));
 const VendorInvoiceApprovalDialog = lazy(() => import('../procurement/vendor-invoices/VendorInvoiceApprovalDialog'));
 const VoucherFormDialog = lazy(() => import('../procurement/vouchers/VoucherFormDialog'));
@@ -206,6 +207,7 @@ const FORMS = {
     </SectionDialog>
   ),
   SERVICE_QC: (r, close) => <StartServiceQc indent={r} onClose={close} />,
+  INVOICE_MARK_RECEIVED: (r, close) => <MarkInvoiceReceivedDialog open grn={r} onClose={close} />,
   INVOICE_CREATE: (r, close) => <VendorInvoiceFormDialog open presetQc={qcPreset(r)} onClose={close} />,
   INVOICE_APPROVE: (r, close) => <VendorInvoiceApprovalDialog open invoice={r} onClose={close} />,
   INVOICE_EDIT: (r, close) => <VendorInvoiceFormDialog open invoice={r} onClose={close} />,

@@ -22,6 +22,31 @@ import { binDeleted, refuse } from '../recycleBin.js';
 const SERVER_BASE = (process.env.SERVER_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, '');
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
+/**
+ * The QC proof list of a save: only files that really have a url, one entry per stored
+ * file (the same upload shared by several POs' QCs is never duplicated inside one QC),
+ * at most 10. Keeps an `uploadedAt` already on the file, else stamps now. Pure.
+ */
+export const stampQcDocs = (docs = [], now = new Date()) => {
+  const seen = new Set();
+  const out = [];
+  for (const d of docs || []) {
+    const url = d?.fileUrl;
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ fileName: d.fileName || '', fileUrl: url, fileType: d.fileType || '', uploadedAt: d.uploadedAt || now });
+  }
+  return out.slice(0, 10);
+};
+
+/** Proof fields for a QC create: the list wins; a lone legacy document is a list of one. */
+const qcDocFieldsForCreate = (data = {}) => {
+  const list = data.qcReportDocuments !== undefined
+    ? stampQcDocs(data.qcReportDocuments)
+    : stampQcDocs(data.qcReportDocument?.fileUrl ? [data.qcReportDocument] : []);
+  return { qcReportDocuments: list, qcReportDocument: list[0] || undefined };
+};
+
 const GRN_QC_ELIGIBLE = [GRN_STATUS.RECEIVED, GRN_STATUS.PARTIAL_RECEIVED, GRN_STATUS.FULLY_RECEIVED];
 
 const findOrThrow = async (id) => {
@@ -578,7 +603,7 @@ export const incomingQcService = {
       checkedBy: user?._id, checkedByName: data.checkedByName || user?.name || '',
       preparedBy: data.preparedBy || user?.name || '',
       qcStatus: QC_STATUS.DRAFT,
-      qcReportDocument: data.qcReportDocument?.fileUrl ? { ...data.qcReportDocument, uploadedAt: new Date() } : undefined,
+      ...qcDocFieldsForCreate(data),
       photos: data.photos || [],
       items: lines,
       ...totals,
@@ -628,9 +653,25 @@ export const incomingQcService = {
     if (![QC_STATUS.DRAFT, QC_STATUS.IN_PROGRESS].includes(qc.qcStatus)) {
       throw new AppError('Only draft / in-progress QC can be edited', 400);
     }
-    const { items, qcReportDocument, ...rest } = data;
+    const { items, qcReportDocument, qcReportDocuments, ...rest } = data;
     Object.assign(qc, rest);
-    if (qcReportDocument) qc.qcReportDocument = qcReportDocument.fileUrl ? { ...qcReportDocument, uploadedAt: new Date() } : {};
+    if (qcReportDocuments !== undefined) {
+      // The combined form's whole proof list replaces the QC's: removed files drop out,
+      // `qcReportDocument` stays the first one for older readers.
+      const list = stampQcDocs(qcReportDocuments);
+      qc.qcReportDocuments = list;
+      qc.qcReportDocument = list[0] || {};
+    } else if (qcReportDocument) {
+      // A lone document from an older caller (the standalone QC form shows only the first
+      // file): the same file leaves the list untouched, so extra proof files are never
+      // dropped by an unrelated edit; a different or cleared file replaces the list.
+      if (!qcReportDocument.fileUrl) { qc.qcReportDocument = {}; qc.qcReportDocuments = []; }
+      else if (qcReportDocument.fileUrl !== qc.qcReportDocument?.fileUrl) {
+        const one = stampQcDocs([qcReportDocument]);
+        qc.qcReportDocument = one[0];
+        qc.qcReportDocuments = one;
+      }
+    }
     if (items) {
       let source = items;
       // On a QC-gated GRN the accepted qty becomes stock: re-anchor the lines on

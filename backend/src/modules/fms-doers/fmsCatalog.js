@@ -21,6 +21,7 @@ import IncomingQC from '../procurement/incoming-qc/incomingQc.model.js';
 import VendorInvoice from '../procurement/vendor-invoice/vendorInvoice.model.js';
 import VendorVoucher from '../procurement/voucher/voucher.model.js';
 import { vendorInvoiceService } from '../procurement/vendor-invoice/vendorInvoice.service.js';
+import { findGrnsAwaitingInvoice } from '../procurement/grn/grnInvoiceReceivedState.js';
 import { QUOTE_COMPARATIVE_PENDING, QUOTATION_APPROVAL_PENDING } from '../procurement/indent/quotationSteps.js';
 import { SUBMITTED_FILTER, NOT_SUBMITTED_FILTER } from '../procurement/purchase-order/poSubmission.js';
 import { FOLLOW_UP_UNBLOCKED } from '../procurement/purchase-order/poPiRequired.js';
@@ -227,20 +228,32 @@ const PURCHASE_STEPS = [
     ],
   },
   {
+    // Step 1.10 is only a status — has the vendor's invoice arrived for this GRN (Yes / No)? A GRN waits here
+    // while that is explicitly No; one completed with Yes never waits (its task is recorded as done at once —
+    // grn.service _completeInvoiceReceivedTask). The invoice itself is entered at 1.11, not here.
     key: 'VENDOR_INVOICE', code: '1.10', label: 'Vendor Invoice',
-    description: 'QC-accepted material awaiting invoice, or an invoice awaiting approval.',
+    // Open tasks of the old shape (on the QC / an unapproved invoice) are superseded, not completed — legacyInvoiceTasks.js.
+    supersedes: ['QC', 'INVOICE'],
+    description: 'Received GRN whose vendor invoice is not marked as received yet.',
     permissions: [],
     sources: [
-      // Reuses the Vendor Invoice module's own "still invoiceable" calculation.
-      { entityType: 'QC', find: () => vendorInvoiceService.getInvoiceableQcs({}) },
-      byFilter('INVOICE', { invoiceStatus: { $in: ['DRAFT', 'RECEIVED'] } }),
+      // Completed PO-backed GRNs (a W/O PO GRN has no vendor invoice step) whose invoice is effectively NOT received:
+      // marked No, or an older GRN (no flag) with no live invoice entered. An older GRN that already has an invoice is
+      // received and never waits here.
+      { entityType: 'GRN', find: () => findGrnsAwaitingInvoice() },
     ],
   },
   {
+    // Step 1.11 starts once the invoice is received AND the material is QC-accepted: the doer enters the invoice
+    // (number, date, copy, quantities, rates, GST …) and the voucher is prepared from it.
     key: 'BILL_PASSING', code: '1.11', label: 'Bill Passing / Voucher',
-    description: 'Approved invoice awaiting a voucher, or a draft voucher awaiting posting.',
+    description: 'QC-accepted GRN with its invoice received (enter the invoice and create the voucher), an invoice awaiting approval or a voucher, or a draft voucher awaiting posting.',
     permissions: [],
     sources: [
+      // The Vendor Invoice module's own "still invoiceable" calculation — which leaves out a GRN whose invoice is marked Not Received.
+      { entityType: 'QC', find: () => vendorInvoiceService.getInvoiceableQcs({}) },
+      // Older invoices saved at 1.10 and not approved yet.
+      byFilter('INVOICE', { invoiceStatus: { $in: ['DRAFT', 'RECEIVED'] } }),
       {
         entityType: 'INVOICE',
         find: async () => {

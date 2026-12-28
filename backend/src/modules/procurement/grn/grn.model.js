@@ -205,6 +205,16 @@ const grnSchema = new Schema({
   challanNumber: { type: String, trim: true, default: '' },
   invoiceNumber: { type: String, trim: true, default: '' },
   invoiceDate:   { type: Date, default: null },
+  /**
+   * Step 1.10 "Invoice Received" Yes / No (see grnInvoiceReceived.js). Deliberately NO default: a GRN saved before
+   * this field carries nothing and is never held back; the GRN form always sends Yes or No.
+   */
+  invoiceReceived:       { type: Boolean },
+  invoiceReceivedAt:     { type: Date, default: null },
+  invoiceReceivedById:   { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  invoiceReceivedByName: { type: String, trim: true, default: '' },
+  invoiceReceivedVia:    { type: String, enum: ['', 'GRN', 'STEP_1_10', 'CORRECTION'], default: '' },
+
   vehicleNumber: { type: String, trim: true, default: '' },
   receivedBy:    { type: String, trim: true, default: '' },
   preparedBy:    { type: String, trim: true, default: '' },
@@ -295,6 +305,9 @@ const grnSchema = new Schema({
     index: true,
   },
   challanDocument:  { type: grnDocumentSchema, default: () => ({}) },
+  // GRN Proof — every uploaded file (several allowed). `challanDocument` above always mirrors the FIRST one so
+  // older readers keep working; a GRN saved before this field has only `challanDocument` (see grnProofDocs.js).
+  challanDocuments: { type: [grnDocumentSchema], default: [] },
   invoiceDocument:  { type: grnDocumentSchema, default: () => ({}) },
 
   remarks: { type: String, trim: true, default: '' },

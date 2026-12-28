@@ -77,6 +77,7 @@ const run = async ({ seedOnly = false } = {}) => {
   const newInvoice = async (invoiceNumber) => {
     n += 1;
     const grn = await GoodsReceiptNote.create({
+      invoiceReceived: true, // the vendor invoice is in hand — otherwise Step 1.10 holds the GRN back
       grnNumber: `GRN-E2E-IV${n}`, poId: po._id, poNumber: po.poNumber, poIds: [po._id], poNumbers: [po.poNumber],
       vendorId: VENDOR, vendorName: 'E2E Vendor', warehouse: 'MAIN', grnStatus: GRN_STATUS.DRAFT, stockPosted: false,
       items: [{ poItemId: po.items[0]._id, poId: po._id, poNumber: po.poNumber, skuId: bolt._id, skuCode: bolt.code, itemName: bolt.name, unit: bolt.unit,

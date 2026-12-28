@@ -3,6 +3,8 @@ import { getAdvancePosition, withPiAdvanceLock } from './piAdvance.js';
 import { assertInvoiceNumberProtection } from './invoiceNumberIndexGuard.js';
 import IncomingQC, { QC_STATUS } from '../incoming-qc/incomingQc.model.js';
 import GoodsReceiptNote from '../grn/grn.model.js';
+import { INVOICE_NOT_RECEIVED_MESSAGE } from '../grn/grnInvoiceReceived.js';
+import { liveInvoiceByGrn, effectiveInvoiceReceived } from '../grn/grnInvoiceReceivedState.js';
 import VendorPurchaseOrder from '../purchase-order/purchaseOrder.model.js';
 import ProformaInvoice from '../proforma-invoice/proformaInvoice.model.js';
 import VendorVoucher from '../voucher/voucher.model.js';
@@ -126,19 +128,28 @@ const matchPoLine = (poItems, qi, poItemIdByGrnItem = {}) => {
     || poItems.find((p) => sameItem(p, qi)) || {};
 };
 
-/** grnItemId → poItemId (and grnId → grnDate) for the GRNs behind these QCs. */
+/**
+ * grnItemId → poItemId (and grnId → grnDate) for the GRNs behind these QCs, plus `notReceivedGrnIds`: the GRNs whose
+ * vendor invoice is not received yet (Step 1.10: marked No, or an older GRN with no invoice entered) — nothing of theirs can be invoiced yet.
+ */
 const loadGrnLineRefs = async (qcs) => {
   const grnIds = uniq(qcs.map((q) => q.grnId));
   const grns = grnIds.length
-    ? await GoodsReceiptNote.find({ _id: { $in: grnIds } }).select('grnDate items._id items.poItemId').lean()
+    ? await GoodsReceiptNote.find({ _id: { $in: grnIds } }).select('grnNumber grnDate invoiceReceived items._id items.poItemId').lean()
     : [];
   const poItemIdByGrnItem = {};
   const grnDateById = {};
+  const notReceivedGrnIds = new Set();
+  const grnNumberById = {};
+  // A GRN saved before the Invoice Received field counts by its invoices: a live one already entered = received.
+  const invoiced = await liveInvoiceByGrn(grns.filter((g) => g.invoiceReceived === undefined).map((g) => g._id));
   for (const g of grns) {
     grnDateById[String(g._id)] = g.grnDate || null;
+    grnNumberById[String(g._id)] = g.grnNumber || '';
+    if (!effectiveInvoiceReceived(g, invoiced)) notReceivedGrnIds.add(String(g._id));
     for (const it of g.items || []) if (it.poItemId) poItemIdByGrnItem[String(it._id)] = it.poItemId;
   }
-  return { poItemIdByGrnItem, grnDateById };
+  return { poItemIdByGrnItem, grnDateById, notReceivedGrnIds, grnNumberById };
 };
 
 /**
@@ -263,6 +274,10 @@ const loadAndValidateQcs = async (qcIdList) => {
       throw new AppError(`QC ${qc.qcNumber} was raised from a GRN with no Purchase Order (W/O PO) — Vendor Invoice is not yet supported for GRNs without a PO`, 400);
     }
   }
+  // Step 1.10 → 1.11: an invoice is entered only for a GRN whose vendor invoice is marked as received.
+  const { notReceivedGrnIds, grnNumberById } = await loadGrnLineRefs(qcs);
+  const held = qcs.find((q) => q.grnId && notReceivedGrnIds.has(String(q.grnId)));
+  if (held) throw new AppError(`${grnNumberById[String(held.grnId)] || held.grnNumber || 'The GRN'}: ${INVOICE_NOT_RECEIVED_MESSAGE}`, 400);
   const vendorIds = uniq(qcs.map((q) => q.vendorId));
   if (vendorIds.length > 1) throw new AppError('All selected GRNs/QCs must belong to the same vendor', 400);
   const poIds = uniq(qcs.map((q) => q.poId));
@@ -481,7 +496,10 @@ export const vendorInvoiceService = {
     };
     if (query.vendorId) filter.vendorId = query.vendorId;
     if (query.poId) filter.poId = query.poId;
-    const qcs = await IncomingQC.find(filter).sort('-createdAt').limit(300).lean();
+    const found = await IncomingQC.find(filter).sort('-createdAt').limit(300).lean();
+    // A GRN whose vendor invoice is marked Not Received (Step 1.10) is not invoiceable yet — it waits at 1.10.
+    const { notReceivedGrnIds } = await loadGrnLineRefs(found);
+    const qcs = found.filter((q) => !(q.grnId && notReceivedGrnIds.has(String(q.grnId))));
     const invoicedMap = await invoicedQtyMap(qcs.map((q) => q._id));
 
     // Batch-load PO items (rate/GST/ordered qty) for the distinct POs.

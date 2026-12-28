@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import {
   qcLineKey, qcScopesOf, entryForScope, inspectionFor, toQcDraft,
 } from '../grn/grnQcSave.service.js';
+import { stampQcDocs } from '../incoming-qc/incomingQc.service.js';
 
 const line = (over = {}) => ({ _id: 'g1', poItemId: 'p1', itemName: 'Bolt', skuCode: 'B', receivedQty: 10, ...over });
 const entry = (items) => ({ items });
@@ -62,4 +63,27 @@ test('the QC kept on a draft GRN holds only what was typed', () => {
   assert.equal(d[0].checkedByName, 'Asha');
   assert.deepEqual(d[0].items[0], { lineKey: 'p1', acceptedQty: 5, rejectedQty: 1 });
   assert.equal(d[0].qcReportDocument, null);
+});
+
+test('the QC kept on a draft GRN carries the common proof list; older callers without one keep the single document', () => {
+  const docs = [{ fileName: 'a.pdf', fileUrl: '/u/a.pdf', fileType: 'application/pdf' }, { fileName: 'b.png', fileUrl: '/u/b.png' }, { fileName: 'x', fileUrl: '' }];
+  const d = toQcDraft([{ poId: 'a', qcReportDocument: docs[0], qcReportDocuments: docs, items: [] }, { poId: 'b', qcReportDocument: docs[0], items: [] }]);
+  assert.deepEqual(d[0].qcReportDocuments.map((x) => x.fileUrl), ['/u/a.pdf', '/u/b.png']); // blank url dropped
+  assert.equal(d[0].qcReportDocument.fileUrl, '/u/a.pdf');
+  assert.equal('qcReportDocuments' in d[1], false);
+  assert.equal(d[1].qcReportDocument.fileUrl, '/u/a.pdf');
+});
+
+test('stampQcDocs keeps real files once each, capped at 10, and keeps an existing uploadedAt', () => {
+  const when = new Date('2026-01-02T03:04:05Z');
+  const out = stampQcDocs([
+    { fileName: 'a.pdf', fileUrl: '/u/a.pdf', fileType: 'application/pdf', uploadedAt: when },
+    { fileName: 'a again', fileUrl: '/u/a.pdf' },
+    { fileName: 'blank', fileUrl: '' }, null, { fileName: 'b.png', fileUrl: '/u/b.png' },
+  ], new Date('2026-12-28T00:00:00Z'));
+  assert.deepEqual(out.map((d) => d.fileUrl), ['/u/a.pdf', '/u/b.png']);
+  assert.equal(out[0].uploadedAt, when);
+  assert.equal(out[1].uploadedAt.toISOString(), '2026-12-28T00:00:00.000Z');
+  assert.equal(stampQcDocs(Array.from({ length: 15 }, (_, i) => ({ fileUrl: `/u/${i}.pdf` }))).length, 10);
+  assert.deepEqual(stampQcDocs(undefined), []);
 });

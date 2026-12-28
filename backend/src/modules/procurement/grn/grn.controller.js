@@ -7,7 +7,8 @@ import { ApiResponse } from '../../../utils/apiResponse.js';
 export const grnController = {
   getAll: asyncHandler(async (req, res) => {
     const { docs: rows, pagination } = await grnService.getAll(req.query);
-    const docs = await attachStepTiming('GRN', rows);
+    // The 1.10 list (Invoice Received Yes / No) reads that step's timing; every other GRN list the GRN step's.
+    const docs = await attachStepTiming(req.query.invoiceReceived ? 'GRN_INVOICE' : 'GRN', rows);
     res.json(ApiResponse.ok('GRNs retrieved', docs, pagination));
   }),
 
@@ -67,6 +68,12 @@ export const grnController = {
   correct: asyncHandler(async (req, res) => {
     const grn = await grnService.correct(req.params.id, req.body, req.user);
     res.json(ApiResponse.ok('GRN corrected', grn));
+  }),
+
+  // Step 1.10 — the vendor invoice has arrived (a status only; no invoice record is made).
+  markInvoiceReceived: asyncHandler(async (req, res) => {
+    const grn = await grnService.markInvoiceReceived(req.params.id, req.body, req.user);
+    res.json(ApiResponse.ok('Invoice marked as received', grn));
   }),
 
   complete: asyncHandler(async (req, res) => {

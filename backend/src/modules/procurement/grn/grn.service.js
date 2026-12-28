@@ -28,6 +28,13 @@ import { approvalService } from '../../approvals/approval.service.js';
 import { buildGrnPdfBuffer } from './grnPdf.js';
 import { registerRestoreHook, binPlan } from '../../recycle-bin/recycleBin.restore.js';
 import { binDeleted, asUser, refuse } from '../recycleBin.js';
+import { grnProofForCreate, wantedGrnProof, grnProofFields, grnProofChanged } from './grnProofDocs.js';
+import {
+  invoiceReceivedStamp, INVOICE_RECEIVED_CLEARED, INVOICE_RECEIVED_VIA,
+} from './grnInvoiceReceived.js';
+import {
+  liveInvoiceByGrn, effectiveInvoiceReceived, withInvoiceReceived, withInvoiceReceivedMany, invoiceReceivedFilter,
+} from './grnInvoiceReceivedState.js';
 
 const SERVER_BASE = (process.env.SERVER_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, '');
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -642,23 +649,34 @@ const HEADER_TEXT_FIELDS = ['challanNumber', 'invoiceNumber', 'vehicleNumber', '
 const HEADER_LABEL = {
   grnDate: 'GRN Date', challanNumber: 'Challan No', invoiceNumber: 'Invoice No', invoiceDate: 'Invoice Date',
   vehicleNumber: 'Vehicle No', receivedBy: 'Received By', preparedBy: 'Prepared By', remarks: 'Remarks',
-  challanDocument: 'Attachment', invoiceDocument: 'Invoice document',
+  challanDocument: 'Attachment', challanDocuments: 'Attachment', invoiceDocument: 'Invoice document',
+  invoiceReceived: 'Invoice Received', invoiceReceivedAt: 'Invoice Received', invoiceReceivedById: 'Invoice Received',
+  invoiceReceivedByName: 'Invoice Received', invoiceReceivedVia: 'Invoice Received',
 };
 const VENDOR_FIELDS = ['vendorId', 'vendorName', 'vendorGST', 'vendorAddress', 'vendorPhone'];
 const dayOf = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '');
 
 /** The header values the request changes, as they will be stored. */
-export const headerPatchOf = (data, grn) => {
+export const headerPatchOf = (data, grn, user = null, receivedNow = grn?.invoiceReceived === true) => {
   const patch = {};
   for (const k of HEADER_TEXT_FIELDS) {
     if (data[k] !== undefined && String(data[k] || '') !== String(grn[k] || '')) patch[k] = data[k] || '';
   }
   if (data.grnDate && dayOf(data.grnDate) !== dayOf(grn.grnDate)) patch.grnDate = data.grnDate;
   if (data.invoiceDate !== undefined && dayOf(data.invoiceDate) !== dayOf(grn.invoiceDate)) patch.invoiceDate = data.invoiceDate || null;
-  for (const k of ['challanDocument', 'invoiceDocument']) {
-    const doc = data[k];
-    if (doc && (doc.fileUrl || '') !== (grn[k]?.fileUrl || '')) patch[k] = doc.fileUrl ? { ...doc, uploadedAt: new Date() } : {};
+  {
+    const doc = data.invoiceDocument;
+    if (doc && (doc.fileUrl || '') !== (grn.invoiceDocument?.fileUrl || '')) patch.invoiceDocument = doc.fileUrl ? { ...doc, uploadedAt: new Date() } : {};
   }
+  // Step 1.10 Invoice Received: compared with what the GRN effectively holds — `receivedNow` (a GRN saved before the
+  // field is Yes only while a live invoice exists against it; see grnInvoiceReceivedState.js).
+  if (typeof data.invoiceReceived === 'boolean' && data.invoiceReceived !== receivedNow) {
+    patch.invoiceReceived = data.invoiceReceived;
+    Object.assign(patch, data.invoiceReceived ? invoiceReceivedStamp(user, INVOICE_RECEIVED_VIA.CORRECTION) : INVOICE_RECEIVED_CLEARED);
+  }
+  // GRN Proof — every file (challanDocuments) or an older caller's single challanDocument.
+  const wantedProof = wantedGrnProof(data, grn);
+  if (grnProofChanged(wantedProof, grn)) Object.assign(patch, grnProofFields(wantedProof));
   return patch;
 };
 
@@ -866,6 +884,8 @@ export const grnService = {
       challanNumber: data.challanNumber || '',
       invoiceNumber: data.invoiceNumber || '',
       invoiceDate: data.invoiceDate || null,
+      // Step 1.10 Yes / No — absent stays absent (see grnInvoiceReceived.js).
+      ...(typeof data.invoiceReceived === 'boolean' ? { invoiceReceived: data.invoiceReceived } : {}),
       vehicleNumber: data.vehicleNumber || '',
       receivedBy: data.receivedBy || user?.name || '',
       preparedBy: data.preparedBy || user?.name || '',
@@ -875,7 +895,7 @@ export const grnService = {
       // The retired Inventory Type / Add to RM Stock stay at their defaults.
       rmReceivedAtLocation: locationOrNull(data.rmReceivedAtLocation),
       howItemReceived: summarizeReceiptType(lines),
-      challanDocument: data.challanDocument?.fileUrl ? { ...data.challanDocument, uploadedAt: new Date() } : undefined,
+      ...grnProofForCreate(data),
       invoiceDocument: data.invoiceDocument?.fileUrl ? { ...data.invoiceDocument, uploadedAt: new Date() } : undefined,
       items: lines,
       ...totals,
@@ -929,13 +949,15 @@ export const grnService = {
       challanNumber: data.challanNumber || '',
       invoiceNumber: data.invoiceNumber || '',
       invoiceDate: data.invoiceDate || null,
+      // Step 1.10 Yes / No — absent stays absent (see grnInvoiceReceived.js).
+      ...(typeof data.invoiceReceived === 'boolean' ? { invoiceReceived: data.invoiceReceived } : {}),
       vehicleNumber: data.vehicleNumber || '',
       receivedBy: data.receivedBy || user?.name || '',
       preparedBy: data.preparedBy || user?.name || '',
       warehouse: data.warehouse || 'MAIN',
       rmReceivedAtLocation: locationOrNull(data.rmReceivedAtLocation),
       howItemReceived: summarizeReceiptType(lines),
-      challanDocument: data.challanDocument?.fileUrl ? { ...data.challanDocument, uploadedAt: new Date() } : undefined,
+      ...grnProofForCreate(data),
       invoiceDocument: data.invoiceDocument?.fileUrl ? { ...data.invoiceDocument, uploadedAt: new Date() } : undefined,
       items: lines,
       ...totals,
@@ -949,10 +971,56 @@ export const grnService = {
   },
 
   async getAll(query) {
-    const features = new ApiFeatures(GoodsReceiptNote.find({ isDeleted: { $ne: true } }), query)
+    // Step 1.10 lists: YES = invoice effectively received, NO = not received yet. A GRN saved before the field counts by
+    // its invoices: Yes when a live one exists, else No (grnInvoiceReceivedState.js).
+    const { invoiceReceived, ...rest } = query || {};
+    const features = new ApiFeatures(GoodsReceiptNote.find({ isDeleted: { $ne: true } }), rest)
       .filter().search(['grnNumber', 'poNumber', 'vendorName', 'invoiceNumber', 'uniqueId'])
       .sort().select().paginate();
-    return features.exec();
+    if (invoiceReceived === 'YES' || invoiceReceived === 'NO') features.query.and([await invoiceReceivedFilter(invoiceReceived)]);
+    const res = await features.exec();
+    return { ...res, docs: await withInvoiceReceivedMany(res.docs) };
+  },
+
+  /**
+   * Step 1.10 — the doer records that the vendor's invoice has arrived. Only a status: no vendor invoice is created
+   * (that is Step 1.11, Bill Passing). Idempotent — marking an already-received GRN changes nothing. The 1.10 doer
+   * task completes by itself at the request's workflow sync.
+   */
+  async markInvoiceReceived(id, data = {}, user) {
+    const grn = await findOrThrow(id);
+    if (grn.isWithoutPo) throw new AppError('A GRN raised without a PO has no vendor invoice step', 400);
+    if (!POSTED_GRN_STATUSES.includes(grn.grnStatus)) {
+      throw new AppError(grn.grnStatus === GRN_STATUS.CANCELLED ? 'This GRN is cancelled' : 'Complete the GRN first — Invoice Received is recorded for a received GRN', 400);
+    }
+    if (grn.invoiceReceived === true) return grn;
+    const now = new Date();
+    // Atomic claim: of two concurrent marks, one writes the stamp and the timeline entry.
+    const claimed = await GoodsReceiptNote.findOneAndUpdate(
+      { _id: grn._id, isDeleted: { $ne: true }, invoiceReceived: { $ne: true } },
+      {
+        $set: { invoiceReceived: true, ...invoiceReceivedStamp(user, INVOICE_RECEIVED_VIA.STEP_1_10, now), updatedBy: user?._id },
+        $push: { activityTimeline: { action: 'INVOICE_RECEIVED', description: `Vendor invoice marked as received (Step 1.10)${data.remarks ? ` — ${data.remarks}` : ''}`, actorId: user?._id } },
+      },
+      { new: true },
+    );
+    return claimed || findOrThrow(id);
+  },
+
+  /**
+   * A GRN completed with Invoice Received = Yes has nothing left at Step 1.10: record that step's doer task as
+   * completed (by the person who completed the GRN) so it shows as done on the doer screens and in the step timing,
+   * instead of never having existed. Non-fatal — the GRN is already complete.
+   */
+  async _completeInvoiceReceivedTask(grn, user) {
+    if (grn?.invoiceReceived !== true || grn.isWithoutPo) return;
+    try {
+      const { fmsDoerService } = await import('../../fms-doers/fmsDoer.service.js');
+      await fmsDoerService.recordAutoCompleted({
+        fmsKey: 'PURCHASE', stepKey: 'VENDOR_INVOICE', entityType: 'GRN', doc: grn, actor: user,
+        note: 'Invoice marked as received when the GRN was completed',
+      });
+    } catch (err) { logger.error(`[grn] ${grn.grnNumber}: Step 1.10 auto-complete failed: ${err.message}`); }
   },
 
   async getById(id) {
@@ -974,7 +1042,7 @@ export const grnService = {
         logger.warn(`[grn] could not refresh draft ${grn.grnNumber} against its PO(s): ${err.message}`);
       }
     }
-    return grn;
+    return withInvoiceReceived(grn, grn.invoiceReceived === undefined ? await liveInvoiceByGrn([grn._id]) : null);
   },
 
   async getByPo(poId) {
@@ -1026,7 +1094,7 @@ export const grnService = {
     }
     if (!isOpenDraft(grn)) throw new AppError('Only draft GRNs can be edited', 400);
     const {
-      items, challanDocument, invoiceDocument,
+      items, challanDocument, challanDocuments, invoiceDocument,
       vendorId, vendorName, vendorGST, vendorAddress, vendorPhone, howItemReceived,
       ...rest
     } = data;
@@ -1045,7 +1113,9 @@ export const grnService = {
       if (vendorPhone !== undefined) grn.vendorPhone = vendorPhone || '';
     }
     if (data.rmReceivedAtLocation !== undefined) grn.rmReceivedAtLocation = locationOrNull(data.rmReceivedAtLocation);
-    if (challanDocument) grn.challanDocument = challanDocument.fileUrl ? { ...challanDocument, uploadedAt: new Date() } : {};
+    // GRN Proof: the whole list (or an older caller's single document) — see grnProofDocs.js.
+    const proof = wantedGrnProof({ challanDocument, challanDocuments }, grn);
+    if (proof) Object.assign(grn, grnProofFields(proof));
     if (invoiceDocument) grn.invoiceDocument = invoiceDocument.fileUrl ? { ...invoiceDocument, uploadedAt: new Date() } : {};
     if (items) {
       await assertPurchasable(items);
@@ -1114,7 +1184,15 @@ export const grnService = {
       throw new AppError(isOpenDraft(grn) ? 'This GRN is still a draft — edit it as a draft' : 'Only a completed GRN can be corrected', 400);
     }
     const before = grn.toObject();
-    const header = headerPatchOf(data, grn);
+    const receivedNow = effectiveInvoiceReceived(grn, await liveInvoiceByGrn([grn._id]));
+    const header = headerPatchOf(data, grn, user, receivedNow);
+    if (header.invoiceReceived === false) {
+      const billed = await VendorInvoice.findOne({
+        $or: [{ grnId: grn._id }, { grnIds: grn._id }],
+        isDeleted: { $ne: true }, invoiceStatus: { $ne: INVOICE_STATUS.REJECTED },
+      }).select('invoiceNumber').lean();
+      if (billed) throw new AppError(`Invoice ${billed.invoiceNumber} is already entered against ${grn.grnNumber} — the invoice cannot be marked as not received`, 409);
+    }
     const itemsChanged = Array.isArray(data.items) && linesDiffer(before.items, data.items);
     const vendorChanged = grn.isWithoutPo
       && VENDOR_FIELDS.some((k) => data[k] !== undefined && String(data[k] || '') !== String(grn[k] || ''));
@@ -1135,7 +1213,7 @@ export const grnService = {
     }
 
     const changed = [
-      ...Object.keys(header).map((k) => HEADER_LABEL[k]),
+      ...new Set(Object.keys(header).map((k) => HEADER_LABEL[k])),
       ...(itemsChanged ? ['items'] : []), ...(vendorChanged ? ['vendor'] : []), ...(locationChanged ? ['Received At'] : []),
     ];
     const note = `Corrected after completion — ${changed.join(', ')}. Reason: ${reason}`;
@@ -1626,6 +1704,8 @@ export const grnService = {
         g.receivedAt = new Date();
         g.completedAt = new Date();
         g.completedBy = user?.name || '';
+        // Invoice Received = Yes chosen on the GRN: recorded now, and Step 1.10 completes itself (below).
+        if (g.invoiceReceived === true && !g.invoiceReceivedAt) Object.assign(g, invoiceReceivedStamp(user, INVOICE_RECEIVED_VIA.GRN, g.completedAt));
         if (data.remarks) g.remarks = data.remarks;
         g.updatedBy = user?._id;
         g.activityTimeline.push({
@@ -1647,6 +1727,7 @@ export const grnService = {
       throw err;
     }
     grn = saved;
+    await this._completeInvoiceReceivedTask(grn, user);
 
     // What the caller tells the operator — counted from what was decided.
     const count = (d) => routes.filter((r) => r.destination === d).length;
@@ -1711,6 +1792,7 @@ export const grnService = {
       poNumber, poNumbers, isWithoutPo: !!data.isWithoutPo,
       challanNumber: data.challanNumber || '',
       invoiceNumber: data.invoiceNumber || '',
+      invoiceReceived: typeof data.invoiceReceived === 'boolean' ? data.invoiceReceived : undefined,
       howItemReceived: summarizeReceiptType(lines),
       receivedBy: data.receivedBy || user?.name || '',
       preparedBy: data.preparedBy || user?.name || '',

@@ -15,6 +15,8 @@ import { rowActionsColumn, rowActionsGridProps, rowActionsGridSx } from '../comp
 import { lazyWithRetry } from '../../../utils/lazyWithRetry';
 import { isMdUser } from '../approvals/mdApprovalMeta';
 import VoucherFormDialog from './VoucherFormDialog';
+import VendorInvoiceFormDialog from '../vendor-invoices/VendorInvoiceFormDialog';
+import { voucherFromInvoice } from './voucherFromInvoice';
 import VoucherSignApproveDialog from './VoucherSignApproveDialog';
 import { useVoucherApprovalQueue, APPROVAL_STAGES } from './voucherApprovalQueue';
 
@@ -27,13 +29,6 @@ const createBtnSx = { ...btnSx, whiteSpace: 'normal', textAlign: 'left', lineHei
 // Cell text wraps (up to two lines in the 50px row) instead of being cut off or widening the table.
 const wrapSx = { lineHeight: 1.2, whiteSpace: 'normal', overflowWrap: 'anywhere' };
 
-/** The voucher the Sign & Approve window opens on, from an invoice whose voucher was just prepared. */
-const voucherFromInvoice = (inv, prepared) => ({
-  ...prepared, invoiceId: inv._id, invoiceNumber: inv.invoiceNumber, vendorName: inv.vendorName, poNumber: inv.poNumber,
-  grnNumbers: inv.grnNumbers?.length ? inv.grnNumbers : [inv.grnNumber].filter(Boolean),
-  invoiceAmount: inv.invoiceAmount, advancePaid: inv.advancePaid, netPayableAmount: inv.netPayableAmount,
-});
-
 const AwaitingApprovalList = () => {
   const navigate = useNavigate();
   const { enqueueSnackbar } = useSnackbar();
@@ -42,6 +37,7 @@ const AwaitingApprovalList = () => {
   const [paginationModel, setPaginationModel] = useState({ page: 0, pageSize: 25 });
   const [signVoucher, setSignVoucher] = useState(null); // the voucher in the Sign & Approve window
   const [createFor, setCreateFor] = useState(null); // an approved invoice with no voucher → Create Voucher
+  const [invoiceFor, setInvoiceFor] = useState(null); // a received GRN → enter the vendor invoice (its voucher is prepared on save)
   const [approveInvoice] = useApproveVendorInvoiceMutation();
   const [preparing, setPreparing] = useState(null);
 
@@ -60,6 +56,13 @@ const AwaitingApprovalList = () => {
   };
 
   const actionOf = (r) => {
+    if (r.kind === 'grn') {
+      return (
+        <Button size="small" variant="contained" disableElevation sx={btnSx} data-testid="grn-create-voucher" startIcon={<Banknote size={14} />}
+          aria-label={`Create Voucher ${r.grnNumbers.join(', ')}`}
+          onClick={(e) => { e.stopPropagation(); setInvoiceFor(r.record); }}>Create Voucher</Button>
+      );
+    }
     if (r.kind === 'voucher') {
       if (r.stage === 'MD' && !isMd) return <Chip size="small" label="Waiting for MD" sx={{ fontWeight: 700, bgcolor: '#fffbeb', color: '#b45309' }} />;
       return (
@@ -94,7 +97,9 @@ const AwaitingApprovalList = () => {
     { field: 'poNumber', headerName: 'PO NO', flex: 1, minWidth: 96, renderCell: (p) => <Typography variant="body2" sx={wrapSx}>{p.value || '—'}</Typography> },
     { field: 'grnNumbers', headerName: 'GRN NO', flex: 1, minWidth: 96, sortable: false, valueGetter: (v) => (v || []).join(', ') || '—', renderCell: (p) => <Typography variant="body2" sx={wrapSx}>{p.value}</Typography> },
     { field: 'vendorName', headerName: 'VENDOR', flex: 1.2, minWidth: 82, renderCell: (p) => <Typography variant="body2" fontWeight={600} sx={wrapSx}>{p.value || '—'}</Typography> },
-    { field: 'amount', headerName: 'NET PAYABLE', width: 112, align: 'right', headerAlign: 'right', renderCell: (p) => <Typography variant="body2" fontWeight={700} sx={{ color: '#b45309' }}>{fmtINR(p.value)}</Typography> },
+    { field: 'amount', headerName: 'NET PAYABLE', width: 112, align: 'right', headerAlign: 'right', renderCell: (p) => p.value == null
+      ? <Typography variant="body2" color="text.disabled">—</Typography>
+      : <Typography variant="body2" fontWeight={700} sx={{ color: '#b45309' }}>{fmtINR(p.value)}</Typography> },
     { field: 'stage', headerName: 'STATUS', flex: 1.3, minWidth: 150, sortable: false, renderCell: (p) => {
       const s = APPROVAL_STAGES[p.value];
       return <Chip size="small" label={s.label} sx={{ fontWeight: 700, color: s.color, bgcolor: s.bg, border: `1px solid ${s.color}33`, height: 'auto', py: 0.25, '& .MuiChip-label': { whiteSpace: 'normal', lineHeight: 1.15, fontSize: '0.72rem', px: 1 } }} />;
@@ -105,9 +110,9 @@ const AwaitingApprovalList = () => {
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, ...pfmsPageSx }}>
       <Box>
-        <Typography sx={pfmsTitleSx}>Awaiting Approval — Step 1.11 ({total ?? 0})</Typography>
+        <Typography sx={pfmsTitleSx}>Awaiting Bill Passing Voucher — Step 1.11 ({total ?? 0})</Typography>
         <Typography sx={{ ...pfmsSubtitleSx, mt: 0.25 }}>
-          Each saved vendor invoice gets its voucher automatically. Create Bill Passing Voucher opens a review of the voucher — details, PDF and the vendor&apos;s invoice copy — and creates it only when you confirm (the MD: Approve, or Sign &amp; Approve). Next: Tally Entry (1.12)
+          A GRN whose vendor invoice is received (Step 1.10) can have its voucher created here: enter the vendor invoice (copy, number, date, quantities, rates, GST, deductions) and its voucher is prepared from it. Create Bill Passing Voucher opens a review of the voucher — details, PDF and the vendor&apos;s invoice copy — and creates it only when you confirm (the MD: Approve, or Sign &amp; Approve). Next: Tally Entry (1.12)
         </Typography>
       </Box>
       <Paper sx={{ ...pfmsCardSx, minHeight: 360, overflow: 'hidden' }}>
@@ -115,7 +120,7 @@ const AwaitingApprovalList = () => {
           paginationModel={paginationModel} onPaginationModelChange={setPaginationModel}
           pageSizeOptions={[10, 25, 50]} disableRowSelectionOnClick rowHeight={50} columnHeaderHeight={44}
           {...rowActionsGridProps}
-          onRowClick={(p) => navigate(p.row.kind === 'voucher' ? `/procurement/vouchers/${p.row.record._id}` : `/procurement/vendor-invoices/${p.row.record._id}`)}
+          onRowClick={(p) => navigate(p.row.kind === 'voucher' ? `/procurement/vouchers/${p.row.record._id}` : p.row.kind === 'grn' ? `/procurement/grns/${p.row.record.grnId}` : `/procurement/vendor-invoices/${p.row.record._id}`)}
           localeText={{ noRowsLabel: 'Nothing is waiting for approval' }}
           sx={[{ border: 0, '& .MuiDataGrid-row': { cursor: 'pointer' },
             // The shared grid theme ellipsises a one-line value; here it wraps (2 lines max) so nothing is hidden.
@@ -124,15 +129,23 @@ const AwaitingApprovalList = () => {
             '& .MuiDataGrid-columnHeader[data-field="__actions"] .MuiDataGrid-columnSeparator': { display: 'none' } }, rowActionsGridSx]} />
       </Paper>
       {signVoucher && <VoucherSignApproveDialog key={signVoucher._id} voucher={signVoucher} onClose={() => setSignVoucher(null)} />}
+      {invoiceFor && (
+        <VendorInvoiceFormDialog open presetQc={invoiceFor}
+          onClose={(saved, result) => {
+            setInvoiceFor(null);
+            // The invoice's voucher was prepared on save — straight to its review, where it is confirmed.
+            if (saved && result?.preparedVoucher?._id) setSignVoucher(voucherFromInvoice(result.invoice || {}, result.preparedVoucher));
+          }} />
+      )}
       <VoucherFormDialog open={Boolean(createFor)} presetInvoice={createFor} onClose={() => setCreateFor(null)} />
     </Box>
   );
 };
 
 /**
- * Step 1.11 — Passing Voucher. "Awaiting Approval" = the vouchers to Sign &
+ * Step 1.11 — Passing Voucher. "Awaiting Voucher" = the vouchers to create, approve or Sign &
  * Approve (plus any invoice whose voucher is not prepared yet); "Vouchers" =
- * every payment voucher. Opens on Awaiting Approval while something waits.
+ * every payment voucher. Opens on Awaiting Voucher while something waits.
  */
 const VoucherStep = () => {
   const [params, setParams] = useSearchParams();
@@ -145,7 +158,7 @@ const VoucherStep = () => {
       <Box sx={{ px: { xs: 1.5, md: 3 } }}>
         <Tabs value={view} onChange={(_e, v) => setParams({ view: v }, { replace: true })} variant="scrollable" allowScrollButtonsMobile sx={pfmsStepTabsSx}>
           <Tab value="records" label="Vouchers" />
-          <Tab value={AWAITING_VIEW} label={`Awaiting Approval${waiting === undefined ? '' : ` (${waiting})`}`} data-testid="queue-tab-VOUCHER_APPROVAL" />
+          <Tab value={AWAITING_VIEW} label={`Awaiting Voucher${waiting === undefined ? '' : ` (${waiting})`}`} data-testid="queue-tab-VOUCHER_APPROVAL" />
         </Tabs>
       </Box>
       <Box style={pfmsUnderStepTabsStyle}>

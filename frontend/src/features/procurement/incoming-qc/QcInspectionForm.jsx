@@ -12,6 +12,7 @@ import {
   FormSection, LabeledField, FormTableHead, CellCaption, AttachmentDrop, RemarksField,
 } from '../components/PfmsFormDialog';
 import { useElementWidth } from '../components/useElementWidth';
+import QcProofFiles from './QcProofFiles';
 import { PFMS, pfmsNoSpinSx } from '../pfmsTheme';
 
 const ACCEPT = '.pdf,image/*';
@@ -43,7 +44,7 @@ const REMARKS_MAX = 1000;
  *   onUploadingChange  told when an attachment upload starts / ends (to hold the parent's actions)
  */
 const QcInspectionForm = ({
-  header, onHeaderChange, items, onItemChange, doc, onDocChange,
+  header, onHeaderChange, items, onItemChange, doc, onDocChange, docs,
   readOnly = false, sourceField = null, sourceSummary = null, summary = null, onUploadingChange,
   emptyText = 'Select a GRN to load its received items.',
 }) => {
@@ -193,11 +194,16 @@ const QcInspectionForm = ({
       </FormSection>
 
       {/* Attachment (QC report / photo) — the existing QC attachment */}
-      <AttachmentDrop label="Attachment (QC report / photo — optional)" accept={ACCEPT}
-        doc={doc} readOnly={readOnly} uploading={uploading} hrefOf={fileHref}
-        onFile={handleUpload} onRemove={() => onDocChange(null)}
-        onReject={() => enqueueSnackbar('Attach a PDF or an image', { variant: 'warning' })}
-        inputProps={{ 'data-testid': 'qc-attachment-input' }} fileTestId="qc-attachment" />
+      {/* A completed QC read-only with all its proof files (`docs`): each one with View + Download. */}
+      {readOnly && docs?.length ? (
+        <QcProofFiles docs={docs} label="Attachment (QC report / photo)" />
+      ) : (
+        <AttachmentDrop label="Attachment (QC report / photo — optional)" accept={ACCEPT}
+          doc={doc} readOnly={readOnly} uploading={uploading} hrefOf={fileHref}
+          onFile={handleUpload} onRemove={() => onDocChange(null)}
+          onReject={() => enqueueSnackbar('Attach a PDF or an image', { variant: 'warning' })}
+          inputProps={{ 'data-testid': 'qc-attachment-input' }} fileTestId="qc-attachment" />
+      )}
 
       {summary}
 

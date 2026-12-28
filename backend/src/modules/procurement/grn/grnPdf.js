@@ -241,7 +241,8 @@ export const buildGrnLayout = (doc, { grn, company = {}, signature = null }, wid
 
   // ── Invoice information + remarks / prepared by (content-height) ──────────
   {
-    const invoiceReceived = grn.invoiceNumber ? 'Yes' : 'No';
+    // The Step 1.10 Yes / No when it was recorded; a GRN saved before it keeps the old reading (an invoice number was typed).
+    const invoiceReceived = (typeof grn.invoiceReceived === 'boolean' ? grn.invoiceReceived : Boolean(grn.invoiceNumber)) ? 'Yes' : 'No';
     const allTypes = [...new Set((grn.items || []).map(lineType).filter(Boolean))];
     const typeSummary = allTypes.length > 1 ? 'Per item (see table)' : receiptTypeLabel(allTypes[0] || grn.howItemReceived);
     // Three cells on one line; each wraps inside its own width if it has to.

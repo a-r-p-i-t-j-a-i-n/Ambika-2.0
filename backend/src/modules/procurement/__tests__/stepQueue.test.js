@@ -100,8 +100,12 @@ test('GRN and invoice labels follow the record (partly received / part invoiced)
   assert.equal(noDate.statusLabel, 'Ready for GRN');
   assert.equal(toQueueRow('GRN', { _id: ID(6), poStatus: 'PARTIAL_RECEIVED' }).action, 'CREATE_GRN');
   assert.equal(toQueueRow('GRN', { _id: ID(7), poStatus: 'RELEASED_TO_VENDOR' }).action, 'CREATE_GRN');
-  assert.equal(toQueueRow('VENDOR_INVOICE', { _id: ID(3), totalAccepted: 10, totalPendingInvoiceQty: 4 }).statusLabel, 'Part invoiced');
-  assert.equal(toQueueRow('VENDOR_INVOICE', { _id: ID(4), totalAccepted: 10, totalPendingInvoiceQty: 10 }).statusLabel, 'Invoice pending');
+  // Step 1.10 lists GRNs whose vendor invoice is not marked received — a status only, no invoice is made there.
+  const waiting = toQueueRow('VENDOR_INVOICE', { _id: ID(3), grnNumber: 'GRN-3', poNumber: 'PO-3', vendorName: 'V' });
+  assert.equal(waiting.entityType, 'GRN');
+  assert.equal(waiting.statusLabel, 'Invoice not received');
+  assert.equal(waiting.action, 'MARK_INVOICE_RECEIVED');
+  assert.equal(waiting.link, `/procurement/grns/${ID(3)}`);
 });
 
 const rowsOf = () => [

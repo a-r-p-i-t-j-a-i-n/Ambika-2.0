@@ -3,7 +3,8 @@ import {
   Dialog, Box, Typography, IconButton, Paper, Button, Chip, CircularProgress, TextField,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { X, Building2, FileText, Upload, UploadCloud, ExternalLink } from 'lucide-react';
+import { X, Building2, FileText, Upload, UploadCloud, ExternalLink, Download } from 'lucide-react';
+import { downloadStoredFile } from '../../../utils/downloadStoredFile';
 import { PFMS, pfmsCardSx } from '../pfmsTheme';
 import { TONES } from './StatusChip';
 
@@ -299,6 +300,72 @@ export const AttachmentDrop = ({
           </Box>
         </Box>
       )}
+    </Box>
+  );
+};
+
+/**
+ * Several attachments in ONE upload area: the same centred drop zone as
+ * AttachmentDrop (Upload File button + drag and drop, several files at once) that stays
+ * available after a file is added, and under it every file with View / Remove.
+ * `onFiles` gets the accepted files (the caller's existing upload runs once per
+ * file); `onRemove(index)` removes one. `max` caps the list (the zone then hides).
+ */
+export const AttachmentListDrop = ({
+  label, docs = [], onFiles, onRemove, uploading = false, readOnly = false, accept = '.pdf,image/*',
+  hint = 'Supported: PDF, JPG, PNG (max 15 MB)', onReject, hrefOf = (u) => u, inputProps, fileTestId, max = 10,
+  // downloadable: also a Download button on each file (opt-in; View and Remove are always there).
+  downloadable = false, downloadTestId,
+}) => {
+  const fileRef = useRef(null);
+  const [over, setOver] = useState(false);
+  const list = (docs || []).filter((d) => d?.fileUrl);
+  const full = list.length >= max;
+  const pick = (files) => {
+    const picked = Array.from(files || []);
+    if (!picked.length) return;
+    const ok = picked.filter((f) => isAccepted(f, accept));
+    picked.filter((f) => !ok.includes(f)).forEach((f) => onReject?.(f));
+    if (ok.length) onFiles(ok);
+  };
+  const zoneSx = { borderRadius: '10px', border: `1.5px dashed ${over ? PFMS.brand : '#cbd5e1'}`, bgcolor: over ? alpha(PFMS.brand, 0.05) : PFMS.surface, transition: 'border-color 120ms, background-color 120ms' };
+  return (
+    <Box>
+      <Typography sx={{ fontSize: '0.82rem', fontWeight: 700, color: PFMS.ink, mb: 0.75 }}>{label}</Typography>
+      {!readOnly && !full && (
+        <>
+          <input ref={fileRef} type="file" accept={accept} multiple hidden {...inputProps}
+            onChange={(e) => { const fs = e.target.files; const picked = fs ? Array.from(fs) : []; e.target.value = ''; pick(picked); }} />
+          <Box
+            onDragOver={(e) => { e.preventDefault(); if (!uploading) setOver(true); }}
+            onDragLeave={() => setOver(false)}
+            onDrop={(e) => { e.preventDefault(); setOver(false); if (!uploading) pick(e.dataTransfer.files); }}
+            sx={{ ...zoneSx, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', gap: 0.5, px: 1.5, py: list.length ? 1.25 : 1.75, minHeight: list.length ? 0 : 118 }}>
+            <UploadCloud size={22} color={PFMS.sub} />
+            <Typography sx={{ fontSize: '0.84rem', fontWeight: 600, color: PFMS.ink }}>Drag and drop files here</Typography>
+            <Typography sx={{ fontSize: '0.72rem', color: PFMS.sub }}>{hint}</Typography>
+            <Button size="small" variant="outlined" startIcon={uploading ? <CircularProgress size={13} /> : <Upload size={14} />}
+              onClick={() => fileRef.current?.click()} disabled={uploading} sx={{ mt: 0.5, fontWeight: 700, px: 2 }}>
+              {list.length ? 'Add More Files' : 'Upload File'}
+            </Button>
+          </Box>
+        </>
+      )}
+      {list.length > 0 && (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mt: readOnly ? 0 : 1 }}>
+          {list.map((d, i) => (
+            <Box key={`${d.fileUrl}|${i}`} data-testid={fileTestId}
+              sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 1.25, border: `1px solid ${PFMS.line}`, borderRadius: '10px', bgcolor: PFMS.surface, flexWrap: 'wrap' }}>
+              <FileText size={16} color={PFMS.brand} />
+              <Typography sx={{ flex: '1 1 160px', minWidth: 0, fontSize: '0.86rem', color: PFMS.ink, overflowWrap: 'anywhere' }}>{d.fileName}</Typography>
+              <Button size="small" startIcon={<ExternalLink size={13} />} href={hrefOf(d.fileUrl)} target="_blank" rel="noopener">View</Button>
+              {downloadable && <Button size="small" data-testid={downloadTestId} startIcon={<Download size={13} />} onClick={() => downloadStoredFile(d)}>Download</Button>}
+              {!readOnly && <Chip size="small" label="Remove" onDelete={() => onRemove(i)} onClick={() => onRemove(i)} deleteIcon={<X size={13} />} />}
+            </Box>
+          ))}
+        </Box>
+      )}
+      {readOnly && list.length === 0 && <Typography sx={{ fontSize: '0.86rem', color: PFMS.faint }}>No attachment</Typography>}
     </Box>
   );
 };

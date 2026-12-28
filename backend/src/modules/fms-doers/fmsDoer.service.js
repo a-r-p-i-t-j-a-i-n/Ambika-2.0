@@ -9,6 +9,7 @@ import { o2dFmsService } from '../o2d-fms/o2d-fms.service.js';
 import { AppError } from '../../utils/apiResponse.js';
 import { logger } from '../../utils/logger.js';
 import { purchaseTaskLink } from './fmsTaskLinks.js';
+import { classifyLegacyInvoiceTasks, SUPERSEDED_NOTE } from './legacyInvoiceTasks.js';
 import {
   stepPlanOf, taskDoerIds, taskBuddyIds, plannedAtFor, isTaskOverdue, normalizePlanRow, sameIds, describePlan,
 } from './fmsPlan.rules.js';
@@ -559,6 +560,8 @@ export const fmsDoerService = {
     if (!fms?.editable) return { opened: 0, resolved: 0 };
     const planMap = await activePlanMap(fms.key);
     let opened = 0; let resolved = 0;
+    // Dates of tasks the change of Step 1.10 superseded, handed to the task that continues their work (see below).
+    const carried = new Map();
 
     for (const step of fms.steps) {
       const pending = new Map();
@@ -578,13 +581,41 @@ export const fmsDoerService = {
       const open = await FmsTask.find({ fmsKey: fms.key, stepKey: step.key, status: FMS_TASK_STATUS.OPEN }).lean();
       const openKeys = new Set(open.map((t) => taskKey(t.entityType, t.entityId)));
 
+      // Old-shape tasks of a step that changed hands (1.10 → GRN status + 1.11 invoice entry): superseded, never "completed".
+      const stale = open.filter((t) => !pending.has(taskKey(t.entityType, t.entityId)));
+      const legacy = stale.filter((t) => step.supersedes?.includes(t.entityType));
+      const supersededIds = new Set();
+      if (legacy.length) {
+        const pendingGrnIds = new Set([...pending.values()].filter((p) => p.entityType === 'GRN').map((p) => String(p.doc._id)));
+        const { superseded } = await classifyLegacyInvoiceTasks(legacy, pendingGrnIds);
+        for (const { task, grnIds } of superseded) {
+          const now = new Date();
+          const res = await FmsTask.updateOne({ _id: task._id, status: FMS_TASK_STATUS.OPEN }, {
+            $set: { status: FMS_TASK_STATUS.CLOSED, completedAt: now, closedReason: SUPERSEDED_NOTE },
+            $push: { history: { action: 'CLOSED', at: now, note: SUPERSEDED_NOTE } },
+          });
+          if (res.modifiedCount > 0) resolved += 1;
+          supersededIds.add(String(task._id));
+          const dates = { openedAt: task.openedAt, plannedAt: task.plannedAt };
+          for (const g of grnIds) { const k = `${step.key}|GRN:${g}`; if (!carried.has(k) || carried.get(k).openedAt > dates.openedAt) carried.set(k, dates); }
+          carried.set(`BILL_PASSING|${task.entityType}:${task.entityId}`, dates); // the same QC / invoice continues at 1.11
+        }
+      }
+
       for (const [k, { entityType, doc }] of pending) {
         if (openKeys.has(k)) continue;
-        if (await this._openTask(fms, step, entityType, doc, planMap.get(step.key) || null, { notify, openedVia })) opened += 1;
+        const carry = carried.get(`${step.key}|${entityType}:${doc._id}`) || null;
+        // No notification for work that was already waiting before this change: a superseded task's continuation, or an
+        // older GRN (no Invoice Received flag) that simply has no invoice yet.
+        const quiet = Boolean(carry) || (step.key === 'VENDOR_INVOICE' && entityType === 'GRN' && doc.invoiceReceived === undefined);
+        if (await this._openTask(fms, step, entityType, doc, planMap.get(step.key) || null, { notify: notify && !quiet, openedVia, carry })) opened += 1;
       }
-      for (const t of open) {
-        if (pending.has(taskKey(t.entityType, t.entityId))) continue;
-        if (await this._resolveTask(t, actor)) resolved += 1;
+      for (const t of stale) {
+        if (supersededIds.has(String(t._id))) continue; // superseded above
+        // An old-shape 1.10 task whose invoice work finished before this change is not credited to whoever's request
+        // happens to run the sync (it falls back to the record's own last editor).
+        const oldShape = legacy.some((l) => String(l._id) === String(t._id));
+        if (await this._resolveTask(t, oldShape ? null : actor)) resolved += 1;
       }
     }
 
@@ -603,7 +634,7 @@ export const fmsDoerService = {
   },
 
   /** plan = { doers, buddies, leadTime } of the step (active people only), or null. */
-  async _openTask(fms, step, entityType, doc, plan, { notify, openedVia }) {
+  async _openTask(fms, step, entityType, doc, plan, { notify, openedVia, carry = null }) {
     const et = ENTITY_TYPES[entityType];
     const now = new Date();
     const doers = plan?.doers || [];
@@ -619,8 +650,9 @@ export const fmsDoerService = {
         assignedDoerId: doer?._id || null, assignedDoerIds: doerIds, buddyIds,
         assignedAt: doer ? now : null,
         assignmentSource: doer ? 'CONFIG' : 'NONE',
-        openedAt: now, openedVia,
-        plannedAt: plannedAtFor(now, plan?.leadTime),
+        // A task continuing a superseded one keeps its original dates (it is the same pending work, not new work).
+        openedAt: carry?.openedAt || now, openedVia,
+        plannedAt: carry?.plannedAt || plannedAtFor(now, plan?.leadTime),
         history: [{
           action: doer ? 'ASSIGNED' : 'UNASSIGNED', toUserId: doer?._id || null, at: now,
           note: doer
@@ -636,6 +668,41 @@ export const fmsDoerService = {
       for (const u of doers) await notifyTask(u._id, fms, step, task);
     }
     return true;
+  },
+
+  /**
+   * A step the item passes the moment it reaches it (Step 1.10 for a GRN completed with the invoice already
+   * received): record the task as DONE — completed by `actor`, at once — so doer screens and the step timing show
+   * it as done instead of it never having existed. The doer snapshot is the step's current setup, as for any task.
+   * Idempotent: any existing task for that item and step (open or done) is left as it is.
+   */
+  async recordAutoCompleted({ fmsKey, stepKey, entityType, doc, actor = null, note = '' }) {
+    const fms = getFms(fmsKey);
+    const step = getStep(fmsKey, stepKey);
+    const et = ENTITY_TYPES[entityType];
+    if (!fms?.editable || !step || !et || !doc?._id) return false;
+    if (await FmsTask.exists({ fmsKey: fms.key, stepKey: step.key, entityType, entityId: doc._id })) return false;
+    const plan = (await activePlanMap(fms.key)).get(step.key) || null;
+    const doers = plan?.doers || [];
+    const doerIds = doers.map((u) => u._id);
+    const now = new Date();
+    try {
+      await FmsTask.create({
+        fmsKey: fms.key, stepKey: step.key, stepCode: step.code, stepLabel: step.label, sequence: step.sequence,
+        entityType, entityId: doc._id, entityRef: et.ref(doc), entityLink: et.link(doc), summary: et.summary(doc),
+        status: FMS_TASK_STATUS.DONE,
+        assignedDoerId: doers[0]?._id || null, assignedDoerIds: doerIds,
+        buddyIds: (plan?.buddies || []).map((u) => u._id).filter((id) => !doerIds.some((d) => String(d) === String(id))),
+        assignedAt: doers[0] ? now : null, assignmentSource: doers[0] ? 'CONFIG' : 'NONE',
+        openedAt: now, openedVia: 'WORKFLOW', plannedAt: plannedAtFor(now, plan?.leadTime),
+        completedAt: now, completedById: actor?._id || null, completedByName: actor?.name || '',
+        history: [{ action: 'COMPLETED', byUserId: actor?._id || null, byName: actor?.name || '', at: now, note: note || 'Completed automatically' }],
+      });
+      return true;
+    } catch (err) {
+      logger.error(`[fms-doers] auto-completed ${step.key} task for ${entityType} ${doc._id} failed: ${err.message}`);
+      return false;
+    }
   },
 
   async _resolveTask(task, actor) {

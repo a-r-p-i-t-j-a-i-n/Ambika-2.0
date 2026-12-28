@@ -25,3 +25,7 @@ export const fmtINR = (n) =>
 
 export const fmtDate = (d) =>
   (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' }) : '—');
+
+/** The GRN Proof files a GRN holds: its list (challanDocuments), else its one older document (challanDocument). */
+export const grnProofDocsOf = (g) => (g?.challanDocuments?.length ? g.challanDocuments : [g?.challanDocument])
+  .filter((d) => d?.fileUrl).map((d) => ({ fileName: d.fileName || '', fileUrl: d.fileUrl, fileType: d.fileType || '' }));

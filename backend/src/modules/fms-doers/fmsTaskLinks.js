@@ -53,8 +53,8 @@ export const PURCHASE_STEP_LINKS = {
   ADVANCE_PAYMENT:    { PI: 'Record the advance payment' },
   GRN:                { PO: 'Create the GRN' },
   INCOMING_QC:        { GRN: 'Do the QC', INDENT: 'Do the service QC' },
-  VENDOR_INVOICE:     { QC: 'Create the vendor invoice', INVOICE: 'Approve the invoice' },
-  BILL_PASSING:       { INVOICE: 'Create the voucher', VOUCHER: 'Post the voucher' },
+  VENDOR_INVOICE:     { GRN: 'Mark the vendor invoice as received' },
+  BILL_PASSING:       { QC: 'Enter the invoice and create the voucher', INVOICE: 'Approve the invoice / create the voucher', VOUCHER: 'Post the voucher' },
   TALLY_ENTRY:        { VOUCHER: 'Record the Tally entry' },
   FINAL_PAYMENT:      { VOUCHER: 'Record the final payment' },
 };

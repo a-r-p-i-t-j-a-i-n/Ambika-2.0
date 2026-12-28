@@ -153,6 +153,18 @@ export const STEP_TIMING = {
     }],
   },
 
+  // Step 1.10 lists the GRNs whose vendor invoice is marked received (Yes / No on the GRN).
+  GRN_INVOICE: {
+    entities: (d) => [ent('GRN', d._id)],
+    terminated: (d) => d.grnStatus === 'CANCELLED',
+    steps: [{
+      key: 'VENDOR_INVOICE',
+      done: (d) => d.invoiceReceivedEffective ?? d.invoiceReceived === true,
+      actual: (d) => d.invoiceReceivedAt,
+      byName: (d) => d.invoiceReceivedByName,
+    }],
+  },
+
   VENDOR_INVOICE: {
     entities: (d) => [ent('INVOICE', d._id), ent('QC', d.qcId)],
     terminated: (d) => d.invoiceStatus === 'REJECTED',
